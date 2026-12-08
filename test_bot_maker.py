@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.6. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.7. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -2652,6 +2652,459 @@ class TestV116DeleteConfirm(unittest.IsolatedAsyncioTestCase):
             self.assertIn("delete kar dun", q.message.edited[-1][0])
             await h.callback(f"del_yes:{self.bot['id']}")
             self.assertIsNone(self.store.get_bot(self.bot["id"]))
+
+
+# --------------------------------------------------------------------------
+# v1.1.7 regression tests (30-min loop, cycle 3): per-bot AI on/off,
+# display-name rename, AI reply language, per-bot broadcast, Backup now.
+# --------------------------------------------------------------------------
+
+class _FakeMasterClient:
+    """Stands in for the master Pyrogram client when a callback needs to
+    send a document/message (Backup now, per-bot broadcast)."""
+
+    def __init__(self, fail_uids=()):
+        self.documents = []  # [(user_id, path, caption)]
+        self.sent = []       # [(user_id, text)]
+        self.fail_uids = set(fail_uids)
+
+    async def send_document(self, uid, path, caption=None, **_kw):
+        self.documents.append((uid, path, caption))
+
+    async def send_message(self, uid, text, **_kw):
+        if uid in self.fail_uids:
+            raise RuntimeError("send fail")
+        self.sent.append((uid, text))
+
+
+class TestV117Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_ai_enabled_true_lang_hinglish_no_display_name(self):
+        self.assertTrue(bm.is_bot_ai_enabled(self.bot))
+        self.assertTrue(self.bot.get("ai_enabled"))
+        self.assertEqual(self.bot.get("ai_lang"), "hinglish")
+        self.assertIsNone(self.bot.get("display_name"))
+        self.assertEqual(bm.bot_display_name(self.bot), "Test Bot")
+
+    def test_set_ai_enabled_toggle_persists(self):
+        bm.set_bot_ai_enabled(self.store, self.bot, False)
+        self.assertFalse(bm.is_bot_ai_enabled(
+            self.store.get_bot(self.bot["id"])))
+        bm.set_bot_ai_enabled(self.store, self.bot, True)
+        self.assertTrue(bm.is_bot_ai_enabled(
+            self.store.get_bot(self.bot["id"])))
+
+    def test_set_display_name_trims_and_shows(self):
+        ok, msg = bm.set_bot_display_name(self.store, self.bot,
+                                          "  Mera Bot  ")
+        self.assertTrue(ok, msg)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["display_name"], "Mera Bot")
+        self.assertEqual(bm.bot_display_name(got), "Mera Bot")
+        # The Telegram name itself never changes.
+        self.assertEqual(got["name"], "Test Bot")
+
+    def test_set_display_name_rejects_empty_and_too_long(self):
+        for bad in ("", "   "):
+            ok, msg = bm.set_bot_display_name(self.store, self.bot, bad)
+            self.assertFalse(ok, bad)
+            self.assertIn("khaali", msg)
+        ok, msg = bm.set_bot_display_name(
+            self.store, self.bot, "x" * (bm.MAX_DISPLAY_NAME_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_DISPLAY_NAME_LEN), msg)
+        ok, _ = bm.set_bot_display_name(
+            self.store, self.bot, "x" * bm.MAX_DISPLAY_NAME_LEN)
+        self.assertTrue(ok)
+
+    def test_set_ai_lang_valid_case_insensitive_and_invalid(self):
+        for lang, label in (("hindi", "Hindi"), ("English", "English"),
+                            ("HINGLISH", "Hinglish")):
+            ok, msg = bm.set_bot_ai_lang(self.store, self.bot, lang)
+            self.assertTrue(ok, msg)
+            self.assertIn(label, msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_lang"], "hinglish")
+        ok, msg = bm.set_bot_ai_lang(self.store, self.bot, "french")
+        self.assertFalse(ok)
+        self.assertIn("language", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_lang"], "hinglish")
+
+    def test_ai_lang_instruction(self):
+        self.assertEqual(bm.ai_lang_instruction(self.bot), "")
+        self.bot["ai_lang"] = "hindi"
+        self.assertIn("Reply in Hindi", bm.ai_lang_instruction(self.bot))
+        self.bot["ai_lang"] = "english"
+        self.assertIn("Reply in English", bm.ai_lang_instruction(self.bot))
+        self.bot["ai_lang"] = "french"  # unknown -> no instruction
+        self.assertEqual(bm.ai_lang_instruction(self.bot), "")
+
+    def test_child_ai_system_prompt_appends_instruction(self):
+        self.bot["ai_prompt"] = "You are a quiz bot."
+        self.assertEqual(bm.child_ai_system_prompt(self.bot),
+                         "You are a quiz bot.")
+        self.bot["ai_lang"] = "hindi"
+        prompt = bm.child_ai_system_prompt(self.bot)
+        self.assertIn("You are a quiz bot.", prompt)
+        self.assertIn("Reply in Hindi", prompt)
+        self.bot["ai_lang"] = "english"
+        self.assertIn("Reply in English",
+                      bm.child_ai_system_prompt(self.bot))
+
+    def test_route_ai_off_returns_fallback_not_ai(self):
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        bm.set_bot_ai_enabled(self.store, self.bot, False)
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999)
+        self.assertFalse(r["ai"])
+        self.assertIn("OFF", r["text"])
+        # Keywords still answer even when AI is off.
+        r = bm.route_child_message(self.bot, "hi dost", 999)
+        self.assertFalse(r["ai"])
+        self.assertEqual(r["text"], "Hiee! 🙂")
+
+    def test_route_ai_on_still_routes_to_ai(self):
+        self.bot["ai_chat"] = True
+        self.store.set_bot(self.bot)
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999)
+        self.assertTrue(r["ai"])
+        self.assertIsNone(r["text"])
+
+    def test_normalize_backfills_v117_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("ai_enabled", None)
+        b.pop("display_name", None)
+        b.pop("ai_lang", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertTrue(got["ai_enabled"])
+        self.assertIsNone(got["display_name"])
+        self.assertEqual(got["ai_lang"], "hinglish")
+
+    def test_normalize_resets_unknown_lang(self):
+        self.bot["ai_lang"] = "french"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["ai_lang"], "hinglish")
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.set_bot_display_name(self.store, self.bot, "Mera Bot")
+        bm.set_bot_ai_enabled(self.store, self.bot, False)
+        bm.set_bot_ai_lang(self.store, self.bot, "hindi")
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["display_name"], "Mera Bot")
+        self.assertFalse(exp_bot["ai_enabled"])
+        self.assertEqual(exp_bot["ai_lang"], "hindi")
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["display_name"], "Mera Bot")
+        self.assertFalse(got["ai_enabled"])
+        self.assertEqual(got["ai_lang"], "hindi")
+
+
+class TestV117BroadcastHelper(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+
+    async def test_send_bot_broadcast_counts_sent(self):
+        client = _FakeMasterClient()
+        n = await bm.send_bot_broadcast(client, self.bot, "Hello doston!")
+        self.assertEqual(n, 2)
+        self.assertEqual(sorted(u for u, _ in client.sent), [555, 777])
+        self.assertTrue(all(t == "Hello doston!" for _, t in client.sent))
+
+    async def test_send_bot_broadcast_skips_failures(self):
+        client = _FakeMasterClient(fail_uids={777})
+        n = await bm.send_bot_broadcast(client, self.bot, "hi")
+        self.assertEqual(n, 1)
+        self.assertEqual(client.sent, [(555, "hi")])
+
+    async def test_send_bot_broadcast_no_users_zero(self):
+        bot2 = _make_bot(self.store, owner=222)
+        client = _FakeMasterClient()
+        n = await bm.send_bot_broadcast(client, bot2, "hi")
+        self.assertEqual(n, 0)
+        self.assertEqual(client.sent, [])
+
+
+class TestV117ChildAILanguage(unittest.IsolatedAsyncioTestCase):
+    """_child_ai_reply passes the language instruction to the child
+    chain — on the bot's own key only (unchanged from v1.1.6)."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_prompt"] = "You are a quiz bot."
+
+    async def _capture_reply(self, lang):
+        self.bot["ai_lang"] = lang
+        captured = {}
+
+        async def fake_chain(bot, messages, user_text="", store=None):
+            captured["messages"] = messages
+            return "namaste dost", None
+
+        old = bm.child_ai_chain_reply
+        bm.child_ai_chain_reply = fake_chain
+        try:
+            reply = await bm._child_ai_reply(self.bot, "hi", self.store)
+        finally:
+            bm.child_ai_chain_reply = old
+        return reply, captured["messages"]
+
+    async def test_hindi_instruction_reaches_chain(self):
+        reply, messages = await self._capture_reply("hindi")
+        self.assertEqual(reply, "namaste dost")
+        system = messages[0]["content"]
+        self.assertIn("You are a quiz bot.", system)
+        self.assertIn("Reply in Hindi", system)
+
+    async def test_hinglish_adds_no_instruction(self):
+        reply, messages = await self._capture_reply("hinglish")
+        self.assertEqual(reply, "namaste dost")
+        self.assertEqual(messages[0]["content"], "You are a quiz bot.")
+
+    async def test_english_instruction_reaches_chain(self):
+        _reply, messages = await self._capture_reply("english")
+        self.assertIn("Reply in English", messages[0]["content"])
+
+
+class TestV117Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> AI toggle / Language / Rename / Broadcast, and
+    Owner Panel -> Backup now, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def _record_two_users(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+
+    async def _callback_with_client(self, h, client, data):
+        q = _FakeQuery(h.user_id, data)
+        await h.cbs["_callbacks"](client, q)
+        return q
+
+    def test_manage_keyboard_has_v117_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"aitoggle:{self.bot['id']}", cbs)
+        self.assertIn(f"ailang:{self.bot['id']}", cbs)
+        self.assertIn(f"bbc:{self.bot['id']}", cbs)
+        self.assertIn(f"rename:{self.bot['id']}", cbs)
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"aimodel:{self.bot['id']}", cbs)
+        self.assertIn(f"del:{self.bot['id']}", cbs)
+        # AI toggle label reflects the current state.
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("AI: ON" in t for t in labels))
+
+    def test_mybots_list_shows_display_name(self):
+        bm.set_bot_display_name(self.store, self.bot, "Mera Bot")
+        nav = bm.NavStack()
+        nav.push("mybots")
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("My Bots", text)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("Mera Bot" in t for t in labels))
+        self.assertTrue(any("@testbot" in t for t in labels))
+
+    async def test_ai_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aitoggle:{self.bot['id']}")
+            self.assertFalse(
+                self.store.get_bot(self.bot["id"])["ai_enabled"])
+            self.assertIn("AI replies: OFF", q.message.edited[-1][0])
+            q2 = await h.callback(f"aitoggle:{self.bot['id']}")
+            self.assertTrue(
+                self.store.get_bot(self.bot["id"])["ai_enabled"])
+            self.assertIn("AI replies: ON", q2.message.edited[-1][0])
+
+    async def test_ai_toggle_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"aitoggle:{self.bot['id']}")
+            self.assertTrue(
+                self.store.get_bot(self.bot["id"])["ai_enabled"])
+
+    async def test_ailang_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"ailang:{self.bot['id']}")
+            self.assertIn("AI Language", q.message.edited[-1][0])
+            self.assertIn("Hinglish", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("ailang_set:hindi", cbs)
+            self.assertIn("ailang_set:english", cbs)
+            await h.callback("ailang_set:hindi")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_lang"], "hindi")
+            q2 = await h.callback("ailang_set:english")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_lang"], "english")
+            self.assertIn("English", q2.message.edited[-1][0])
+            # An unknown language never sticks.
+            await h.callback("ailang_set:french")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_lang"], "english")
+
+    async def test_rename_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"rename:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "rename")
+            self.assertIn("Rename", q.message.edited[-1][0])
+            msg = await h.text("  Mera Bot  ")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["display_name"],
+                "Mera Bot")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertTrue(any("Naam badal gaya" in t
+                                for t, _ in msg.replied))
+            # The manage screen now shows the display name.
+            nav = bm.NavStack()
+            nav.push("manage", bot_id=self.bot["id"])
+            text, _kb = bm.screen_for(self.store, nav, 111)
+            self.assertIn("Mera Bot", text)
+
+    async def test_rename_rejects_too_long_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"rename:{self.bot['id']}")
+            msg = await h.text("x" * (bm.MAX_DISPLAY_NAME_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "rename")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"]).get("display_name"))
+
+    async def test_rename_blank_text_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"rename:{self.bot['id']}")
+            await h.text("   ")
+            # Whitespace-only text is ignored by _texts, so the mode
+            # stays and nothing was renamed.
+            self.assertEqual(h.sess()["mode"], "rename")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"]).get("display_name"))
+
+    async def test_bbc_flow(self):
+        self._record_two_users()
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"bbc:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "bbc_add")
+            self.assertIn("2 users", q.message.edited[-1][0])
+            msg = await h.text("Hello doston! 🌞")
+            self.assertTrue(any("Broadcast preview" in t
+                                for t, _ in msg.replied))
+            self.assertTrue(any("2 users" in t for t, _ in msg.replied))
+            cbs = _kb_callbacks(msg.replied[-1][1])
+            self.assertIn("bbc_send", cbs)
+            self.assertIn("bbc_cancel", cbs)
+            client = _FakeMasterClient()
+            q2 = await self._callback_with_client(h, client, "bbc_send")
+            self.assertEqual(
+                sorted(u for u, _ in client.sent), [555, 777])
+            self.assertTrue(all(t == "Hello doston! 🌞"
+                                for _, t in client.sent))
+            self.assertIn("Broadcast ho gaya — 2/2",
+                          q2.message.edited[-1][0])
+            self.assertIsNone(h.sess()["pending_bbc"])
+
+    async def test_bbc_no_users_says_so(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"bbc:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertIn("koi users nahi", q.message.edited[-1][0])
+
+    async def test_bbc_too_long_rejected_stays_in_mode(self):
+        self._record_two_users()
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bbc:{self.bot['id']}")
+            msg = await h.text("x" * (bm.MAX_BOT_BROADCAST_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "bbc_add")
+            self.assertIsNone(h.sess()["pending_bbc"])
+
+    async def test_bbc_cancel_clears(self):
+        self._record_two_users()
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"bbc:{self.bot['id']}")
+            await h.text("Hello!")
+            self.assertEqual(h.sess()["pending_bbc"], "Hello!")
+            q = await h.callback("bbc_cancel")
+            self.assertIsNone(h.sess()["pending_bbc"])
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertIn("Test Bot", q.message.edited[-1][0])
+
+    async def test_bbc_other_user_cannot(self):
+        self._record_two_users()
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"bbc:{self.bot['id']}")
+            self.assertEqual(q.message.edited, [])
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_panel_backup_now_sends_document(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            kb = bm.panel_kb()
+            cbs = _kb_callbacks(kb)
+            self.assertIn("panel_backup_now", cbs)
+            client = _FakeMasterClient()
+            q = await self._callback_with_client(
+                h, client, "panel_backup_now")
+            self.assertEqual(len(client.documents), 1)
+            uid, path, caption = client.documents[0]
+            self.assertEqual(uid, self.OWNER)
+            self.assertEqual(path, self.store.path)
+            self.assertIn("backup", caption.lower())
+            self.assertIn("Backup bhej diya", q.message.edited[-1][0])
+
+    async def test_panel_backup_now_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            client = _FakeMasterClient()
+            q = await self._callback_with_client(
+                h, client, "panel_backup_now")
+            self.assertEqual(client.documents, [])
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
+
+    async def test_maybe_auto_backup_force_bypasses_throttle(self):
+        client = _FakeMasterClient()
+        self.store.set_setting("last_auto_backup_ts", time.time())
+        self.assertFalse(
+            await bm.maybe_auto_backup(client, self.store, "x"))
+        self.assertEqual(client.documents, [])
+        self.assertTrue(
+            await bm.maybe_auto_backup(client, self.store, "x",
+                                       force=True))
+        self.assertEqual(len(client.documents), 1)
+        self.assertEqual(client.documents[0][0], bm.OWNER_ID)
 
 
 if __name__ == "__main__":

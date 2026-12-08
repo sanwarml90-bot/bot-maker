@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.6"
+VERSION = "1.1.7"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -49,6 +49,27 @@ MAX_KEYWORD_REPLY_LEN = 300
 MAX_SCHEDULES_PER_BOT = 3
 MAX_SCHEDULE_TEXT_LEN = 300
 MAX_BOT_USERS = 200
+# v1.1.7 limits: per-bot broadcast message, display name.
+MAX_BOT_BROADCAST_LEN = 500
+MAX_DISPLAY_NAME_LEN = 40
+# v1.1.7: per-bot AI reply language. Hinglish = default (existing
+# behaviour — DEFAULT_AI_PROMPT already says Hinglish). Hindi/English
+# append a language instruction to the child bot's system prompt.
+AI_LANGS = {
+    "hinglish": "Hinglish",
+    "hindi": "Hindi",
+    "english": "English",
+}
+AI_LANG_INSTRUCTION = {
+    "hinglish": "",
+    "hindi": "Reply in Hindi (Devanagari script).",
+    "english": "Reply in English.",
+}
+# v1.1.7: polite fallback when a child bot's AI is switched OFF —
+# keywords/commands still work, only AI chat is skipped.
+AI_OFF_FALLBACK = (
+    "Is bot ki AI abhi OFF hai 🙂 Owner se kaho My Bots se AI ON kare."
+)
 # All schedule times are IST (the users' timezone).
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -244,6 +265,17 @@ class Store:
             # Per-bot AI model pick (v1.1.6): a model id, or None = use
             # the master's current default model.
             "ai_model": None,
+            # Per-bot AI replies on/off (v1.1.7): False = keywords and
+            # commands still work, AI chat is skipped with a polite
+            # fallback. Default True.
+            "ai_enabled": True,
+            # Per-bot display name (v1.1.7): shown in My Bots + the bot
+            # detail header instead of the Telegram name. None = use
+            # the Telegram name.
+            "display_name": None,
+            # Per-bot AI reply language (v1.1.7): "hinglish" (default),
+            # "hindi" or "english" — appended to the child AI prompt.
+            "ai_lang": "hinglish",
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -391,7 +423,9 @@ AUTO_BACKUP_MIN_INTERVAL_SECS = 600  # at most one auto-backup per 10 min
 def _normalize_bot_fields(bot: dict) -> None:
     """Backfill per-bot fields added after the bot was created, so old
     bots export/import exactly like new ones (v1.1.6): keywords,
-    welcome, ai_model and schedules are always present."""
+    welcome, ai_model and schedules are always present. (v1.1.7):
+    ai_enabled, display_name and ai_lang too — an unknown ai_lang is
+    reset to Hinglish."""
     bot.setdefault("keywords", {})
     bot.setdefault("welcome",
                    f"Namaste! Main {bot.get('name', 'Bot')} hoon 🙂 "
@@ -399,6 +433,10 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot.setdefault("ai_model", None)
     bot.setdefault("schedules", [])
     bot.setdefault("users", [])
+    bot.setdefault("ai_enabled", True)
+    bot.setdefault("display_name", None)
+    lang = (bot.get("ai_lang") or "hinglish").strip().lower()
+    bot["ai_lang"] = lang if lang in AI_LANGS else "hinglish"
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -472,12 +510,14 @@ def auto_backup_due(store: Store, now: float = None) -> bool:
         >= AUTO_BACKUP_MIN_INTERVAL_SECS
 
 
-async def maybe_auto_backup(client, store: Store, reason: str = "") -> bool:
+async def maybe_auto_backup(client, store: Store, reason: str = "",
+                            force: bool = False) -> bool:
     """Send data.json to the OWNER as a document after an important
     change (create/delete/key change), at most once per 10 minutes.
-    Best-effort — never raises, never logs file contents. Returns True
-    when a backup was actually sent."""
-    if not auto_backup_due(store):
+    force=True skips the throttle — the manual "Backup now" button
+    (v1.1.7) uses it. Best-effort — never raises, never logs file
+    contents. Returns True when a backup was actually sent."""
+    if not force and not auto_backup_due(store):
         return False
     try:
         await client.send_document(
@@ -1497,6 +1537,88 @@ def set_bot_welcome(store: Store, bot: dict, text: str) -> tuple:
     return True, "Welcome message set ho gaya ✅"
 
 
+# --------------------------------------------------------------------------
+# v1.1.7 — per-bot AI on/off, display-name rename, AI reply language,
+# per-bot broadcast. Pure helpers (no network) so they are easy to test.
+# --------------------------------------------------------------------------
+
+def bot_display_name(bot: dict) -> str:
+    """The name shown for a bot in My Bots + the detail header: the
+    owner's display name when set, else the bot's Telegram name."""
+    return (bot.get("display_name") or "").strip() or bot.get("name", "Bot")
+
+
+def set_bot_display_name(store: Store, bot: dict, name: str) -> tuple:
+    """Rename a bot's display name (1-MAX_DISPLAY_NAME_LEN chars,
+    whitespace stripped). The Telegram name/username never change —
+    only what My Bots shows. Returns (ok, message)."""
+    name = (name or "").strip()
+    if not name:
+        return False, "Naam khaali hai — kuch likho 🙂"
+    if len(name) > MAX_DISPLAY_NAME_LEN:
+        return False, (
+            f"Naam bahut lamba hai ({len(name)} chars) — "
+            f"max {MAX_DISPLAY_NAME_LEN} chars."
+        )
+    bot["display_name"] = name
+    store.set_bot(bot)
+    return True, f"Naam badal gaya ✅ Ab bot '{name}' dikhega."
+
+
+def is_bot_ai_enabled(bot: dict) -> bool:
+    """True unless the owner switched this bot's AI OFF. Bots created
+    before v1.1.7 have no field — they read as ON."""
+    return bot.get("ai_enabled", True) is not False
+
+
+def set_bot_ai_enabled(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's AI replies on/off and save. OFF only skips
+    AI chat — keywords and commands keep working (route_child_message)."""
+    bot["ai_enabled"] = bool(on)
+    store.set_bot(bot)
+
+
+def set_bot_ai_lang(store: Store, bot: dict, lang: str) -> tuple:
+    """Set a child bot's AI reply language (hinglish/hindi/english).
+    Returns (ok, message)."""
+    lang = (lang or "").strip().lower()
+    if lang not in AI_LANGS:
+        return False, "Ye language nahi hai — Hinglish, Hindi ya English chuno."
+    bot["ai_lang"] = lang
+    store.set_bot(bot)
+    return True, f"AI language set ho gayi ✅ ({AI_LANGS[lang]})"
+
+
+def ai_lang_instruction(bot: dict) -> str:
+    """The language instruction appended to a child bot's system
+    prompt. Hinglish (default) needs none — the default prompt
+    already says Hinglish."""
+    lang = (bot.get("ai_lang") or "hinglish").strip().lower()
+    return AI_LANG_INSTRUCTION.get(lang, "")
+
+
+def child_ai_system_prompt(bot: dict) -> str:
+    """A child bot's full system prompt: its own ai_prompt plus the
+    per-bot language instruction (v1.1.7)."""
+    prompt = (bot.get("ai_prompt") or "").strip()
+    instr = ai_lang_instruction(bot)
+    return f"{prompt}\n{instr}".strip() if instr else prompt
+
+
+async def send_bot_broadcast(client, bot: dict, body: str) -> int:
+    """Send one message to every known user of a child bot
+    (bot["users"], v1.1.6 list). Failures are skipped silently and the
+    sent count is returned. Pure send loop — the caller logs it."""
+    sent = 0
+    for uid in bot_user_ids(bot):
+        try:
+            await client.send_message(uid, body)
+            sent += 1
+        except Exception:
+            continue
+    return sent
+
+
 def record_bot_message(bot: dict, text: str) -> None:
     """Count one incoming message for a child bot: every message bumps
     msg_count; a message starting with '/' also bumps cmd_count
@@ -1789,6 +1911,10 @@ def route_child_message(bot: dict, text: str, user_id: int) -> dict:
         if re.search(r"\b" + re.escape(word.lower()) + r"\b", lowered):
             return {"text": reply, "buttons": None, "ai": False}
     if bot.get("ai_chat"):
+        # v1.1.7: AI switched OFF for this bot — keywords above still
+        # matched, but AI chat is skipped with a polite fallback.
+        if not is_bot_ai_enabled(bot):
+            return {"text": AI_OFF_FALLBACK, "buttons": None, "ai": False}
         return {"text": None, "buttons": None, "ai": True}
     return {"text": "Samajh nahi aaya 🙂 /help likho",
             "buttons": None, "ai": False}
@@ -1854,7 +1980,7 @@ def newbot_kb():
 
 
 def mybots_kb(bots):
-    rows = [[_btn(f"{'🟢' if b.get('on') else '🔴'} {b.get('name')} (@{b.get('username')})",
+    rows = [[_btn(f"{'🟢' if b.get('on') else '🔴'} {bot_display_name(b)} (@{b.get('username')})",
                   f"bot:{b['id']}")] for b in bots]
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
@@ -1862,16 +1988,40 @@ def mybots_kb(bots):
 
 def manage_kb(bot):
     toggle = "⏸️ Off karo" if bot.get("on") else "▶️ On karo"
+    ai_toggle = ("🤖 AI: ON ✅" if is_bot_ai_enabled(bot)
+                 else "🤖 AI: OFF ⛔")
     return InlineKeyboardMarkup([
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
         [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
+        [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
+        [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
         [_back_btn()],
+    ])
+
+
+def ailang_kb(bot):
+    """AI Language screen keyboard (v1.1.7): 3 choices, current marked."""
+    cur = (bot.get("ai_lang") or "hinglish").strip().lower()
+    rows = []
+    for key, label in AI_LANGS.items():
+        mark = "✅ " if key == cur else ""
+        rows.append([_btn(mark + label, f"ailang_set:{key}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def bbc_confirm_kb():
+    """Per-bot broadcast confirm (v1.1.7) — mirrors the master
+    broadcast_confirm_kb, with its own callbacks."""
+    return InlineKeyboardMarkup([
+        [_btn("✅ Haan, sabko bhejo", "bbc_send")],
+        [_btn("❌ Cancel", "bbc_cancel")],
     ])
 
 
@@ -1971,7 +2121,7 @@ def panel_kb():
         [_btn("📊 Dashboard", "panel_dashboard"), _btn("👥 Users", "panel_users")],
         [_btn("🤖 All Bots", "panel_bots"), _btn("🧠 AI Settings", "panel_ai")],
         [_btn("📣 Broadcast", "panel_broadcast"), _btn("📜 Logs", "panel_logs")],
-        [_btn("🛠️ Maintenance", "panel_maint")],
+        [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_back_btn()],
     ])
 
@@ -2046,6 +2196,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "4. BotFather token bhejo → check → **Confirm** → bot live ✅\n\n"
             "**My Bots** me apne bots On/Off, Edit, ✏️ Welcome, 📊 Stats, "
             "🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, "
+            "🤖 AI ON/OFF, 🌐 AI Language, 📣 Broadcast, 🏷️ Rename, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -2063,9 +2214,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        return (f"🤖 **{bot['name']}** (@{bot['username']})\n"
+        lang = AI_LANGS.get((bot.get("ai_lang") or "hinglish").strip().lower(),
+                            "Hinglish")
+        return (f"🤖 **{bot_display_name(bot)}** (@{bot['username']})\n"
                 f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
                 f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
+                f"AI replies: {'ON ✅' if is_bot_ai_enabled(bot) else 'OFF ⛔'}"
+                f" | Language: {lang}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Users: {len(bot.get('users', []))} | "
                 f"Messages: {bot.get('msg_count', 0)}",
@@ -2123,6 +2278,17 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         text = (f"🤖 **{bot['name']} — {AI_PROVIDERS[provider]['label']} models**\n\n"
                 f"Abhi ka pick: {(_bot_model_label(picked) if picked else 'master default')}")
         return text, botmodel_list_kb(bot, provider)
+    if screen == "ailang":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        cur = AI_LANGS.get((bot.get("ai_lang") or "hinglish").strip().lower(),
+                           "Hinglish")
+        return (f"🌐 **{bot_display_name(bot)} — AI Language**\n\n"
+                f"Abhi ki language: {cur}\n\n"
+                "Bot ki AI is language me jawab degi. "
+                "Hinglish = pehle jaisa (default).",
+                ailang_kb(bot))
     if screen == "schedules":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -2153,7 +2319,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
     if screen == "panel":
         return ("👑 **Owner Panel**\n\nBot Creater ka full control:\n\n"
                 "💾 Backup: /export se data.json lo, "
-                "/import se wapas lao (reply to a data.json file).",
+                "/import se wapas lao (reply to a data.json file), "
+                "ya **💾 Backup now** dabao — turant backup bhej dunga.",
                 panel_kb())
     if screen == "panel_dashboard":
         s = dashboard_stats(store)
@@ -2298,12 +2465,14 @@ def get_session(user_id: int) -> dict:
             "mode": "idle",  # idle | desc | building | token | edit |
                              # newkey | aikey | panel_broadcast | panel_prompt
                              # | welcome | kw_add | sched_add
+                             # | rename | bbc_add (v1.1.7)
             "bot_id": None,
             "template": None,
             "pending_token": None,
             "pending_name": None,
             "pending_username": None,
             "pending_broadcast": None,
+            "pending_bbc": None,  # v1.1.7: per-bot broadcast text
             "bc_target": "all",  # v1.1.5: broadcast target (all/owners/no_bots)
             "desc": "",
         }
@@ -2339,7 +2508,8 @@ async def _child_ai_reply(bot: dict, user_text: str, store: Store):
     content, _err = await child_ai_chain_reply(
         bot,
         [
-            {"role": "system", "content": bot.get("ai_prompt", "")},
+            {"role": "system",
+             "content": child_ai_system_prompt(bot)},
             {"role": "user", "content": user_text},
         ],
         user_text=user_text,
@@ -2831,6 +3001,23 @@ def register_master_handlers(app: Client):
             if data == "panel_broadcast":
                 nav.push("panel_broadcast")
                 await show_screen(query, store, sess)
+                return
+            if data == "panel_backup_now":
+                # v1.1.7: manual backup — same data.json send as the
+                # auto-backup path, but forced (no 10-min throttle).
+                sent = await maybe_auto_backup(
+                    _c, store, "manual backup", force=True)
+                if sent:
+                    log_master_event(store, "manual backup bheja")
+                    await query.message.edit_text(
+                        "✅ Backup bhej diya 💾 data.json owner ko send ho gaya.",
+                        reply_markup=panel_kb(),
+                    )
+                else:
+                    await query.message.edit_text(
+                        "❌ Backup nahi bheja ja saka — dobara try karo.",
+                        reply_markup=panel_kb(),
+                    )
                 return
             if data.startswith("panel_bc_target:"):
                 target = data[len("panel_bc_target:"):]
@@ -3327,6 +3514,105 @@ def register_master_handlers(app: Client):
                 nav.push("botusers", bot_id=data[len("busers:"):])
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
+            if data.startswith("aitoggle:"):
+                bot_id = data[len("aitoggle:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_ai_enabled(store, bot,
+                                       not is_bot_ai_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "AI " + ("ON" if is_bot_ai_enabled(bot) else "OFF")
+                        + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("ailang:"):
+                nav.push("ailang", bot_id=data[len("ailang:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("ailang_set:"):
+                lang = data[len("ailang_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_ai_lang(store, bot, lang)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"AI language: {lang}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("rename:"):
+                bot_id = data[len("rename:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "rename"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    f"🏷️ **{bot_display_name(bot)}** — Rename\n\n"
+                    f"Abhi ka naam: {bot_display_name(bot)}\n\n"
+                    f"Naya display naam bhejo (1–{MAX_DISPLAY_NAME_LEN} "
+                    "chars). Ye naam My Bots list aur bot detail me "
+                    "dikhega.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("bbc:"):
+                bot_id = data[len("bbc:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                if not bot_user_ids(bot):
+                    await query.message.edit_text(
+                        "📣 Is bot ke abhi koi users nahi hain — "
+                        "broadcast karne ke liye pehle koi user bot se "
+                        "baat kare.",
+                        reply_markup=manage_kb(bot),
+                    )
+                    return
+                sess["mode"] = "bbc_add"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    f"📣 **{bot_display_name(bot)}** — Broadcast\n\n"
+                    f"{len(bot_user_ids(bot))} users ko jayega.\n"
+                    f"Jo message bhejna hai, wo likho "
+                    f"(max {MAX_BOT_BROADCAST_LEN} chars):",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data == "bbc_send":
+                body = (sess.get("pending_bbc") or "").strip()
+                bot_id = sess.get("bot_id")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not body or not bot:
+                    await query.message.edit_text(
+                        "Broadcast text nahi mila — dobara try karo.",
+                        reply_markup=main_menu_kb(user_id),
+                    )
+                    return
+                if bot["owner_id"] != user_id:
+                    return
+                recipients = bot_user_ids(bot)
+                sent = await send_bot_broadcast(_c, bot, body)
+                sess["pending_bbc"] = None
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                log_event(
+                    store, bot["id"],
+                    f"broadcast: {sent}/{len(recipients)} users ko bheja")
+                await query.message.edit_text(
+                    f"📣 Broadcast ho gaya — "
+                    f"{sent}/{len(recipients)} users ko bheja.",
+                    reply_markup=manage_kb(bot),
+                )
+                return
+            if data == "bbc_cancel":
+                sess["pending_bbc"] = None
+                sess["mode"] = "idle"
+                await show_screen(query, store, sess)
+                return
             if data.startswith("key:"):
                 bot_id = data[4:]
                 bot = store.get_bot(bot_id)
@@ -3434,6 +3720,64 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}\n\nNaya welcome:\n{text[:400]}",
                 reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "rename":
+            # v1.1.7: per-bot display-name rename (My Bots -> Rename).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_display_name(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], f"rename: {bot['display_name']}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "bbc_add":
+            # v1.1.7: per-bot broadcast text -> preview + confirm.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if len(text) > MAX_BOT_BROADCAST_LEN:
+                await msg.reply_text(
+                    f"❌ Message bahut lamba hai ({len(text)} chars) — "
+                    f"max {MAX_BOT_BROADCAST_LEN} chars.\n"
+                    "Dobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            recipients = bot_user_ids(bot)
+            if not recipients:
+                await msg.reply_text(
+                    "📣 Is bot ke abhi koi users nahi hain — "
+                    "broadcast nahi bheja.",
+                    reply_markup=manage_kb(bot),
+                )
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                return
+            sess["pending_bbc"] = text
+            sess["mode"] = "idle"
+            await msg.reply_text(
+                f"📣 **Broadcast preview** "
+                f"({len(recipients)} users ko jayega):\n\n"
+                f"{text}\n\nBhejun?",
+                reply_markup=bbc_confirm_kb(),
             )
             return
         if mode == "kw_add":

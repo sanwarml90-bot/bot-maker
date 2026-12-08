@@ -1,7 +1,36 @@
-# Bot Creater v1.1.6 🤖
+# Bot Creater v1.1.7 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.7 — Per-bot AI on/off, display-name rename, AI language, per-bot broadcast, Backup now (2026-12-09)
+
+Cycle 3 of the 30-min improvement loop.
+
+- **🤖 Per-bot AI on/off toggle** — My Bots → bot → "🤖 AI: ON/OFF": ek tap
+  me us bot ki AI chat band/kholo. OFF ho to keywords aur commands pehle
+  jaise chalte hain, sirf AI chat skip hota hai aur ek chhota polite
+  fallback milta hai ("Is bot ki AI abhi OFF hai 🙂"). `ai_enabled`
+  save hota hai, export/import me bhi rehta hai.
+- **📣 Per-bot broadcast** — My Bots → bot → Broadcast: ek message likho
+  (max 500 chars) → preview me recipient count (bot ke known users) +
+  Confirm/Cancel → confirm pe har user ko jata hai, sent count ke saath.
+  Fail hone wale users silently skip hote hain. Bot ke koi users na hon to
+  kuch nahi bhejta, bas bata deta hai. Master broadcast se alag hai — ye
+  sirf us bot ke users ko jata hai.
+- **🏷️ Per-bot display-name rename** — My Bots → bot → Rename: naya display
+  naam likho (1–40 chars). My Bots list aur bot detail header me wahi naam
+  dikhta hai (na ho to Telegram naam). Telegram naam/username kabhi nahi
+  badalta. Rename save hota hai, export/import me bhi rehta hai.
+- **🌐 Per-bot AI reply language** — My Bots → bot → AI Language: Hinglish
+  (default), Hindi ya English chuno. Child bot ki AI usi language me jawab
+  deti hai — language instruction us bot ke system prompt me jud jata hai
+  (`child_ai_system_prompt`). Hinglish pe kuch nahi judta — pehle jaisa
+  behaviour. Language save hoti hai, export/import me bhi rehti hai.
+- **💾 Backup now** — Owner Panel me naya button: dabate hi current
+  data.json turant owner ko bhej deta hai (auto-backup wala hi format,
+  `maybe_auto_backup(..., force=True)` — 10-min throttle bypass hota hai).
+  "✅ Backup bhej diya" confirm milta hai.
 
 ## v1.1.6 — Quiz + FAQ templates, per-bot AI model picker, scheduled messages, per-bot users, export/import (2026-12-09)
 
@@ -279,7 +308,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**163 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**197 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
@@ -313,7 +342,13 @@ messages: strict HH:MM, max 3, tick ek din me ek hi baar bhejta hai, bina
 live client ke mark nahi hota; per-bot users: upsert + naam refresh + 200
 cap + legacy int migration, child route se record hota hai; export/import:
 keywords/welcome/ai_model/schedules round-trip, caption me KB + bot count;
-Delete confirm screen phir se dikhta hai).
+Delete confirm screen phir se dikhta hai),
+**v1.1.7** (per-bot AI on/off: OFF pe keywords/commands chalte hain, AI
+skip + polite fallback; display-name rename: 1–40 chars, My Bots list +
+detail header me dikhta hai; AI language: Hinglish/Hindi/English, system
+prompt me instruction judta hai, Hinglish pe kuch nahi judta; per-bot
+broadcast: preview + count + Confirm, failures skip, no-users pe kuch nahi
+bhejta; Backup now: force backup, non-owner blocked, throttle bypass).
 
 ## Notes / limits (v1)
 
