@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.4. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.6. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -9,6 +9,7 @@ No network, no real tokens, no Telegram calls.
 """
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 import re
@@ -2050,6 +2051,607 @@ class TestV115BlockFlow(unittest.IsolatedAsyncioTestCase):
             q2 = await h.callback("panel_unblock:111")
             self.assertFalse(bm.is_user_blocked(self.store, 111))
             self.assertNotIn("BLOCKED", q2.message.edited[-1][0])
+
+
+# --------------------------------------------------------------------------
+# v1.1.6 tests: quiz + FAQ templates, per-bot AI model picker, scheduled
+# messages, per-bot user list, export/import improvements, delete-confirm
+# screen fix (drive-by: it rendered the main menu in v1.1.5).
+# --------------------------------------------------------------------------
+
+
+class TestV116Templates(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_quiz_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "quiz"))
+        self.assertIn("/quiz", self.bot["commands"])
+        self.assertIn("/score", self.bot["commands"])
+        self.assertIn("Q1", self.bot["commands"]["/quiz"]["text"])
+        self.assertIn("quiz", self.bot["keywords"])
+        r = bm.route_child_message(self.bot, "/quiz", 999)
+        self.assertIn("Quiz time", r["text"])
+        r = bm.route_child_message(self.bot, "/score", 999)
+        self.assertIn("score", r["text"])
+
+    def test_faq_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "faq"))
+        self.assertIn("/faq", self.bot["commands"])
+        self.assertIn("/contact", self.bot["commands"])
+        self.assertIn("price", self.bot["keywords"])
+        self.assertIn("support", self.bot["keywords"])
+        r = bm.route_child_message(self.bot, "/faq", 999)
+        self.assertIn("FAQs", r["text"])
+        r = bm.route_child_message(self.bot, "what is the price?", 999)
+        self.assertIn("price", r["text"])
+
+    def test_newbot_picker_lists_new_templates(self):
+        kb = bm.newbot_kb()
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("Quiz" in l for l in labels))
+        self.assertTrue(any("FAQ" in l for l in labels))
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("tpl:quiz", cbs)
+        self.assertIn("tpl:faq", cbs)
+        # The old templates are still there.
+        self.assertIn("tpl:ai_chat", cbs)
+        self.assertIn("tpl:welcome", cbs)
+        self.assertIn("tpl:filestore", cbs)
+
+
+class TestV116BotAIModel(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_no_pick_means_master_default(self):
+        self.assertIsNone(bm.get_bot_ai_model(self.bot))
+
+    def test_set_valid_model_and_auto_clears(self):
+        model_id = bm.AI_MODELS[1]["id"]
+        ok, msg = bm.set_bot_ai_model(self.store, self.bot, model_id)
+        self.assertTrue(ok)
+        self.assertIn("set ho gaya", msg)
+        self.assertEqual(bm.get_bot_ai_model(self.bot), model_id)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_model"], model_id)
+        ok, _ = bm.set_bot_ai_model(self.store, self.bot, "auto")
+        self.assertTrue(ok)
+        self.assertIsNone(bm.get_bot_ai_model(self.bot))
+        self.assertNotIn("ai_model",
+                         self.store.get_bot(self.bot["id"]))
+
+    def test_set_unknown_model_rejected(self):
+        ok, _ = bm.set_bot_ai_model(self.store, self.bot, "no-such-model")
+        self.assertFalse(ok)
+        self.assertIsNone(bm.get_bot_ai_model(self.bot))
+
+    def test_stale_pick_treated_as_no_pick(self):
+        # A model that left the live free list must not be tried.
+        self.bot["ai_model"] = "openrouter/free"
+        self.assertIsNone(bm.get_bot_ai_model(self.bot))
+
+    def test_child_model_order_bot_pick_first(self):
+        bm.set_bot_ai_model(self.store, self.bot, "openai/gpt-oss-20b")
+        order = bm.child_model_order("groq", self.bot, self.store)
+        self.assertEqual(order[0], "openai/gpt-oss-20b")
+        self.assertEqual(order[1:], ["openai/gpt-oss-120b",
+                                     "qwen/qwen3.8-27b", "allam-2-7b"])
+
+    def test_child_model_order_master_default_when_no_pick(self):
+        self.assertTrue(self.store.set_ai_model("openai/gpt-oss-20b"))
+        order = bm.child_model_order("groq", self.bot, self.store)
+        self.assertEqual(order[0], "openai/gpt-oss-20b")
+        # A pick for another provider does not leak into this one.
+        order_or = bm.child_model_order("openrouter", self.bot, self.store)
+        self.assertEqual(order_or[0], "google/gemma-4-31b-it:free")
+
+    def test_pick_persists_across_reload(self):
+        bm.set_bot_ai_model(self.store, self.bot, bm.AI_MODELS[2]["id"])
+        reloaded = bm.Store(self.store.path)
+        self.assertEqual(
+            bm.get_bot_ai_model(reloaded.get_bot(self.bot["id"])),
+            bm.AI_MODELS[2]["id"])
+
+    def test_manage_keyboard_has_new_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"aimodel:{self.bot['id']}", cbs)
+        self.assertIn(f"sched:{self.bot['id']}", cbs)
+        self.assertIn(f"busers:{self.bot['id']}", cbs)
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"del:{self.bot['id']}", cbs)
+        self.assertIn(f"kw:{self.bot['id']}", cbs)
+
+
+class TestV116ChildAIModelChain(unittest.IsolatedAsyncioTestCase):
+    """The child chain tries the bot's own model first — on the owner's
+    own key only, never the master's."""
+
+    _KEY_ENV = ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self._old_env = {k: os.environ.get(k) for k in self._KEY_ENV}
+        self._old_post_with_key = bm._ai_post_with_key
+        bm._AI_LAST_429.clear()
+        # The master HAS valid keys — the child must still never use them.
+        os.environ["OPENROUTER_API_KEY"] = "sk-or-masterkey123"
+        os.environ["GROQ_API_KEY"] = "gsk_masterkey123"
+
+    def tearDown(self):
+        bm._ai_post_with_key = self._old_post_with_key
+        bm._AI_LAST_429.clear()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _msgs(self):
+        return [{"role": "user", "content": "hi"}]
+
+    async def test_bot_pick_tried_first_on_owner_key(self):
+        bm.set_bot_ai_key(self.store, self.bot, "groq", "gsk_ownerkey456")
+        bm.set_bot_ai_model(self.store, self.bot, "qwen/qwen3.8-27b")
+        calls = []
+
+        def fake_post(provider, model, messages, key):
+            calls.append((provider, model, key))
+            return "hello dost, kya haal hai?"
+
+        bm._ai_post_with_key = fake_post
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, self._msgs(), user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(content, "hello dost, kya haal hai?")
+        self.assertEqual(
+            calls[0], ("groq", "qwen/qwen3.8-27b", "gsk_ownerkey456"))
+
+    async def test_master_default_first_when_no_pick(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-ownerkey456")
+        self.assertTrue(self.store.set_ai_model(bm.AI_MODELS[1]["id"]))
+        calls = []
+        bm._ai_post_with_key = lambda p, m, msgs, k: \
+            calls.append((p, m, k)) or "hi dost!"
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, self._msgs(), user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(calls[0][1], bm.AI_MODELS[1]["id"])
+        self.assertEqual(calls[0][2], "sk-or-ownerkey456")
+        self.assertNotIn("sk-or-masterkey123",
+                         [k for _, _, k in calls])
+
+
+class TestV116ModelPickerFlow(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> AI Model: provider list, pick a model, Auto clears it."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def test_pick_model_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aimodel:{self.bot['id']}")
+            self.assertIn("AI Model", q.message.edited[-1][0])
+            self.assertIn("master ka default", q.message.edited[-1][0])
+            q2 = await h.callback("botmodel_prov:openrouter")
+            self.assertIn("OpenRouter", q2.message.edited[-1][0])
+            cbs = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertIn("botmodel_set:openrouter:1", cbs)
+            self.assertIn("botmodel_auto", cbs)
+            self.assertIn("back", cbs)
+            await h.callback("botmodel_set:openrouter:1")
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["ai_model"], bm.AI_MODELS[1]["id"])
+            # Auto clears the pick back to the master default.
+            await h.callback("botmodel_auto")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"]).get("ai_model"))
+
+    async def test_other_users_cannot_pick_model(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"aimodel:{self.bot['id']}")
+            self.assertEqual(q.message.edited, [])
+            self.assertIsNone(bm.get_bot_ai_model(self.bot))
+
+
+class TestV116Schedules(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_parse_schedule_time(self):
+        self.assertEqual(bm.parse_schedule_time("09:30"), "09:30")
+        self.assertEqual(bm.parse_schedule_time("00:00"), "00:00")
+        self.assertEqual(bm.parse_schedule_time("23:59"), "23:59")
+        for bad in ("9:30", "25:00", "09:60", "24:00", "ab:cd", "",
+                    "09:30:00", "9:3"):
+            self.assertIsNone(bm.parse_schedule_time(bad), bad)
+
+    def test_add_and_delete_schedule(self):
+        ok, msg = bm.add_bot_schedule(self.store, self.bot, "09:30",
+                                      "Good morning!")
+        self.assertTrue(ok)
+        self.assertIn("09:30", msg)
+        scheds = self.store.get_bot(self.bot["id"])["schedules"]
+        self.assertEqual(len(scheds), 1)
+        self.assertEqual(scheds[0]["time"], "09:30")
+        self.assertEqual(scheds[0]["text"], "Good morning!")
+        self.assertEqual(scheds[0]["last_sent"], "")
+        self.assertTrue(bm.delete_bot_schedule(
+            self.store, self.bot, scheds[0]["id"]))
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["schedules"], [])
+        self.assertFalse(bm.delete_bot_schedule(
+            self.store, self.bot, "nope"))
+
+    def test_add_rejects_bad_time_long_text_empty(self):
+        ok, msg = bm.add_bot_schedule(self.store, self.bot, "25:00", "hi")
+        self.assertFalse(ok)
+        self.assertIn("HH:MM", msg)
+        ok, _ = bm.add_bot_schedule(self.store, self.bot, "09:30", "   ")
+        self.assertFalse(ok)
+        ok, msg = bm.add_bot_schedule(self.store, self.bot, "09:30",
+                                      "x" * (bm.MAX_SCHEDULE_TEXT_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_SCHEDULE_TEXT_LEN), msg)
+
+    def test_max_three_schedules(self):
+        for i in range(bm.MAX_SCHEDULES_PER_BOT):
+            ok, _ = bm.add_bot_schedule(self.store, self.bot,
+                                        f"0{i}:00", f"msg {i}")
+            self.assertTrue(ok)
+        ok, msg = bm.add_bot_schedule(self.store, self.bot, "09:00",
+                                      "extra")
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_SCHEDULES_PER_BOT), msg)
+
+    def test_due_schedules(self):
+        # 09:30 IST = 04:00 UTC.
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        due_at = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+        due = bm.due_schedules(self.store, due_at)
+        self.assertEqual(len(due), 1)
+        self.assertEqual(due[0][0]["id"], self.bot["id"])
+        self.assertEqual(due[0][1]["time"], "09:30")
+        # One minute earlier: not due.
+        self.assertEqual(bm.due_schedules(
+            self.store,
+            datetime(2026, 12, 9, 3, 59, tzinfo=timezone.utc)), [])
+        # After it was sent today: not due again.
+        bm.mark_schedule_sent(self.store, self.bot, due[0][1]["id"],
+                              "2026-12-09")
+        self.assertEqual(bm.due_schedules(self.store, due_at), [])
+        # Next day at the same time: due again.
+        self.assertEqual(len(bm.due_schedules(
+            self.store,
+            datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc))), 1)
+
+    def test_due_skips_off_bots(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "hi")
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        self.assertEqual(bm.due_schedules(
+            self.store,
+            datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)), [])
+
+
+class TestV116ScheduleTick(unittest.IsolatedAsyncioTestCase):
+    """One tick sends due schedules once, marks them sent, never
+    double-sends within a day."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+
+    async def test_tick_sends_once_and_marks_sent(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        when = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)  # 09:30 IST
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 1)
+        self.assertEqual(sorted(u for u, _ in sent_to), [555, 777])
+        self.assertTrue(all(t == "Good morning!" for _, t in sent_to))
+        # Same minute again: no double-send.
+        n2 = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n2, 0)
+        self.assertEqual(len(sent_to), 2)
+        # Next day: sends again.
+        n3 = await bm.run_schedule_tick(
+            self.store, datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc))
+        self.assertEqual(n3, 1)
+        self.assertEqual(len(sent_to), 4)
+
+    async def test_tick_skips_bot_without_live_client(self):
+        # No client registered: nothing sent, not marked — retried later.
+        when = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 0)
+        sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+        self.assertEqual(sched["last_sent"], "")
+
+
+class TestV116ScheduleFlow(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Schedule: add with 'HH:MM | message', delete by button."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def test_add_schedule_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"sched:{self.bot['id']}")
+            self.assertIn("Scheduled", q.message.edited[-1][0])
+            q2 = await h.callback(f"schedadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "sched_add")
+            self.assertIn("HH:MM | message", q2.message.edited[-1][0])
+            msg = await h.text("09:30 | Good morning dost! 🌞")
+            self.assertTrue(any("add ho gaya" in t
+                                for t, _ in msg.replied))
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(len(got["schedules"]), 1)
+            self.assertEqual(got["schedules"][0]["time"], "09:30")
+            self.assertEqual(h.sess()["mode"], "idle")
+            # Delete via the schedules screen button (index 0).
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            await h.callback(f"scheddel:{self.bot['id']}:0")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["schedules"], [])
+
+    async def test_bad_time_rejected_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"schedadd:{self.bot['id']}")
+            msg = await h.text("25:00 | hello")
+            self.assertTrue(any("HH:MM" in t for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["schedules"], [])
+            # Still in sched_add mode, so the user can retry.
+            self.assertEqual(h.sess()["mode"], "sched_add")
+
+
+class TestV116BotUsers(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_record_upserts_name(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        bm.record_bot_user(self.bot, 555, "Rahul Kumar")  # revisit
+        self.store.set_bot(self.bot)
+        users = self.store.get_bot(self.bot["id"])["users"]
+        self.assertEqual(len(users), 2)
+        self.assertEqual(users[0], {"id": 555, "name": "Rahul Kumar"})
+        self.assertEqual(bm.bot_user_ids(self.bot), [555, 777])
+
+    def test_record_caps_at_200_oldest_dropped(self):
+        for i in range(205):
+            bm.record_bot_user(self.bot, 1000 + i, f"User{i}")
+        users = self.bot["users"]
+        self.assertEqual(len(users), bm.MAX_BOT_USERS)
+        self.assertEqual(users[0]["id"], 1005)
+        self.assertEqual(users[-1]["id"], 1204)
+
+    def test_legacy_int_entries_migrated(self):
+        self.bot["users"] = [111, 222]
+        bm.record_bot_user(self.bot, 333, "New")
+        self.assertEqual(self.bot["users"],
+                         [{"id": 111, "name": ""},
+                          {"id": 222, "name": ""},
+                          {"id": 333, "name": "New"}])
+        self.assertEqual(bm.bot_user_ids(self.bot), [111, 222, 333])
+
+    def test_users_text_shows_first_ten_and_count(self):
+        for i in range(12):
+            bm.record_bot_user(self.bot, 100 + i, f"User{i}")
+        text = bm.bot_users_text(self.bot)
+        self.assertIn("Total users: 12", text)
+        self.assertIn("User0", text)
+        self.assertIn("`100`", text)
+        self.assertIn("User9", text)
+        self.assertNotIn("User10", text)
+        self.assertIn("aur 2 users", text)
+
+
+class TestV116UsersFlow(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Users: the recorded user list renders with names."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+
+    async def test_users_button_shows_list(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"busers:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Total users: 2", text)
+            self.assertIn("Rahul", text)
+            self.assertIn("`555`", text)
+            self.assertIn("Priya", text)
+
+
+class TestV116ChildRouteRecordsUser(unittest.IsolatedAsyncioTestCase):
+    """An incoming child-bot message records the user (name + id)."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+
+    async def test_incoming_message_upserts_user(self):
+        app = Client("t-child-users", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        route = None
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    route = hh.callback
+        self.assertIsNotNone(route)
+
+        class _FakeChildUser:
+            def __init__(self):
+                self.id = 555
+                self.first_name = "Rahul"
+                self.is_bot = False
+
+        class _FakeChildMsg:
+            def __init__(self):
+                self.from_user = _FakeChildUser()
+                self.text = "hello"
+                self.caption = None
+                self.reply_to_message = None
+                self.replied = []
+
+            async def reply_text(self, text, **_kw):
+                self.replied.append(text)
+
+        msg = _FakeChildMsg()
+        await route(None, msg)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["msg_count"], 1)
+        self.assertTrue(any("/help" in t for t in msg.replied))
+
+
+class TestV116ExportImport(unittest.TestCase):
+    def test_roundtrip_keeps_new_fields(self):
+        store, _ = _make_store()
+        bot = _make_bot(store)
+        bot["welcome"] = "Naya welcome!"
+        bm.add_bot_keyword(store, bot, "price", "Plans dekho")
+        bm.set_bot_ai_model(store, bot, bm.AI_MODELS[1]["id"])
+        bm.add_bot_schedule(store, bot, "09:30", "Good morning!")
+        bm.record_bot_user(bot, 555, "Rahul")
+        store.set_bot(bot)
+        raw = bm.export_data_bytes(store)
+        # The exported bytes themselves carry the new fields.
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][bot["id"]]
+        self.assertEqual(exp_bot["welcome"], "Naya welcome!")
+        self.assertEqual(exp_bot["keywords"], {"price": "Plans dekho"})
+        self.assertEqual(exp_bot["ai_model"], bm.AI_MODELS[1]["id"])
+        self.assertEqual(len(exp_bot["schedules"]), 1)
+        self.assertEqual(exp_bot["schedules"][0]["time"], "09:30")
+        # Import into a fresh store restores them all.
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(bot["id"])
+        self.assertEqual(got["welcome"], "Naya welcome!")
+        self.assertEqual(got["keywords"], {"price": "Plans dekho"})
+        self.assertEqual(got["ai_model"], bm.AI_MODELS[1]["id"])
+        self.assertEqual(got["schedules"][0]["text"], "Good morning!")
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+
+    def test_old_bot_backfilled_on_load(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        # Simulate a pre-v1.1.6 bot: strip the new fields from disk.
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][bot["id"]].pop("ai_model", None)
+        data["bots"][bot["id"]].pop("schedules", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        reloaded = bm.Store(path)
+        got = reloaded.get_bot(bot["id"])
+        self.assertIn("ai_model", got)
+        self.assertEqual(got["schedules"], [])
+
+    def test_export_caption_shows_size_and_bot_count(self):
+        store, _ = _make_store()
+        _make_bot(store, owner=111)
+        _make_bot(store, owner=222)
+        caption = bm.export_caption(store)
+        self.assertIn("KB", caption)
+        self.assertIn("2 bots", caption)
+        self.assertIn("data.json", caption)
+        self.assertNotIn("sk-or-", caption)
+
+
+class TestV116ExportFlow(unittest.IsolatedAsyncioTestCase):
+    """Owner /export: the document caption shows size + bot count."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        _make_bot(self.store, owner=111)
+        _make_bot(self.store, owner=222)
+
+    async def test_export_caption_shows_size_and_count(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            msg = _FakeMessage(self.OWNER)
+            await h.cbs["_export"](None, msg)
+            self.assertEqual(len(msg.documents), 1)
+            path, caption = msg.documents[0]
+            self.assertEqual(path, self.store.path)
+            self.assertIn("KB", caption)
+            self.assertIn("2 bots", caption)
+
+
+class TestV116DeleteConfirm(unittest.IsolatedAsyncioTestCase):
+    """Drive-by fix: the Delete confirm screen rendered the main menu
+    in v1.1.5 — its branch was unreachable dead code after the keywords
+    screen's return (the `if screen == ...` line was lost)."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_delete_confirm_screen_renders(self):
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        nav.push("delete_confirm", bot_id=self.bot["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("delete kar dun", text)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"del_yes:{self.bot['id']}", cbs)
+        self.assertIn("back", cbs)
+
+    async def test_delete_flow_confirms_and_deletes(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"del:{self.bot['id']}")
+            self.assertIn("delete kar dun", q.message.edited[-1][0])
+            await h.callback(f"del_yes:{self.bot['id']}")
+            self.assertIsNone(self.store.get_bot(self.bot["id"]))
 
 
 if __name__ == "__main__":

@@ -4,3 +4,5 @@ __pycache__/
 data.json
 *.log
 .env
+.loop-lock
+improvement-log.md

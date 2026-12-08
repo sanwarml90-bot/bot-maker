@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.5 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.6 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -26,7 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from pyrogram import Client, filters, idle
 from pyrogram.types import (
@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.5"
+VERSION = "1.1.6"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -45,6 +45,12 @@ MAX_WELCOME_LEN = 400
 MAX_KEYWORDS_PER_BOT = 10
 MAX_KEYWORD_LEN = 50
 MAX_KEYWORD_REPLY_LEN = 300
+# v1.1.6 limits: scheduled messages per bot, stored users per bot.
+MAX_SCHEDULES_PER_BOT = 3
+MAX_SCHEDULE_TEXT_LEN = 300
+MAX_BOT_USERS = 200
+# All schedule times are IST (the users' timezone).
+IST = timezone(timedelta(hours=5, minutes=30))
 
 # Owner Panel: owner-only. Env override, default Sanji.
 OWNER_ID = int(os.environ.get("OWNER_ID", "7966027018"))
@@ -185,13 +191,18 @@ class Store:
 
     @staticmethod
     def _ensure_defaults(data: dict) -> None:
-        """Fill in settings/master_log for stores created before v1.1."""
+        """Fill in settings/master_log for stores created before v1.1,
+        and backfill per-bot fields added later (v1.1.6: ai_model,
+        schedules) so old bots behave like new ones."""
         settings = data.setdefault("settings", {})
         settings.setdefault("maintenance", False)
         settings.setdefault("ai_provider", "openrouter")
         settings.setdefault("ai_model", "auto")
         settings.setdefault("ai_prompt_default", DEFAULT_AI_PROMPT)
         data.setdefault("master_log", [])
+        for bot in data.get("bots", {}).values():
+            if isinstance(bot, dict):
+                _normalize_bot_fields(bot)
 
     def save(self) -> None:
         with self.lock:
@@ -230,6 +241,12 @@ class Store:
             # {"openrouter": "sk-or-..."}. The MASTER's env keys are NEVER
             # used for a child bot — a child with AI needs its owner's key.
             "ai_keys": {},
+            # Per-bot AI model pick (v1.1.6): a model id, or None = use
+            # the master's current default model.
+            "ai_model": None,
+            # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
+            # "text", "last_sent" YYYY-MM-DD}].
+            "schedules": [],
             "on": True,
             "welcome": f"Namaste! Main {name} hoon 🙂 /help likho.",
             "ai_chat": False,
@@ -371,9 +388,45 @@ def log_master_event(store: Store, event: str) -> None:
 AUTO_BACKUP_MIN_INTERVAL_SECS = 600  # at most one auto-backup per 10 min
 
 
+def _normalize_bot_fields(bot: dict) -> None:
+    """Backfill per-bot fields added after the bot was created, so old
+    bots export/import exactly like new ones (v1.1.6): keywords,
+    welcome, ai_model and schedules are always present."""
+    bot.setdefault("keywords", {})
+    bot.setdefault("welcome",
+                   f"Namaste! Main {bot.get('name', 'Bot')} hoon 🙂 "
+                   "/help likho.")
+    bot.setdefault("ai_model", None)
+    bot.setdefault("schedules", [])
+    bot.setdefault("users", [])
+
+
 def export_data_bytes(store: Store) -> bytes:
-    """The whole store as data.json bytes (for /export + auto-backup)."""
-    return json.dumps(store.data, ensure_ascii=False, indent=2).encode("utf-8")
+    """The whole store as data.json bytes (for /export + auto-backup).
+    Every bot carries its keywords, welcome text, ai_model and
+    schedules (v1.1.6) — normalized on a copy, so an export always
+    round-trips those fields even for bots created before v1.1.6."""
+    data = json.loads(json.dumps(store.data, ensure_ascii=False))
+    for bot in data.get("bots", {}).values():
+        if isinstance(bot, dict):
+            _normalize_bot_fields(bot)
+    return json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def export_caption(store: Store) -> str:
+    """Caption for /export (v1.1.6): file size (KB) + bot count, so the
+    owner sees at a glance what the backup holds. The size is the
+    actual data.json file's size when it exists."""
+    try:
+        size = os.path.getsize(store.path)
+    except OSError:
+        size = len(export_data_bytes(store))
+    return (
+        "💾 Bot Creater backup — data.json "
+        f"({size / 1024:.1f} KB, {len(store.data.get('bots', {}))} bots)\n"
+        "⚠️ Isme bot tokens + AI keys hain — "
+        "kisi ko forward mat karo."
+    )
 
 
 def import_data_bytes(store: Store, raw: bytes) -> tuple:
@@ -394,6 +447,7 @@ def import_data_bytes(store: Store, raw: bytes) -> tuple:
     for bid, b in data["bots"].items():
         if not isinstance(b, dict) or not b.get("id") or not b.get("token"):
             return False, f"Bot {bid} ka data adhura hai (id/token nahi)."
+        _normalize_bot_fields(b)
     backup_path = (store.path + ".bak-"
                    + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
     try:
@@ -641,6 +695,43 @@ TEMPLATES = {
                 "/about": {"text": "Ye bot Bot Creater se bana hai 🤖", "buttons": []},
             },
             "keywords": {},
+        },
+    },
+    "quiz": {
+        "label": "❓ Quiz Bot",
+        "desc": "Quiz/trivia khelne wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste! Main quiz bot hoon ❓ /quiz likho aur kheliye!",
+            "commands": {
+                "/start": {"text": "Namaste! Main quiz bot hoon ❓ /quiz likho aur kheliye!", "buttons": []},
+                "/help": {"text": "Commands:\n/quiz — naya sawal\n/score — apna score dekho", "buttons": []},
+                "/quiz": {"text": "❓ Quiz time!\n\nQ1: Bharat ki rajdhani kya hai?\nA) Mumbai  B) Delhi  C) Kolkata\n\nJawab likho: 'Q1 Delhi' 🙂", "buttons": []},
+                "/score": {"text": "🏆 Tumhara score: 0\nRoz /quiz khelo aur score badhao!", "buttons": []},
+            },
+            "keywords": {
+                "quiz": "Quiz khelne ke liye /quiz likho ❓",
+                "score": "Apna score dekhne ke liye /score likho 🏆",
+            },
+        },
+    },
+    "faq": {
+        "label": "🙋 FAQ / Support Bot",
+        "desc": "Sawalon ke jawab + support wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste! Main support bot hoon 🙋 Sawal ho to /faq likho ya seedha likho.",
+            "commands": {
+                "/start": {"text": "Namaste! Main support bot hoon 🙋 Sawal ho to /faq likho ya seedha likho.", "buttons": []},
+                "/help": {"text": "Commands:\n/faq — aksar puche jaane wale sawal\n/contact — support se contact karo", "buttons": []},
+                "/faq": {"text": "❓ FAQs:\n• Price kya hai? — 'price' likho\n• Timing kya hai? — 'timing' likho\n• Support chahiye? — /contact likho", "buttons": []},
+                "/contact": {"text": "📞 Support se contact karne ke liye yahan apna sawal likho, ya group admin se baat karo. Jaldi jawab milega 🙂", "buttons": []},
+            },
+            "keywords": {
+                "price": "Hamare plans aur price /faq me dekho 🙂",
+                "timing": "Support timing: subah 9 baje se raat 9 baje tak 🙂",
+                "support": "Support ke liye /contact likho 📞",
+            },
         },
     },
 }
@@ -964,13 +1055,68 @@ async def ai_chain_reply(messages, store: Store, user_text: str = "",
     return None, err
 
 
-async def child_ai_chain_reply(bot: dict, messages, user_text: str = ""):
+def get_bot_ai_model(bot: dict, store=None):
+    """A child bot's own picked model id, or None when it has no pick —
+    then the master's current default model is used instead. A saved id
+    that is no longer served free is treated as no pick."""
+    picked = (bot.get("ai_model") or "").strip()
+    if picked and picked in _all_model_ids():
+        return picked
+    return None
+
+
+def _bot_model_label(model_id: str) -> str:
+    """Short label for a model id (which provider it belongs to)."""
+    for provider, cfg in AI_PROVIDERS.items():
+        if model_id in (cfg["models"] or []):
+            return _model_label(provider, model_id)
+    return model_id.split("/")[-1].replace(":free", "")
+
+
+def set_bot_ai_model(store: Store, bot: dict, model_id: str) -> tuple:
+    """Set a child bot's own AI model. "auto" clears the pick (the bot
+    then uses the master's current default model). Returns (ok, msg)."""
+    model_id = (model_id or "").strip()
+    if model_id == "auto":
+        bot.pop("ai_model", None)
+        store.set_bot(bot)
+        return True, (
+            "AI model reset — ab master ka default model chalega."
+        )
+    if model_id not in _all_model_ids():
+        return False, "Ye model nahi mila — list se chuno."
+    bot["ai_model"] = model_id
+    store.set_bot(bot)
+    return True, f"AI model set ho gaya ✅ ({_bot_model_label(model_id)})"
+
+
+def child_model_order(provider: str, bot: dict, store=None) -> list:
+    """Model try-order for a CHILD bot in one provider: the bot's own
+    pick first (when it belongs to this provider), else the master's
+    current default model first (when it belongs to this provider),
+    else the provider's plain list order."""
+    models = list(AI_PROVIDERS[provider]["models"])
+    picked = get_bot_ai_model(bot, store)
+    if picked and picked in models:
+        return [picked] + [m for m in models if m != picked]
+    if store is not None:
+        chosen = store.get_ai_model()
+        if chosen != "auto" and chosen in models:
+            return [chosen] + [m for m in models if m != chosen]
+    return models
+
+
+async def child_ai_chain_reply(bot: dict, messages, user_text: str = "",
+                               store=None):
     """AI chain for a CHILD bot — uses ONLY that bot owner's own per-bot
     keys (bot["ai_keys"]). The master's env keys are NEVER read here, so
-    a child can never silently run on the master's key. Providers in
-    order openrouter -> groq -> gemini, plain list order per provider
-    (the Owner Panel's picked model is the MASTER's, not the child's).
-    Returns (content, None) on success or (None, error_string)."""
+    a child can never silently run on the master's key. The bot's own
+    picked model (if any) is tried FIRST in its provider, then the
+    master's default model, then the rest of the provider's list.
+    Providers in order openrouter -> groq -> gemini, plain list order
+    per provider (the Owner Panel's picked model is the MASTER's, not
+    the child's). Returns (content, None) on success or
+    (None, error_string)."""
     failed: dict = {}
     usable = [p for p in AI_PROVIDER_ORDER if bot_ai_key(bot, p)]
     if not usable:
@@ -980,7 +1126,7 @@ async def child_ai_chain_reply(bot: dict, messages, user_text: str = ""):
         )
     for provider in usable:
         key = bot_ai_key(bot, provider)
-        for model in AI_PROVIDERS[provider]["models"]:
+        for model in child_model_order(provider, bot, store):
             if time.time() - _AI_LAST_429.get(model, 0) < _AI_COOLDOWN_SECS:
                 failed.setdefault(provider, "sab 429 cooldown")
                 continue
@@ -1215,6 +1361,10 @@ def bot_summary(bot: dict) -> str:
     for word, reply in (bot.get("keywords") or {}).items():
         lines.append(f"  '{word}' -> {reply[:120]}")
     lines.append(
+        f"AI model: {bot.get('ai_model') or 'master default'}")
+    lines.append(
+        f"Schedules: {len(bot.get('schedules') or [])}")
+    lines.append(
         f"Stats: {len(bot.get('users', []))} users, "
         f"{bot.get('msg_count', 0)} messages"
     )
@@ -1427,6 +1577,194 @@ def delete_bot_keyword(store: Store, bot: dict, keyword: str) -> bool:
     return False
 
 
+# --------------------------------------------------------------------------
+# v1.1.6 — per-bot AI model picker, scheduled messages, per-bot users.
+# Pure helpers (no network) so they are easy to test.
+# --------------------------------------------------------------------------
+
+def bot_user_ids(bot: dict) -> list:
+    """User ids of a child bot's known users. Handles both shapes:
+    new entries are {"id", "name"} dicts (v1.1.6), old ones plain ints."""
+    ids = []
+    for u in bot.get("users", []) or []:
+        uid = u.get("id") if isinstance(u, dict) else u
+        if isinstance(uid, int):
+            ids.append(uid)
+    return ids
+
+
+def record_bot_user(bot: dict, user_id: int, name: str = "") -> None:
+    """Upsert one user into a child bot's known users: {id, name}.
+    A re-visit refreshes the stored name; the list is capped at
+    MAX_BOT_USERS (oldest dropped). Legacy plain-int entries are
+    migrated to dicts in place. Pure — the caller saves the bot."""
+    users = bot.setdefault("users", [])
+    for i, u in enumerate(users):
+        if isinstance(u, int):
+            users[i] = {"id": u, "name": ""}
+    name = (name or "")[:100]
+    for u in users:
+        if isinstance(u, dict) and u.get("id") == user_id:
+            if name:
+                u["name"] = name
+            return
+    users.append({"id": user_id, "name": name})
+    if len(users) > MAX_BOT_USERS:
+        del users[:len(users) - MAX_BOT_USERS]
+
+
+def bot_users_text(bot: dict, limit: int = 10) -> str:
+    """Read-only user list for My Bots → Users: total + first ~10
+    with name and id."""
+    users = bot.get("users", []) or []
+    lines = [
+        f"👥 **{bot.get('name')} — Users**\n",
+        f"Total users: {len(users)}\n",
+    ]
+    for u in users[:limit]:
+        if isinstance(u, dict):
+            name = (u.get("name") or "—").strip() or "—"
+            lines.append(f"• {name} — `{u.get('id')}`")
+        else:
+            lines.append(f"• `{u}`")
+    if len(users) > limit:
+        lines.append(f"\n...aur {len(users) - limit} users")
+    return "\n".join(lines)
+
+
+_SCHEDULE_TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+def parse_schedule_time(text: str):
+    """Strict HH:MM (24h, IST) validation. Returns the normalized
+    "HH:MM" or None — "9:30", "25:00" and "09:60" are all invalid."""
+    text = (text or "").strip()
+    if _SCHEDULE_TIME_RE.match(text):
+        return text
+    return None
+
+
+def add_bot_schedule(store: Store, bot: dict, time_str: str,
+                     text: str) -> tuple:
+    """Add a daily scheduled message (v1.1.6). Max
+    MAX_SCHEDULES_PER_BOT per bot, message ≤ MAX_SCHEDULE_TEXT_LEN.
+    Returns (ok, message)."""
+    when = parse_schedule_time(time_str)
+    if not when:
+        return False, (
+            "Time galat hai — HH:MM format me likho (jaise 09:30). "
+            "Ghanta 00–23, minute 00–59."
+        )
+    text = (text or "").strip()
+    if not text:
+        return False, "Message khaali hai — kuch likho 🙂"
+    if len(text) > MAX_SCHEDULE_TEXT_LEN:
+        return False, (
+            f"Message bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_SCHEDULE_TEXT_LEN} chars."
+        )
+    scheds = bot.setdefault("schedules", [])
+    if len(scheds) >= MAX_SCHEDULES_PER_BOT:
+        return False, (
+            f"Max {MAX_SCHEDULES_PER_BOT} schedules allowed — "
+            "pehle koi delete karo."
+        )
+    sched_id = (str(int(time.time() * 1000))[-8:]
+                + os.urandom(2).hex())
+    scheds.append({"id": sched_id, "time": when, "text": text,
+                   "last_sent": ""})
+    store.set_bot(bot)
+    return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
+
+
+def delete_bot_schedule(store: Store, bot: dict, schedule_id: str) -> bool:
+    """Delete one schedule by id. Returns False when not found."""
+    scheds = bot.get("schedules", []) or []
+    for i, s in enumerate(scheds):
+        if isinstance(s, dict) and s.get("id") == schedule_id:
+            del scheds[i]
+            store.set_bot(bot)
+            return True
+    return False
+
+
+def due_schedules(store: Store, now=None) -> list:
+    """Which (bot, schedule) pairs are due right now: the schedule's
+    HH:MM matches the current IST minute AND it has not already been
+    sent today (last_sent != today's date), so a tick can never
+    double-send within a day. OFF bots are skipped. Pure — no mutation.
+    `now` is a datetime (naive = UTC); default is the current time."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_ist = now.astimezone(IST)
+    today = now_ist.strftime("%Y-%m-%d")
+    hhmm = now_ist.strftime("%H:%M")
+    due = []
+    for bot in store.data.get("bots", {}).values():
+        if not bot.get("on"):
+            continue
+        for sched in bot.get("schedules", []) or []:
+            if not isinstance(sched, dict):
+                continue
+            if sched.get("time") == hhmm \
+                    and sched.get("last_sent") != today:
+                due.append((bot, sched))
+    return due
+
+
+def mark_schedule_sent(store: Store, bot: dict, schedule_id: str,
+                       date_str: str) -> bool:
+    """Mark one schedule sent on a date (YYYY-MM-DD). Returns False
+    when the schedule is not on this bot."""
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict) and sched.get("id") == schedule_id:
+            sched["last_sent"] = date_str
+            store.set_bot(bot)
+            return True
+    return False
+
+
+async def run_schedule_tick(store: Store, now=None) -> int:
+    """One scheduler tick: send every due schedule to that bot's known
+    users via the child client, then mark it sent for today. A bot
+    whose client is not running is skipped (not marked) so the message
+    is retried on a later tick. Returns how many schedules were sent."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(IST).strftime("%Y-%m-%d")
+    sent = 0
+    for bot, sched in due_schedules(store, now):
+        client = CHILD_CLIENTS.get(bot["id"])
+        if client is None:
+            continue
+        for uid in bot_user_ids(bot):
+            try:
+                await client.send_message(uid, sched["text"])
+            except Exception:
+                continue
+        mark_schedule_sent(store, bot, sched["id"], today)
+        log_event(store, bot["id"],
+                  f"scheduled msg bheja ({sched['time']})")
+        sent += 1
+    return sent
+
+
+async def schedule_loop(store: Store, interval: int = 60):
+    """Background task (started in amain): tick every `interval`
+    seconds forever. Never raises — a failed tick is logged and the
+    loop keeps going."""
+    while True:
+        try:
+            await run_schedule_tick(store)
+        except Exception as exc:
+            log.warning("schedule tick failed: %s", exc)
+        await asyncio.sleep(interval)
+
+
 def route_child_message(bot: dict, text: str, user_id: int) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
@@ -1528,6 +1866,8 @@ def manage_kb(bot):
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
+        [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
+        [_btn("👥 Users", f"busers:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
@@ -1543,6 +1883,52 @@ def keywords_kb(bot):
     for i, word in enumerate(sorted((bot.get("keywords") or {}).keys())):
         rows.append([_btn(f"❌ {word[:30]}", f"kwdel:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add keyword", f"kwadd:{bot['id']}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def schedules_kb(bot):
+    """Schedules screen keyboard (v1.1.6): one delete button per
+    schedule (index-based, so long texts stay under the 64-byte
+    callback limit), plus Add."""
+    rows = []
+    for i, sched in enumerate(bot.get("schedules", []) or []):
+        if isinstance(sched, dict):
+            rows.append([_btn(
+                f"❌ {sched.get('time', '?')} — "
+                f"{(sched.get('text') or '')[:25]}",
+                f"scheddel:{bot['id']}:{i}")])
+    rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def botmodel_providers_kb(bot):
+    """AI Model screen keyboard (v1.1.6): provider picker, then the
+    model list for that provider. Shows per-provider key status so the
+    owner knows which providers this bot can actually use."""
+    rows = []
+    for p in AI_PROVIDER_ORDER:
+        rows.append([_btn(
+            f"{AI_PROVIDERS[p]['label']} ({bot_ai_key_status(bot, p)})",
+            f"botmodel_prov:{p}")])
+    rows.append([_btn("🔀 Auto — master ka default use karo",
+                      "botmodel_auto")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def botmodel_list_kb(bot, provider: str):
+    """Model list for one provider (v1.1.6): index-based callbacks, so
+    long model ids stay under the 64-byte callback limit."""
+    rows = []
+    picked = get_bot_ai_model(bot)
+    for i, model_id in enumerate(AI_PROVIDERS[provider]["models"]):
+        mark = "✅ " if model_id == picked else ""
+        rows.append([_btn(mark + _model_label(provider, model_id),
+                          f"botmodel_set:{provider}:{i}")])
+    rows.append([_btn("🔀 Auto — master ka default use karo",
+                      "botmodel_auto")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -1659,7 +2045,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "3. **Finish** dabao — tab AI banana start karegi (commands batches me).\n"
             "4. BotFather token bhejo → check → **Confirm** → bot live ✅\n\n"
             "**My Bots** me apne bots On/Off, Edit, ✏️ Welcome, 📊 Stats, "
-            "🔑 Keywords, API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
+            "🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, "
+            "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
         )
@@ -1708,6 +2095,56 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         for word in sorted(kws):
             text += f"• `{word}` → {kws[word][:80]}\n"
         return text, keywords_kb(bot)
+    if screen == "botmodel":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        picked = get_bot_ai_model(bot)
+        if picked:
+            eff = _bot_model_label(picked) + " (is bot ki apni pick)"
+        else:
+            master = store.get_ai_model()
+            eff = ("auto (list order)" if master == "auto"
+                   else _bot_model_label(master)) + " (master ka default)"
+        text = (f"🤖 **{bot['name']} — AI Model**\n\n"
+                f"Abhi ka model: {eff}\n\n"
+                "Provider chuno — uske free models dikhenge. "
+                "Sirf wahi provider chalega jiski key is bot me hai "
+                "(🔑 AI Key se key daalo).")
+        return text, botmodel_providers_kb(bot)
+    if screen == "botmodel_list":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        provider = kw.get("provider", "openrouter")
+        if provider not in AI_PROVIDERS:
+            provider = "openrouter"
+        picked = get_bot_ai_model(bot)
+        text = (f"🤖 **{bot['name']} — {AI_PROVIDERS[provider]['label']} models**\n\n"
+                f"Abhi ka pick: {(_bot_model_label(picked) if picked else 'master default')}")
+        return text, botmodel_list_kb(bot, provider)
+    if screen == "schedules":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        scheds = bot.get("schedules", []) or []
+        text = (f"⏰ **{bot['name']} — Scheduled messages**\n\n"
+                f"{len(scheds)}/{MAX_SCHEDULES_PER_BOT} schedules "
+                "(roz, IST time pe)\n\n")
+        if not scheds:
+            text += ("Abhi koi schedule nahi hai. Add karo — bot roz us "
+                     "time pe ye message apne users ko bhejega.")
+        for sched in scheds:
+            if isinstance(sched, dict):
+                text += (f"• `{sched.get('time')}` — "
+                         f"{(sched.get('text') or '')[:80]}\n")
+        return text, schedules_kb(bot)
+    if screen == "botusers":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return bot_users_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+    if screen == "delete_confirm":
         bot = store.get_bot(kw.get("bot_id", ""))
         name = bot["name"] if bot else "?"
         return (f"🗑️ **{name}** delete kar dun?\nYe wapas nahi aayega.",
@@ -1860,7 +2297,7 @@ def get_session(user_id: int) -> dict:
             "nav": NavStack(),
             "mode": "idle",  # idle | desc | building | token | edit |
                              # newkey | aikey | panel_broadcast | panel_prompt
-                             # | welcome | kw_add
+                             # | welcome | kw_add | sched_add
             "bot_id": None,
             "template": None,
             "pending_token": None,
@@ -1906,6 +2343,7 @@ async def _child_ai_reply(bot: dict, user_text: str, store: Store):
             {"role": "user", "content": user_text},
         ],
         user_text=user_text,
+        store=store,
     )
     return content
 
@@ -1975,8 +2413,9 @@ def _register_child_handlers(client: Client, bot_id: str):
         user = msg.from_user
         if not user or user.is_bot:
             return
-        if user.id not in bot.get("users", []):
-            bot.setdefault("users", []).append(user.id)
+        # v1.1.6: record the user with name (upsert, capped at 200) —
+        # My Bots → Users shows this list, schedules send to it.
+        record_bot_user(bot, user.id, user.first_name or "")
         text = msg.text or msg.caption or ""
         # v1.1.5: count the message (and the command, if it is one).
         record_bot_message(bot, text)
@@ -1991,7 +2430,7 @@ def _register_child_handlers(client: Client, bot_id: str):
                 await msg.reply_text("Usage: /broadcast <message>")
                 return
             sent = 0
-            for uid in list(bot.get("users", [])):
+            for uid in bot_user_ids(bot):
                 try:
                     await _c.send_message(uid, body)
                     sent += 1
@@ -2201,11 +2640,7 @@ def register_master_handlers(app: Client):
             return
         await msg.reply_document(
             store.path,
-            caption=(
-                "💾 Bot Creater backup — data.json\n"
-                "⚠️ Isme bot tokens + AI keys hain — "
-                "kisi ko forward mat karo."
-            ),
+            caption=export_caption(store),
         )
 
     @app.on_message(filters.command("import") & filters.private)
@@ -2800,6 +3235,98 @@ def register_master_handlers(app: Client):
                                       f"keyword delete: {words[idx]}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.6: per-bot AI model picker -----------------------
+            if data.startswith("aimodel:"):
+                bot_id = data[len("aimodel:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["bot_id"] = bot_id
+                nav.push("botmodel", bot_id=bot_id)
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("botmodel_prov:"):
+                provider = data[len("botmodel_prov:"):]
+                if provider not in AI_PROVIDERS:
+                    provider = "openrouter"
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                nav.push("botmodel_list", bot_id=bot_id,
+                         provider=provider)
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("botmodel_set:"):
+                parts = data[len("botmodel_set:"):].rsplit(":", 1)
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if len(parts) == 2 and parts[1].isdigit() \
+                        and bot and bot["owner_id"] == user_id:
+                    provider = parts[0]
+                    idx = int(parts[1])
+                    models = AI_PROVIDERS.get(provider, {}).get("models") \
+                        or []
+                    if provider in AI_PROVIDERS and 0 <= idx < len(models):
+                        ok, info = set_bot_ai_model(
+                            store, bot, models[idx])
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"AI model badla: {models[idx]}")
+                await show_screen(query, store, sess)
+                return
+            if data == "botmodel_auto":
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_ai_model(store, bot, "auto")
+                    log_event(store, bot["id"],
+                              "AI model reset (master default)")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.6: scheduled messages + per-bot users -----------
+            if data.startswith("sched:"):
+                nav.push("schedules", bot_id=data[len("sched:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("schedadd:"):
+                bot_id = data[len("schedadd:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "sched_add"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    "⏰ **Schedule add karo**\n\n"
+                    "Is format me bhejo:\n"
+                    "`HH:MM | message`\n\n"
+                    f"Jaise: `09:30 | Good morning dost! 🌞`\n"
+                    f"Bot roz {MAX_SCHEDULE_TEXT_LEN} chars tak ka ye "
+                    "message us time (IST) pe apne users ko bhejega.\n"
+                    f"Max {MAX_SCHEDULES_PER_BOT} schedules per bot.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("scheddel:"):
+                parts = data[len("scheddel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        scheds = bot.get("schedules", []) or []
+                        idx = int(parts[1])
+                        if 0 <= idx < len(scheds):
+                            sched = scheds[idx]
+                            if delete_bot_schedule(
+                                    store, bot, sched.get("id", "")):
+                                log_event(
+                                    store, bot["id"],
+                                    f"schedule delete: {sched.get('time')}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("busers:"):
+                nav.push("botusers", bot_id=data[len("busers:"):])
+                await show_screen(query, store, sess)
+                return
             if data.startswith("key:"):
                 bot_id = data[4:]
                 bot = store.get_bot(bot_id)
@@ -2944,6 +3471,44 @@ def register_master_handlers(app: Client):
                 reply_markup=manage_kb(bot),
             )
             return
+        if mode == "sched_add":
+            # v1.1.6: add a scheduled message ("HH:MM | message").
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if "|" not in text:
+                await msg.reply_text(
+                    "Format: `HH:MM | message`\n"
+                    "Jaise: `09:30 | Good morning dost! 🌞`",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            when, body = text.split("|", 1)
+            ok, info = add_bot_schedule(store, bot, when, body)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"schedule add: {parse_schedule_time(when)}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            scheds = bot.get("schedules", []) or []
+            listing = "\n".join(
+                f"• `{s.get('time')}` — {(s.get('text') or '')[:80]}"
+                for s in scheds if isinstance(s, dict)
+            ) or "Koi schedule nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n⏰ **{bot['name']} — Schedules** "
+                f"({len(scheds)}/{MAX_SCHEDULES_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
         if mode == "building":
             await msg.reply_text(
                 "🤖 AI abhi bot bana rahi hai, thoda ruko 🙂")
@@ -3071,6 +3636,9 @@ async def amain():
     await drop_pending_updates(app)
     log.info("master bot started (v%s)", VERSION)
     log_master_event(store, "master bot started")
+    # v1.1.6: background scheduler — every 60s, send due scheduled
+    # messages to each child bot's users. Never blocks startup.
+    asyncio.create_task(schedule_loop(store))
     # Restart child bots that were ON.
     for bot in list(store.data["bots"].values()):
         if bot.get("on") and bot.get("token") and bot["token"] != "DRAFT":

@@ -1,7 +1,42 @@
-# Bot Creater v1.1.5 🤖
+# Bot Creater v1.1.6 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.6 — Quiz + FAQ templates, per-bot AI model picker, scheduled messages, per-bot users, export/import (2026-12-09)
+
+Cycle 2 of the 30-min improvement loop.
+
+- **❓ Quiz Bot + 🙋 FAQ / Support Bot templates** — New Bot → template
+  picker me do naye starters: Quiz Bot (`/quiz` sample sawal, `/score`,
+  quiz/score keywords) aur FAQ/Support Bot (`/faq`, `/contact`,
+  price/timing/support keywords).
+- **🤖 Per-bot AI Model picker** — My Bots → bot → AI Model: pehle provider
+  chuno, phir uske free models me se ek chuno (ya 🔀 Auto — master ka
+  default model). Bot ki apni pick uske provider me **pehle** try hoti hai,
+  phir master ka default model, phir baaki list. Child ki AI ab bhi sirf
+  uske owner ki apni per-bot key se chalti hai — master ki key kabhi nahi
+  lagti. Key na ho to model pick ka koi matlab nahi (AI OFF rehta hai).
+- **⏰ Scheduled messages** — My Bots → bot → Schedule: `HH:MM | message`
+  format me add karo (max 3 per bot, message ≤ 300 chars, time strict
+  HH:MM, IST). Bot roz us time pe ye message apne users ko bhejega (daily
+  repeat). List + ek-ek karke delete. Background task har 60s check karta
+  hai; ek schedule ek din me ek hi baar bhejta hai (no double-send).
+- **👥 Per-bot Users** — My Bots → bot → Users: bot ke known users ki list
+  (total + pehle 10, naam + id). Har incoming child-bot message pe user
+  upsert hota hai (`{id, name}`, max 200, sabse purana drop hota hai).
+  Read-only view hai — block/delete yahan nahi (owner block Owner Panel me
+  hai). Purane bots ke plain-id entries apne aap dict shape me migrate ho
+  jate hain; `/broadcast` aur schedules isi list ko use karte hain.
+- **💾 Export/Import improvements** — export me har bot ke keywords,
+  welcome text, `ai_model` aur schedules hamesha hote hain (purane bots ke
+  liye backfill bhi), aur import unhe wapas restore karta hai (round-trip
+  test hai). `/export` ka caption ab file size (KB) + bot count dikhata hai.
+- **Drive-by fix:** My Bots → Delete ka confirm screen v1.1.5 me main menu
+  dikhata tha (uski branch keywords screen ke `return` ke baad unreachable
+  dead code thi — `if screen == ...` line kho gayi thi), isliye Delete
+  kabhi confirm hi nahi ho pata tha. Ab confirm screen phir se dikhta hai
+  (regression test hai).
 
 ## Owner Panel 👑 (v1.1, owner-only)
 
@@ -178,7 +213,7 @@ Fix:
 ## Kaise kaam karta hai
 
 1. Master bot pe **🆕 New Bot** dabao — template chuno (AI Chat / Welcome /
-   File Store) ya **Custom** se AI ko batao kaisa bot chahiye.
+   File Store / Quiz / FAQ-Support) ya **Custom** se AI ko batao kaisa bot chahiye.
 2. **Pehle sirf details do** — naam, kaam, commands batao. Is step me
    kuch banta nahi, sirf details collect hoti hain (summary dikhta hai).
 3. **Finish** dabao — tab AI **agent ki tarah** banana start karti hai:
@@ -189,7 +224,7 @@ Fix:
 4. BotFather token bhejo → token `getMe` se check hota hai
    → **Confirm** → tumhara bot turant live ✅
 5. **🤖 My Bots** me bot chuno: **On/Off, Edit, ✏️ Welcome, 📊 Stats,
-   🔑 Keywords, API Key badlo, 🔑 AI Key, Logs, Delete**. Edit pe AI ko bot ki **poori details
+   🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, API Key badlo, 🔑 AI Key, Logs, Delete**. Edit pe AI ko bot ki **poori details
    pehle** milti hain, phir tum bologe "ye change karo" aur AI agent ki
    tarah edit karegi — ho jaye to **Done** dabao.
 6. Har user **max 3 bots** bana sakta hai. Har screen pe **⬅️ Back** button hai.
@@ -205,7 +240,8 @@ Fix:
 - Keyword auto-replies (whole-word match)
 - Owner-only `/broadcast` (child bot ke users ko)
 - Owner-only `/stats` (users, messages)
-- Templates: 🤖 AI Chat Bot, 👋 Welcome Bot, 📁 File Store Bot
+- Templates: 🤖 AI Chat Bot, 👋 Welcome Bot, 📁 File Store Bot,
+  ❓ Quiz Bot, 🙋 FAQ / Support Bot
 
 ## Run kaise karein
 
@@ -243,7 +279,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**126 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**163 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
@@ -270,7 +306,14 @@ per-bot stats: message/command counters + IST started-at; keywords manager:
 add/delete/max-10, keyword AI chat se pehle jeetta hai; broadcast targeting:
 all/owners/no-bots split + targeted send sirf owners ko; block/unblock:
 flag persist karta hai, owner kabhi block nahi hota, blocked user ko
-/start, text aur buttons pe sirf polite notice milta hai).
+/start, text aur buttons pe sirf polite notice milta hai),
+**v1.1.6** (quiz + FAQ templates; per-bot AI model picker: bot ki pick
+pehle, phir master default, master key kabhi use nahi hoti; scheduled
+messages: strict HH:MM, max 3, tick ek din me ek hi baar bhejta hai, bina
+live client ke mark nahi hota; per-bot users: upsert + naam refresh + 200
+cap + legacy int migration, child route se record hota hai; export/import:
+keywords/welcome/ai_model/schedules round-trip, caption me KB + bot count;
+Delete confirm screen phir se dikhta hai).
 
 ## Notes / limits (v1)
 
