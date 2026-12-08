@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -92,13 +92,15 @@ AI_PROVIDERS = {
 AI_PROVIDER_ORDER = ["openrouter", "groq", "gemini"]
 _AI_KEY_PREFIXES = {"openrouter": "sk-or-", "groq": "gsk_", "gemini": "AIza"}
 
-# OpenRouter free models, Chulbuli's exact list and order (big chat
-# models first, "openrouter/free" LAST as an auto-route fallback).
-# The old v1.1.1 picker list (Gemma 4, Muse Ember, Nemotron 3.5, LFM 3,
-# Particle 1, Flint v1.1) was replaced — Chulbuli's chain is what the
-# user asked for, and its order is what the live logs proved works.
-# Free ids rotate, so if a picked model starts 404ing, re-check the
-# public list and refresh this.
+# OpenRouter free models, pinned to the LIVE public list of 2026-12-09
+# (GET https://openrouter.ai/api/v1/models — only 12 :free ids existed
+# that day; tool-call + pointer ids skipped). Big chat models first.
+# "openrouter/free" is NOT in that live list — dropped as a model id;
+# the default is "auto" (plain list order) instead. The old v1.1.2 list
+# (Chulbuli's exact list) had 5 ids that are now GONE and 404:
+# ernie-5.5-flash, dots-3-note, north-mini-code, flint-v1.0 (v1.1 ne
+# replace kar diya), openrouter/free. Free ids rotate, so if a picked
+# model starts 404ing, re-check the public list and refresh this.
 AI_MODELS = [
     {"id": "google/gemma-4-31b-it:free", "label": "Gemma 4 31B"},
     {"id": "google/gemma-4-26b-a4b-it:free", "label": "Gemma 4 26B"},
@@ -106,22 +108,20 @@ AI_MODELS = [
      "label": "Nemotron 3 Ultra 550B"},
     {"id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
      "label": "Nemotron 3 Nano"},
-    {"id": "baidu/ernie-5.5-flash-preview:free", "label": "Ernie 5.5 Flash"},
     {"id": "nvidia/nemotron-3.5-lightning:free",
      "label": "Nemotron 3.5 Lightning"},
     {"id": "nvidia/nemotron-3.5-super-vl:free",
      "label": "Nemotron 3.5 Super VL"},
     {"id": "particle-ai/particle-1:free", "label": "Particle 1"},
-    {"id": "recursive/flint-v1.0:free", "label": "Flint v1.0"},
-    {"id": "dots-studio/dots-3-note-preview:free", "label": "Dots 3 Note"},
+    {"id": "recursive/flint-v1.1:free", "label": "Flint v1.1"},
+    {"id": "meta/muse-ember-1.1:free", "label": "Muse Ember 1.1"},
     {"id": "liquid/lfm-3-1.7b:free", "label": "LFM 3 1.7B"},
-    {"id": "cohere/north-mini-code:free", "label": "North Mini Code"},
-    {"id": "openrouter/free", "label": "Auto — Free"},
 ]
 AI_PROVIDERS["openrouter"]["models"] = [m["id"] for m in AI_MODELS]
 
-# Fallback/auto-route model id (also the env-overridable default).
-OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
+# Default model id (env-overridable). "auto" = plain list order; the
+# OPENROUTER_MODEL env var still accepts any id the owner sets.
+OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "auto")
 
 
 def _all_model_ids() -> set:

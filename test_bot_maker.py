@@ -580,16 +580,33 @@ class TestOwnerPanel(unittest.TestCase):
         self.assertEqual(self.store.get_ai_model(), "auto")
 
     def test_default_model_is_in_picker(self):
-        # The configured default must be pickable — otherwise the
-        # Owner Panel shows a model that cannot be re-selected.
-        self.assertIn(bm.OPENROUTER_MODEL,
-                      {m["id"] for m in bm.AI_MODELS})
+        # The configured default is "auto" (plain list order) — it must
+        # be a valid pick, and the Owner Panel shows it as Auto.
+        self.assertEqual(bm.OPENROUTER_MODEL, "auto")
+        self.assertTrue(self.store.set_ai_model("auto"))
+        self.assertEqual(self.store.get_ai_model(), "auto")
+
+    def test_no_dead_model_ids_in_openrouter_list(self):
+        # Ids that left the 2026-12-09 live free list must not appear
+        # anywhere in the OpenRouter list or picker — they 404 now.
+        dead = {
+            "baidu/ernie-5.5-flash-preview:free",
+            "dots-studio/dots-3-note-preview:free",
+            "cohere/north-mini-code:free",
+            "recursive/flint-v1.0:free",
+            "openrouter/free",
+        }
+        ids = [m["id"] for m in bm.AI_MODELS]
+        self.assertFalse(dead & set(ids))
+        self.assertFalse(dead & set(bm.AI_PROVIDERS["openrouter"]["models"]))
+        self.assertEqual(len(ids), 10)
 
     def test_stale_saved_model_falls_back_to_default(self):
         # A model saved from the old picker (no longer served free)
         # must not 404 forever — it falls back to "auto" (list order).
-        self.store.set_setting(
-            "ai_model", "meta-llama/llama-3.3-70b-instruct:free")
+        # "openrouter/free" was the v1.1.2 default and is gone from the
+        # live list now, so it is the perfect stale example.
+        self.store.set_setting("ai_model", "openrouter/free")
         self.assertEqual(self.store.get_ai_model(), "auto")
 
     def test_ai_model_and_settings_persist_across_reload(self):
@@ -752,8 +769,9 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(err)
         self.assertEqual(content, "groq se jawab, sab badhiya!")
         providers = [p for p, _ in calls]
-        self.assertEqual(providers[:13], ["openrouter"] * 13)
-        self.assertEqual(calls[13], ("groq", "openai/gpt-oss-120b"))
+        # All 10 live OpenRouter models fail first, then Groq wins.
+        self.assertEqual(providers[:10], ["openrouter"] * 10)
+        self.assertEqual(calls[10], ("groq", "openai/gpt-oss-120b"))
 
     async def test_keyless_providers_never_called(self):
         """Only OpenRouter has a key — Groq/Gemini are never called."""
@@ -829,8 +847,9 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content, "arre haan, batao kya chahiye?")
         self.assertIsNone(err)
 
-    async def test_picker_lists_match_chulbuli_exactly(self):
-        """Provider/model lists must be Chulbuli's exact lists."""
+    async def test_picker_lists_match_live_free_list(self):
+        """Provider/model lists: Groq + Gemini stay Chulbuli's exact
+        lists; OpenRouter is the 2026-12-09 live free list (10 ids)."""
         self.assertEqual(bm.AI_PROVIDER_ORDER,
                          ["openrouter", "groq", "gemini"])
         self.assertEqual(bm.AI_PROVIDERS["openrouter"]["models"], [
@@ -838,15 +857,12 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
             "google/gemma-4-26b-a4b-it:free",
             "nvidia/nemotron-3-ultra-550b-a55b:free",
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
-            "baidu/ernie-5.5-flash-preview:free",
             "nvidia/nemotron-3.5-lightning:free",
             "nvidia/nemotron-3.5-super-vl:free",
             "particle-ai/particle-1:free",
-            "recursive/flint-v1.0:free",
-            "dots-studio/dots-3-note-preview:free",
+            "recursive/flint-v1.1:free",
+            "meta/muse-ember-1.1:free",
             "liquid/lfm-3-1.7b:free",
-            "cohere/north-mini-code:free",
-            "openrouter/free",
         ])
         self.assertEqual(bm.AI_PROVIDERS["groq"]["models"], [
             "openai/gpt-oss-120b", "openai/gpt-oss-20b",

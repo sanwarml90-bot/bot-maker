@@ -1,4 +1,4 @@
-# Bot Creater v1.1.2 🤖
+# Bot Creater v1.1.3 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
@@ -16,7 +16,8 @@ entry `/panel` command se ya main menu ke **👑 Owner Panel** button se
 - **🤖 All Bots** — har child bot + owner + ON/OFF status; tap karo to
   owner override — **Force Start/Stop, Delete**.
 - **🧠 AI Settings** — **provider picker** (OpenRouter / Groq / Gemini) +
-  **per-provider model picker** (Chulbuli ki exact lists), API key status
+  **per-provider model picker** (Groq/Gemini: Chulbuli ki exact lists;
+  OpenRouter: 2026-12-09 live free list), API key status
   **har provider ke liye** sirf **Set/Not set** (value kabhi nahi dikhti/log
   nahi hoti), default system prompt **view/change/reset**.
 - **📣 Broadcast** — message likho → preview + Confirm → sab master-bot
@@ -26,6 +27,21 @@ entry `/panel` command se ya main menu ke **👑 Owner Panel** button se
   "paused" message milta hai; owner phir bhi bana sakta hai.
 
 Har panel screen pe **⬅️ Back** button hai.
+
+## v1.1.3 — OpenRouter list, aaj ki live free list pe refresh (2026-12-09)
+
+v1.1.2 ki Chulbuli list me se 5 ids aaj ki live list me hain hi nahi —
+wo 404 dete: ernie-5.5-flash, dots-3-note, north-mini-code, flint-v1.0
+(v1.1 ne replace kar diya), aur `openrouter/free` (live list me bilkul nahi
+hai). OpenRouter list ab **exactly 10 ids** hai, live list se liya gaya
+(2026-12-09, GET https://openrouter.ai/api/v1/models): gemma-4-31b,
+gemma-4-26b, nemotron-3-ultra-550b, nemotron-3-nano-omni, nemotron-3.5-lightning,
+nemotron-3.5-super-vl, particle-1, flint-v1.1, muse-ember-1.1, lfm-3-1.7b.
+Default ab **`auto`** hai (plain list order) — `openrouter/free` model id
+ki tarah kahin nahi raha. Groq/Gemini lists same hain (Chulbuli ki exact).
+
+**Free ids rotate karte hain** — list is date pe pin hai. Agar koi picked
+model 404 dene lage to public list dobara check karke refresh karo.
 
 ## v1.1.2 — Chulbuli ka AI setup, exact port (2026-12-09)
 
@@ -130,14 +146,14 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 | `GROQ_API_KEY` | Optional — Groq fallback ke liye (chain me second provider) |
 | `GEMINI_API_KEY` | Optional — Gemini fallback ke liye (chain me third provider) |
 | `API_ID` / `API_HASH` | Telegram API credentials (required, my.telegram.org) |
-| `OPENROUTER_MODEL` | Optional, default `openrouter/free` (panel se bhi badal sakte ho) |
+| `OPENROUTER_MODEL` | Optional, default `auto` (panel se bhi badal sakte ho) |
 | `OWNER_ID` | Optional, default `7966027018` (Owner Panel ke liye) |
 | `BOTMAKER_DATA_FILE` | Optional, default `./data.json` |
 
 ## User se kya chahiye (abhi baaki)
 
-1. **v1.1.2 ka push + Railway redeploy** — v1.1.1 LIVE hai (Railway service
-   `bot-maker`, deployment ACTIVE); ye port abhi local hi hai, deploy parent
+1. **v1.1.3 ka push + Railway redeploy** — v1.1.1 LIVE hai (Railway service
+   `bot-maker`, deployment ACTIVE); ye refresh abhi local hi hai, deploy parent
    karega. Groq/Gemini keys optional hain — agar set karni hon to Railway
    vars me daalni hongi (parent karega, key values yahan nahi hain).
 2. **Live test** — Sanji se: `/start` → New Bot flow → AI se baat → Finish.
