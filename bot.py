@@ -1,4 +1,4 @@
-"""Bot Creater v1.1 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.1 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -51,17 +51,25 @@ DEFAULT_AI_PROMPT = (
 )
 
 # OpenRouter free models the owner can pick in the panel.
+# Verified against https://openrouter.ai/api/v1/models on 2026-12-09:
+# "openrouter/free" IS a real model id, so it stays the default.
+# The old picker list (Llama 3.3 70B, Gemini 2.0 Flash, DeepSeek V3/R1,
+# Qwen 2.5 7B, Mistral Small 3.1, Gemma 3 27B, Nemotron 70B) is NOT in the
+# list any more — those ids now 404 — so it was replaced with ids taken
+# from that fetched list. Free ids rotate, so if a picked model starts
+# 404ing, re-check the public list and refresh this.
 AI_MODELS = [
     {"id": "openrouter/free", "label": "Auto — Free"},
-    {"id": "meta-llama/llama-3.3-70b-instruct:free", "label": "Llama 3.3 70B"},
-    {"id": "google/gemini-2.0-flash-exp:free", "label": "Gemini 2.0 Flash"},
-    {"id": "deepseek/deepseek-chat-v3-0324:free", "label": "DeepSeek V3 Chat"},
-    {"id": "deepseek/deepseek-r1:free", "label": "DeepSeek R1"},
-    {"id": "qwen/qwen-2.5-7b-instruct:free", "label": "Qwen 2.5 7B"},
-    {"id": "mistralai/mistral-small-3.1-24b-instruct:free",
-     "label": "Mistral Small 3.1"},
-    {"id": "google/gemma-3-27b-it:free", "label": "Gemma 3 27B"},
-    {"id": "nvidia/llama-3.1-nemotron-70b-instruct:free", "label": "Nemotron 70B"},
+    {"id": "google/gemma-4-31b-it:free", "label": "Gemma 4 31B"},
+    {"id": "google/gemma-4-26b-a4b-it:free", "label": "Gemma 4 26B"},
+    {"id": "meta/muse-ember-1.1:free", "label": "Muse Ember 1.1"},
+    {"id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+     "label": "Nemotron 3 Nano"},
+    {"id": "nvidia/nemotron-3.5-lightning:free",
+     "label": "Nemotron 3.5 Lightning"},
+    {"id": "liquid/lfm-3-1.7b:free", "label": "LFM 3 1.7B"},
+    {"id": "particle-ai/particle-1:free", "label": "Particle 1"},
+    {"id": "recursive/flint-v1.1:free", "label": "Flint v1.1"},
 ]
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -217,7 +225,12 @@ class Store:
         self.save()
 
     def get_ai_model(self) -> str:
-        return self.get_setting("ai_model", OPENROUTER_MODEL) or OPENROUTER_MODEL
+        saved = self.get_setting("ai_model", OPENROUTER_MODEL) or OPENROUTER_MODEL
+        # A model saved from an older picker may no longer be served;
+        # fall back to the default instead of 404ing forever.
+        if saved not in {m["id"] for m in AI_MODELS}:
+            return OPENROUTER_MODEL
+        return saved
 
     def set_ai_model(self, model_id: str) -> bool:
         """Set the AI model (must be in AI_MODELS). Returns False if unknown."""
@@ -638,16 +651,22 @@ def bot_summary(bot: dict) -> str:
     return "\n".join(lines)
 
 
-def run_agent_loop(store: Store, bot_id: str, instruction: str,
-                   ai_call, on_progress=None, max_steps=MAX_AGENT_STEPS,
-                   context_extra: str = ""):
-    """Run the agent loop for one user instruction.
-    ai_call(messages) -> str (raw AI reply). on_progress(text) is called
-    after every step. Returns {"steps": n, "completed": bool, "applied": []}.
-    The loop NEVER runs forever: it stops at max_steps or on /complete."""
+async def run_agent_loop(store: Store, bot_id: str, instruction: str,
+                         ai_call, on_progress=None, max_steps=MAX_AGENT_STEPS,
+                         context_extra: str = ""):
+    """Run the agent loop for one user instruction. ASYNC — must run on the
+    main event loop, never inside asyncio.to_thread (a progress edit made
+    from a worker thread crashes Pyrogram with a cross-loop error).
+    ai_call(messages) is async and returns (content_or_None, error_or_None).
+    on_progress(text) is awaited after every step (a sync callable is also
+    tolerated). Returns {"steps": n, "completed": bool, "applied": [],
+    "error": str|None}. The loop NEVER runs forever: it stops at max_steps,
+    on /complete, or on the first AI error — an error is reported, never
+    disguised as a completion."""
     bot = store.get_bot(bot_id)
     if not bot:
-        return {"steps": 0, "completed": False, "applied": [], "error": "bot nahi mila"}
+        return {"steps": 0, "completed": False, "applied": [],
+                "error": "bot nahi mila"}
     context = context_extra or bot_summary(bot)
     messages = [
         {"role": "system", "content": AGENT_SYSTEM},
@@ -661,9 +680,17 @@ def run_agent_loop(store: Store, bot_id: str, instruction: str,
     applied_all = []
     completed = False
     steps = 0
+    error = None
     for step in range(1, max_steps + 1):
         steps = step
-        reply = ai_call(messages) or ""
+        try:
+            reply, err = await ai_call(messages)
+        except Exception as exc:
+            reply, err = None, f"AI error: {exc}"
+        if err or reply is None:
+            error = err or "AI se jawab nahi aaya."
+            log.error("agent loop stopped at step %d: %s", step, error)
+            break
         actions, done, note = parse_agent_reply(reply)
         results = []
         for action in actions:
@@ -674,7 +701,9 @@ def run_agent_loop(store: Store, bot_id: str, instruction: str,
         applied_all.extend(results)
         if on_progress:
             progress = note or (results[0] if results else "kaam chal raha hai...")
-            on_progress(f"Step {step}: {progress}")
+            res = on_progress(f"Step {step}: {progress}")
+            if asyncio.iscoroutine(res):
+                await res
         messages.append({"role": "assistant", "content": reply})
         messages.append({"role": "user", "content": (
             "Step results: " + ("; ".join(results) if results else "kuch nahi badla")
@@ -684,7 +713,8 @@ def run_agent_loop(store: Store, bot_id: str, instruction: str,
         if done:
             completed = True
             break
-    return {"steps": steps, "completed": completed, "applied": applied_all}
+    return {"steps": steps, "completed": completed, "applied": applied_all,
+            "error": error}
 
 
 # --------------------------------------------------------------------------
@@ -1232,25 +1262,37 @@ async def _run_agent_for_user(client_msg, store: Store, sess: dict,
                               bot_id: str, instruction: str,
                               context_extra: str = ""):
     """Run one agent-loop turn for the master user, with progress messages.
-    client_msg is the Telegram message to reply to."""
+    Runs fully on the main event loop: only the blocking OpenRouter HTTP
+    call goes through asyncio.to_thread, one call at a time. Progress edits
+    are plain awaits — never run_coroutine_threadsafe and never to_thread
+    around the loop (that is what crashed live with a cross-loop error:
+    Pyrogram's sync edit_text binds to the worker thread's loop).
+    On an AI error the user sees the REAL error, not a fake success."""
     progress_msg = await client_msg.reply_text("🤖 AI kaam kar rahi hai...")
-    loop = asyncio.get_running_loop()
 
-    def on_progress(text: str):
-        asyncio.run_coroutine_threadsafe(
-            progress_msg.edit_text(f"🤖 {text}"), loop
-        )
+    async def on_progress(text: str):
+        try:
+            await progress_msg.edit_text(f"🤖 {text}")
+        except Exception:
+            pass
 
-    def ai_call(messages):
-        content, err = openrouter_chat(messages, model=store.get_ai_model())
+    async def ai_call(messages):
+        content, err = await asyncio.to_thread(
+            openrouter_chat, messages, store.get_ai_model())
         if content is None:
-            return f"AI error aaya: {err}. /complete"
-        return content
+            return None, err
+        return content, None
 
-    result = await asyncio.to_thread(
-        run_agent_loop, store, bot_id, instruction, ai_call,
-        on_progress, MAX_AGENT_STEPS, context_extra,
+    result = await run_agent_loop(
+        store, bot_id, instruction, ai_call, on_progress,
+        MAX_AGENT_STEPS, context_extra,
     )
+    if result.get("error"):
+        await progress_msg.edit_text(
+            f"⚠️ AI se jawab nahi aaya: {result['error']}\n\n"
+            "Dobara try karo, ya Owner Panel → AI Settings me model badlo."
+        )
+        return
     done = "✅ Bot ready!" if result["completed"] else (
         "⏱️ AI ne 8 steps me poora nahi kiya — aur batao kya baki hai, "
         "main aage badha dungi."

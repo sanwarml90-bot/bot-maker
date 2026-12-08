@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.1. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -8,6 +8,7 @@ broadcast recipients, AI model picker, key status, prompt reset).
 No network, no real tokens, no Telegram calls.
 """
 
+import asyncio
 import json
 import os
 import sys
@@ -137,15 +138,15 @@ class TestRouting(unittest.TestCase):
         self.assertIn("/help", r2["text"])
 
 
-class TestAgentLoop(unittest.TestCase):
+class TestAgentLoop(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.store, _ = _make_store()
         self.bot = _make_bot(self.store)
 
-    def test_batches_then_complete(self):
+    async def test_batches_then_complete(self):
         calls = {"n": 0}
 
-        def fake_ai(messages):
+        async def fake_ai(messages):
             calls["n"] += 1
             if calls["n"] == 1:
                 return json.dumps({
@@ -157,17 +158,21 @@ class TestAgentLoop(unittest.TestCase):
                     ],
                     "complete": False,
                     "note": "2 commands ban gaye",
-                })
+                }), None
             return json.dumps({
                 "actions": [{"action": "set_welcome", "text": "Welcome dost!"}],
                 "complete": True,
                 "note": "ho gaya!",
-            })
+            }), None
 
         progress = []
-        result = bm.run_agent_loop(
+
+        async def record(text):
+            progress.append(text)
+
+        result = await bm.run_agent_loop(
             self.store, self.bot["id"], "ek hello bot banao",
-            fake_ai, on_progress=progress.append,
+            fake_ai, on_progress=record,
         )
         self.assertTrue(result["completed"])
         self.assertEqual(result["steps"], 2)
@@ -178,45 +183,130 @@ class TestAgentLoop(unittest.TestCase):
         self.assertEqual(len(progress), 2)
         self.assertIn("2 commands", progress[0])
 
-    def test_step_cap_stops_runaway_loop(self):
-        def stubborn_ai(messages):
+    async def test_step_cap_stops_runaway_loop(self):
+        async def stubborn_ai(messages):
             return json.dumps({
                 "actions": [{"action": "add_keyword", "word": "x",
                              "reply": "y"}],
                 "complete": False,
                 "note": "aur...",
-            })
+            }), None
 
-        result = bm.run_agent_loop(
+        result = await bm.run_agent_loop(
             self.store, self.bot["id"], "kabhi khatam mat karo",
             stubborn_ai,
         )
         self.assertFalse(result["completed"])
         self.assertEqual(result["steps"], bm.MAX_AGENT_STEPS)
+        self.assertIsNone(result["error"])
 
-    def test_plain_complete_marker(self):
-        def marker_ai(messages):
-            return "Sab kuch ban gaya, ab aage badho /complete"
+    async def test_plain_complete_marker(self):
+        async def marker_ai(messages):
+            return "Sab kuch ban gaya, ab aage badho /complete", None
 
-        result = bm.run_agent_loop(
+        result = await bm.run_agent_loop(
             self.store, self.bot["id"], "banao", marker_ai
         )
         self.assertTrue(result["completed"])
         self.assertEqual(result["steps"], 1)
 
-    def test_bad_action_reported_not_crash(self):
-        def bad_ai(messages):
+    async def test_bad_action_reported_not_crash(self):
+        async def bad_ai(messages):
             return json.dumps({
                 "actions": [{"action": "create_command", "command": "nope",
                              "text": "x"}],
                 "complete": True, "note": "done",
-            })
+            }), None
 
-        result = bm.run_agent_loop(
+        result = await bm.run_agent_loop(
             self.store, self.bot["id"], "banao", bad_ai
         )
         self.assertTrue(result["completed"])
         self.assertTrue(any("error" in a for a in result["applied"]))
+
+    async def test_loop_progress_runs_on_main_loop(self):
+        """Regression for the live crash: progress edits must run on the
+        main event loop. The v1.1 loop ran inside asyncio.to_thread, so
+        Pyrogram's edit_text bound to a worker thread's loop and raised
+        'attached to a different loop' on the first progress edit."""
+        main_loop = asyncio.get_running_loop()
+        loops_seen = []
+        calls = {"n": 0}
+
+        async def fake_ai(messages):
+            # Mimic the real handler: the blocking HTTP call runs in a
+            # worker thread, one call at a time.
+            await asyncio.to_thread(lambda: None)
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return json.dumps({
+                    "actions": [{"action": "create_command",
+                                 "command": "/hello", "text": "Hello!"}],
+                    "complete": False, "note": "ek command bana",
+                }), None
+            return json.dumps({
+                "actions": [], "complete": True, "note": "ho gaya!",
+            }), None
+
+        async def record(text):
+            loops_seen.append(asyncio.get_running_loop() is main_loop)
+
+        result = await bm.run_agent_loop(
+            self.store, self.bot["id"], "banao",
+            fake_ai, on_progress=record,
+        )
+        self.assertTrue(result["completed"])
+        self.assertEqual(result["steps"], 2)
+        self.assertEqual(len(loops_seen), 2)
+        self.assertTrue(all(loops_seen))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["commands"]["/hello"]["text"], "Hello!")
+
+    async def test_ai_error_stops_loop_honestly(self):
+        async def failing_ai(messages):
+            return None, "AI error 429"
+
+        result = await bm.run_agent_loop(
+            self.store, self.bot["id"], "banao", failing_ai,
+        )
+        self.assertFalse(result["completed"])
+        self.assertEqual(result["steps"], 1)
+        self.assertEqual(result["error"], "AI error 429")
+        self.assertEqual(result["applied"], [])
+
+    async def test_agent_error_message_shown_to_user(self):
+        """An AI error must reach the user as a real error, never as a
+        fake 'Bot ready' — the old ai_call appended /complete to errors."""
+
+        class _FakeProgress:
+            def __init__(self):
+                self.edited = []
+
+            async def edit_text(self, text, **_kw):
+                self.edited.append(text)
+
+        class _FakeClientMsg:
+            def __init__(self):
+                self.progress = _FakeProgress()
+                self.replied = []
+
+            async def reply_text(self, text, **_kw):
+                self.replied.append(text)
+                return self.progress
+
+        old_chat = bm.openrouter_chat
+        bm.openrouter_chat = lambda messages, model=None, **_kw: (
+            None, "AI error 429")
+        try:
+            msg = _FakeClientMsg()
+            await bm._run_agent_for_user(
+                msg, self.store, {}, self.bot["id"], "banao")
+        finally:
+            bm.openrouter_chat = old_chat
+        shown = msg.progress.edited
+        self.assertTrue(any("AI error 429" in t for t in shown))
+        self.assertFalse(any("Bot ready" in t
+                             for t in shown + msg.replied))
 
     def test_fenced_json_with_nested_objects(self):
         text = (
@@ -471,6 +561,19 @@ class TestOwnerPanel(unittest.TestCase):
         self.assertEqual(self.store.get_ai_model(), model_id)
         self.assertFalse(self.store.set_ai_model("no-such-model"))
         self.assertEqual(self.store.get_ai_model(), model_id)
+
+    def test_default_model_is_in_picker(self):
+        # The configured default must be pickable — otherwise the
+        # Owner Panel shows a model that cannot be re-selected.
+        self.assertIn(bm.OPENROUTER_MODEL,
+                      {m["id"] for m in bm.AI_MODELS})
+
+    def test_stale_saved_model_falls_back_to_default(self):
+        # A model saved from the old picker (no longer served free)
+        # must not 404 forever — it falls back to the default.
+        self.store.set_setting(
+            "ai_model", "meta-llama/llama-3.3-70b-instruct:free")
+        self.assertEqual(self.store.get_ai_model(), bm.OPENROUTER_MODEL)
 
     def test_ai_model_and_settings_persist_across_reload(self):
         self.store.set_ai_model(bm.AI_MODELS[2]["id"])
