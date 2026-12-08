@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.7. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.8. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -3105,6 +3105,485 @@ class TestV117Flows(unittest.IsolatedAsyncioTestCase):
                                        force=True))
         self.assertEqual(len(client.documents), 1)
         self.assertEqual(client.documents[0][0], bm.OWNER_ID)
+
+
+# --------------------------------------------------------------------------
+# v1.1.8 regression tests — custom commands, AI fallback reply,
+# per-user cooldown, custom /about text, Owner Panel All Bots overview.
+# --------------------------------------------------------------------------
+
+class TestV118Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v118_defaults(self):
+        self.assertEqual(self.bot.get("custom_commands"), {})
+        self.assertIsNone(self.bot.get("ai_fallback"))
+        self.assertEqual(self.bot.get("cooldown_sec"), 0)
+        self.assertIsNone(self.bot.get("about_text"))
+
+    def test_add_custom_command_valid_and_persists(self):
+        ok, msg = bm.add_bot_custom_command(
+            self.store, self.bot, "/price", "Plans /help me dekho 🙂")
+        self.assertTrue(ok, msg)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["custom_commands"]["/price"],
+                         "Plans /help me dekho 🙂")
+
+    def test_add_custom_command_rejects_bad_names(self):
+        for bad in ("price", "/Price", "/UPPER", "/a-b", "/a b",
+                    "/", "/x" * 32, "/start", "/help", "/about",
+                    "/stats", "/broadcast"):
+            ok, msg = bm.add_bot_custom_command(self.store, self.bot,
+                                                bad, "reply")
+            self.assertFalse(ok, bad)
+            self.assertIn("Command", msg)
+        # Boundary: 2 chars ok, 32 chars ok.
+        ok, _ = bm.add_bot_custom_command(self.store, self.bot, "/ok", "r")
+        self.assertTrue(ok)
+        ok, _ = bm.add_bot_custom_command(
+            self.store, self.bot, "/" + "a" * 31, "r")
+        self.assertTrue(ok)
+
+    def test_add_custom_command_rejects_empty_and_too_long_reply(self):
+        ok, msg = bm.add_bot_custom_command(self.store, self.bot,
+                                            "/price", "   ")
+        self.assertFalse(ok)
+        self.assertIn("khaali", msg)
+        ok, msg = bm.add_bot_custom_command(
+            self.store, self.bot, "/price",
+            "x" * (bm.MAX_CUSTOM_COMMAND_REPLY_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_CUSTOM_COMMAND_REPLY_LEN), msg)
+
+    def test_add_custom_command_duplicate_and_max(self):
+        ok, _ = bm.add_bot_custom_command(self.store, self.bot,
+                                          "/price", "plans")
+        self.assertTrue(ok)
+        ok, msg = bm.add_bot_custom_command(self.store, self.bot,
+                                            "/price", "dobara")
+        self.assertFalse(ok)
+        self.assertIn("pehle se hai", msg)
+        for i in range(bm.MAX_CUSTOM_COMMANDS_PER_BOT - 1):
+            ok, _ = bm.add_bot_custom_command(
+                self.store, self.bot, f"/c{i}", "r")
+            self.assertTrue(ok)
+        ok, msg = bm.add_bot_custom_command(self.store, self.bot,
+                                            "/extra", "r")
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_CUSTOM_COMMANDS_PER_BOT), msg)
+
+    def test_delete_custom_command(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price", "plans")
+        self.assertTrue(bm.delete_bot_custom_command(
+            self.store, self.bot, "/price"))
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["custom_commands"], {})
+        self.assertFalse(bm.delete_bot_custom_command(
+            self.store, self.bot, "/price"))
+        self.assertFalse(bm.delete_bot_custom_command(
+            self.store, self.bot, "/nope"))
+
+    def test_set_ai_fallback_custom_default_and_too_long(self):
+        self.assertEqual(bm.bot_ai_fallback_text(self.bot),
+                         bm.AI_OFF_FALLBACK)
+        ok, msg = bm.set_bot_ai_fallback(
+            self.store, self.bot, "Main abhi rest pe hoon 🙂")
+        self.assertTrue(ok, msg)
+        self.assertEqual(bm.bot_ai_fallback_text(
+            self.store.get_bot(self.bot["id"])),
+            "Main abhi rest pe hoon 🙂")
+        ok, msg = bm.set_bot_ai_fallback(
+            self.store, self.bot, "x" * (bm.MAX_AI_FALLBACK_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_AI_FALLBACK_LEN), msg)
+        # Empty resets to the default.
+        ok, _ = bm.set_bot_ai_fallback(self.store, self.bot, "   ")
+        self.assertTrue(ok)
+        self.assertIsNone(
+            self.store.get_bot(self.bot["id"])["ai_fallback"])
+        self.assertEqual(bm.bot_ai_fallback_text(self.bot),
+                         bm.AI_OFF_FALLBACK)
+
+    def test_set_cooldown_valid_and_invalid(self):
+        for secs, label in ((0, "Off"), (10, "10 sec"), (30, "30 sec"),
+                            (60, "60 sec")):
+            ok, msg = bm.set_bot_cooldown(self.store, self.bot, secs)
+            self.assertTrue(ok, msg)
+            self.assertIn(label, msg)
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["cooldown_sec"], secs)
+            self.assertEqual(bm.cooldown_label(self.bot), label)
+        for bad in (5, 45, 120, -10, "abc", None):
+            ok, msg = bm.set_bot_cooldown(self.store, self.bot, bad)
+            self.assertFalse(ok, bad)
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["cooldown_sec"], 60)
+
+    def test_set_about_text_custom_default_and_too_long(self):
+        self.assertEqual(bm.bot_about_text(self.bot),
+                         bm.DEFAULT_ABOUT_TEXT)
+        ok, msg = bm.set_bot_about_text(
+            self.store, self.bot, "Main ek quiz bot hoon ❓")
+        self.assertTrue(ok, msg)
+        self.assertEqual(bm.bot_about_text(
+            self.store.get_bot(self.bot["id"])),
+            "Main ek quiz bot hoon ❓")
+        ok, msg = bm.set_bot_about_text(
+            self.store, self.bot, "x" * (bm.MAX_ABOUT_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_ABOUT_LEN), msg)
+        # Empty resets to the default.
+        ok, _ = bm.set_bot_about_text(self.store, self.bot, "   ")
+        self.assertTrue(ok)
+        self.assertIsNone(
+            self.store.get_bot(self.bot["id"])["about_text"])
+        self.assertEqual(bm.bot_about_text(self.bot),
+                         bm.DEFAULT_ABOUT_TEXT)
+
+    def test_normalize_backfills_v118_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        for field in ("custom_commands", "ai_fallback", "cooldown_sec",
+                      "about_text"):
+            b.pop(field, None)
+        b["cooldown_sec"] = 45  # unknown value -> reset to Off
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["custom_commands"], {})
+        self.assertIsNone(got["ai_fallback"])
+        self.assertEqual(got["cooldown_sec"], 0)
+        self.assertIsNone(got["about_text"])
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price", "plans")
+        bm.set_bot_ai_fallback(self.store, self.bot, "Rest pe hoon 🙂")
+        bm.set_bot_cooldown(self.store, self.bot, 30)
+        bm.set_bot_about_text(self.store, self.bot, "Quiz bot hoon ❓")
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["custom_commands"], {"/price": "plans"})
+        self.assertEqual(exp_bot["ai_fallback"], "Rest pe hoon 🙂")
+        self.assertEqual(exp_bot["cooldown_sec"], 30)
+        self.assertEqual(exp_bot["about_text"], "Quiz bot hoon ❓")
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["custom_commands"], {"/price": "plans"})
+        self.assertEqual(got["ai_fallback"], "Rest pe hoon 🙂")
+        self.assertEqual(got["cooldown_sec"], 30)
+        self.assertEqual(got["about_text"], "Quiz bot hoon ❓")
+
+    def test_all_bots_overview_text(self):
+        bot2 = _make_bot(self.store, owner=222)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.bot["msg_count"] = 7
+        bot2["on"] = False
+        bot2["msg_count"] = 3
+        self.store.set_bot(self.bot)
+        self.store.set_bot(bot2)
+        text = bm.all_bots_overview_text(self.store)
+        self.assertIn("Total bots: 2", text)
+        self.assertIn("Test Bot", text)
+        self.assertIn("Users: 1", text)
+        self.assertIn("Messages: 7", text)
+        self.assertIn("Messages: 3", text)
+        self.assertIn("🟢", text)
+        self.assertIn("🔴", text)
+        store3, _ = _make_store()
+        self.assertIn("koi bot nahi",
+                      bm.all_bots_overview_text(store3))
+
+
+class TestV118Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["welcome"] = "Welcome dost!"
+        self.bot["commands"]["/start"]["text"] = "Welcome dost!"
+        self.bot["ai_chat"] = True
+        self.store.set_bot(self.bot)
+        bm._COOLDOWN_LAST.clear()
+
+    def test_custom_command_served_with_mention_and_case(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price", "plans")
+        for text in ("/price", "/price@testbot", "/PRICE", "/price extra"):
+            r = bm.route_child_message(self.bot, text, 999)
+            self.assertEqual(r["text"], "plans", text)
+            self.assertFalse(r["ai"])
+
+    def test_custom_command_cannot_shadow_start_or_help(self):
+        self.assertFalse(bm.add_bot_custom_command(
+            self.store, self.bot, "/start", "fake")[0])
+        self.assertFalse(bm.add_bot_custom_command(
+            self.store, self.bot, "/help", "fake")[0])
+        r = bm.route_child_message(self.bot, "/start", 999)
+        self.assertEqual(r["text"], "Welcome dost!")
+        r = bm.route_child_message(self.bot, "/help", 999)
+        self.assertIn("/start", r["text"])
+
+    def test_custom_command_beats_ai_chat(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price", "plans")
+        r = bm.route_child_message(self.bot, "/price", 999)
+        self.assertFalse(r["ai"])
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999)
+        self.assertTrue(r["ai"])
+
+    def test_help_lists_custom_commands_and_about(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price", "plans")
+        bm.set_bot_about_text(self.store, self.bot, "Quiz bot ❓")
+        r = bm.route_child_message(self.bot, "/help", 999)
+        self.assertIn("/price", r["text"])
+        self.assertIn("/about", r["text"])
+        # About not listed when unset and no template /about.
+        bot2 = _make_bot(self.store, owner=222)
+        r = bm.route_child_message(bot2, "/help", 999)
+        self.assertNotIn("/about", r["text"])
+
+    def test_about_served_for_every_bot_default_and_custom(self):
+        # A plain bot has no /about command — still served, default.
+        r = bm.route_child_message(self.bot, "/about", 999)
+        self.assertEqual(r["text"], bm.DEFAULT_ABOUT_TEXT)
+        bm.set_bot_about_text(self.store, self.bot, "Mera quiz bot ❓")
+        r = bm.route_child_message(self.bot, "/about", 999)
+        self.assertEqual(r["text"], "Mera quiz bot ❓")
+        # Custom about beats the File Store template's /about text.
+        tpl_bot = _make_bot(self.store, owner=333)
+        bm.apply_template(tpl_bot, "filestore")
+        r = bm.route_child_message(tpl_bot, "/about", 999)
+        self.assertEqual(r["text"], bm.DEFAULT_ABOUT_TEXT)
+        bm.set_bot_about_text(self.store, tpl_bot, "Files wala bot 📁")
+        r = bm.route_child_message(tpl_bot, "/about", 999)
+        self.assertEqual(r["text"], "Files wala bot 📁")
+
+    def test_ai_off_uses_custom_fallback(self):
+        bm.set_bot_ai_enabled(self.store, self.bot, False)
+        r = bm.route_child_message(self.bot, "kuch bhi", 999)
+        self.assertFalse(r["ai"])
+        self.assertEqual(r["text"], bm.AI_OFF_FALLBACK)
+        bm.set_bot_ai_fallback(self.store, self.bot, "Rest pe hoon 🙂")
+        r = bm.route_child_message(self.bot, "kuch bhi", 999)
+        self.assertFalse(r["ai"])
+        self.assertEqual(r["text"], "Rest pe hoon 🙂")
+
+    def test_cooldown_blocks_ai_chat_only(self):
+        bm.set_bot_cooldown(self.store, self.bot, 30)
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        # First AI message goes through and records the time.
+        r = bm.route_child_message(self.bot, "hello ai", 999, now=1000)
+        self.assertTrue(r["ai"])
+        # Too fast: notice, no AI call.
+        r = bm.route_child_message(self.bot, "dobara ai", 999, now=1010)
+        self.assertFalse(r["ai"])
+        self.assertIn("ruk jao", r["text"])
+        # A blocked message does not extend the window.
+        r = bm.route_child_message(self.bot, "phir ai", 999, now=1031)
+        self.assertTrue(r["ai"])
+        # Keywords and commands are never cooled down.
+        r = bm.route_child_message(self.bot, "hi dost", 999, now=1032)
+        self.assertEqual(r["text"], "Hiee! 🙂")
+        r = bm.route_child_message(self.bot, "/start", 999, now=1033)
+        self.assertEqual(r["text"], "Welcome dost!")
+        # Another user is not affected by the first user's cooldown.
+        r = bm.route_child_message(self.bot, "main naya hoon", 777,
+                                   now=1034)
+        self.assertTrue(r["ai"])
+
+    def test_cooldown_off_never_blocks(self):
+        r = bm.route_child_message(self.bot, "ek", 999, now=1000)
+        self.assertTrue(r["ai"])
+        r = bm.route_child_message(self.bot, "do", 999, now=1001)
+        self.assertTrue(r["ai"])
+
+
+class TestV118Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Commands / Fallback / Cooldown / About, and Owner
+    Panel -> All Bots overview, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v118_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        for prefix in ("cmds:", "fallback:", "cooldown:", "about:"):
+            self.assertIn(prefix + self.bot["id"], cbs)
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"kw:{self.bot['id']}", cbs)
+        self.assertIn(f"aitoggle:{self.bot['id']}", cbs)
+        self.assertIn(f"del:{self.bot['id']}", cbs)
+
+    def test_manage_screen_shows_custom_commands_and_cooldown(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price", "plans")
+        bm.set_bot_cooldown(self.store, self.bot, 30)
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Custom commands: 1/10", text)
+        self.assertIn("Cooldown: 30 sec", text)
+
+    async def test_custom_commands_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"cmds:{self.bot['id']}")
+            self.assertIn("Custom commands", q.message.edited[-1][0])
+            self.assertIn("0/10", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"cmdadd:{self.bot['id']}", cbs)
+            await h.callback(f"cmdadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "cmd_add")
+            msg = await h.text("/price | Hamare plans /help me dekho 🙂")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["custom_commands"]["/price"],
+                "Hamare plans /help me dekho 🙂")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertTrue(any("add ho gaya" in t
+                                for t, _ in msg.replied))
+            # List screen shows it, with a delete button.
+            q2 = await h.callback(f"cmds:{self.bot['id']}")
+            self.assertIn("/price", q2.message.edited[-1][0])
+            self.assertIn("1/10", q2.message.edited[-1][0])
+            cbs2 = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertIn(f"cmddel:{self.bot['id']}:0", cbs2)
+            q3 = await h.callback(f"cmddel:{self.bot['id']}:0")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["custom_commands"], {})
+            self.assertIn("0/10", q3.message.edited[-1][0])
+
+    async def test_custom_command_bad_format_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"cmdadd:{self.bot['id']}")
+            msg = await h.text("/price plans (no pipe)")
+            self.assertTrue(any("Format" in t for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "cmd_add")
+            msg2 = await h.text("/start | fake")
+            self.assertTrue(any("reserved" in t or "galat" in t
+                                for t, _ in msg2.replied))
+            self.assertEqual(h.sess()["mode"], "cmd_add")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["custom_commands"], {})
+
+    async def test_custom_command_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"cmdadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_fallback_flow_and_reset(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"fallback:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "fallback")
+            self.assertIn("Fallback", q.message.edited[-1][0])
+            self.assertIn("default", q.message.edited[-1][0])
+            msg = await h.text("Main abhi rest pe hoon 🙂")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_fallback"],
+                "Main abhi rest pe hoon 🙂")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertTrue(any("set ho gaya" in t
+                                for t, _ in msg.replied))
+            # The custom fallback is what an AI-off user now gets.
+            self.bot["ai_chat"] = True
+            bm.set_bot_ai_enabled(self.store, self.bot, False)
+            r = bm.route_child_message(self.bot, "hi", 999)
+            self.assertEqual(r["text"], "Main abhi rest pe hoon 🙂")
+            # Reset button restores the default.
+            await h.callback(f"fallback:{self.bot['id']}")
+            q2 = await h.callback(f"fallback_reset:{self.bot['id']}")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["ai_fallback"])
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertIn("Test Bot", q2.message.edited[-1][0])
+
+    async def test_cooldown_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"cooldown:{self.bot['id']}")
+            self.assertIn("Cooldown", q.message.edited[-1][0])
+            self.assertIn("Off", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            for secs in ("0", "10", "30", "60"):
+                self.assertIn(f"cooldown_set:{secs}", cbs)
+            await h.callback("cooldown_set:30")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["cooldown_sec"], 30)
+            q2 = await h.callback(f"cooldown:{self.bot['id']}")
+            self.assertIn("30 sec", q2.message.edited[-1][0])
+            # An invalid value never sticks.
+            await h.callback("cooldown_set:45")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["cooldown_sec"], 30)
+            await h.callback("cooldown_set:0")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["cooldown_sec"], 0)
+
+    async def test_about_flow_and_reset(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"about:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "about")
+            self.assertIn("About", q.message.edited[-1][0])
+            self.assertIn(bm.DEFAULT_ABOUT_TEXT, q.message.edited[-1][0])
+            msg = await h.text("Main ek quiz bot hoon ❓")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["about_text"],
+                "Main ek quiz bot hoon ❓")
+            self.assertEqual(h.sess()["mode"], "idle")
+            r = bm.route_child_message(
+                self.store.get_bot(self.bot["id"]), "/about", 999)
+            self.assertEqual(r["text"], "Main ek quiz bot hoon ❓")
+            # Reset button restores the default.
+            await h.callback(f"about:{self.bot['id']}")
+            await h.callback(f"about_reset:{self.bot['id']}")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["about_text"])
+            r = bm.route_child_message(
+                self.store.get_bot(self.bot["id"]), "/about", 999)
+            self.assertEqual(r["text"], bm.DEFAULT_ABOUT_TEXT)
+
+    async def test_panel_bots_overview_flow(self):
+        bot2 = _make_bot(self.store, owner=222)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.bot["msg_count"] = 7
+        bot2["on"] = False
+        self.store.set_bot(self.bot)
+        self.store.set_bot(bot2)
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_bots")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_bots_overview", cbs)
+            q2 = await h.callback("panel_bots_overview")
+            text = q2.message.edited[-1][0]
+            self.assertIn("Overview", text)
+            self.assertIn("Total bots: 2", text)
+            self.assertIn("Test Bot", text)
+            self.assertIn("Users: 1", text)
+            self.assertIn("Messages: 7", text)
+            self.assertIn("🟢", text)
+            self.assertIn("🔴", text)
+            # Read-only: only a Back button.
+            cbs2 = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertEqual(cbs2, ["back"])
+
+    async def test_panel_bots_overview_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_bots_overview")
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
 
 
 if __name__ == "__main__":

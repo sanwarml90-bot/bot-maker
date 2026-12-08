@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.6 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.8 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.7"
+VERSION = "1.1.8"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -52,6 +52,18 @@ MAX_BOT_USERS = 200
 # v1.1.7 limits: per-bot broadcast message, display name.
 MAX_BOT_BROADCAST_LEN = 500
 MAX_DISPLAY_NAME_LEN = 40
+# v1.1.8 limits: custom commands, AI fallback reply, /about text.
+MAX_CUSTOM_COMMANDS_PER_BOT = 10
+MAX_CUSTOM_COMMAND_REPLY_LEN = 300
+MAX_AI_FALLBACK_LEN = 300
+MAX_ABOUT_LEN = 300
+DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
+# v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
+COOLDOWN_OPTIONS = (0, 10, 30, 60)
+COOLDOWN_LABELS = {0: "Off", 10: "10 sec", 30: "30 sec", 60: "60 sec"}
+COOLDOWN_NOTICE = (
+    "Thoda ruk jao 🙂 Thodi der me dobara try karo."
+)
 # v1.1.7: per-bot AI reply language. Hinglish = default (existing
 # behaviour — DEFAULT_AI_PROMPT already says Hinglish). Hindi/English
 # append a language instruction to the child bot's system prompt.
@@ -276,6 +288,20 @@ class Store:
             # Per-bot AI reply language (v1.1.7): "hinglish" (default),
             # "hindi" or "english" — appended to the child AI prompt.
             "ai_lang": "hinglish",
+            # Custom commands (v1.1.8): {"/cmd": "fixed reply text"} —
+            # owner-added, served before AI chat. Built-in /start and
+            # /help can never be overwritten by these.
+            "custom_commands": {},
+            # Custom AI fallback reply (v1.1.8): text used when this
+            # bot's AI is OFF or the AI call errors. None = the
+            # default polite fallback (AI_OFF_FALLBACK).
+            "ai_fallback": None,
+            # Per-user AI-chat cooldown, seconds (v1.1.8): 0 = Off,
+            # else 10/30/60. In-memory per-user timestamps only.
+            "cooldown_sec": 0,
+            # Custom /about text (v1.1.8): None = the default
+            # "Ye bot Bot Creater se bana hai 🤖".
+            "about_text": None,
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -425,7 +451,9 @@ def _normalize_bot_fields(bot: dict) -> None:
     bots export/import exactly like new ones (v1.1.6): keywords,
     welcome, ai_model and schedules are always present. (v1.1.7):
     ai_enabled, display_name and ai_lang too — an unknown ai_lang is
-    reset to Hinglish."""
+    reset to Hinglish. (v1.1.8): custom_commands, ai_fallback,
+    cooldown_sec and about_text too — an unknown cooldown is reset
+    to Off."""
     bot.setdefault("keywords", {})
     bot.setdefault("welcome",
                    f"Namaste! Main {bot.get('name', 'Bot')} hoon 🙂 "
@@ -437,6 +465,11 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot.setdefault("display_name", None)
     lang = (bot.get("ai_lang") or "hinglish").strip().lower()
     bot["ai_lang"] = lang if lang in AI_LANGS else "hinglish"
+    bot.setdefault("custom_commands", {})
+    bot.setdefault("ai_fallback", None)
+    cooldown = bot.get("cooldown_sec", 0)
+    bot["cooldown_sec"] = cooldown if cooldown in COOLDOWN_OPTIONS else 0
+    bot.setdefault("about_text", None)
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1493,8 +1526,14 @@ def markup_from_buttons(buttons):
 
 
 def help_text(bot: dict) -> str:
+    # v1.1.8: custom commands are listed too, and /about appears when
+    # the owner set a custom about text (or the template has /about).
+    cmds = set((bot.get("commands") or {}).keys())
+    cmds |= set((bot.get("custom_commands") or {}).keys())
+    if (bot.get("about_text") or "").strip():
+        cmds.add("/about")
     lines = [f"{bot.get('name', 'Bot')} — commands:"]
-    for cmd in sorted((bot.get("commands") or {}).keys()):
+    for cmd in sorted(cmds):
         lines.append(cmd)
     if bot.get("ai_chat"):
         lines.append("\nBas mujhse baat bhi kar sakte ho 🙂")
@@ -1887,7 +1926,187 @@ async def schedule_loop(store: Store, interval: int = 60):
         await asyncio.sleep(interval)
 
 
-def route_child_message(bot: dict, text: str, user_id: int) -> dict:
+# --------------------------------------------------------------------------
+# v1.1.8 — custom commands, AI fallback reply, per-user cooldown,
+# custom /about text, Owner Panel All Bots overview. Pure helpers
+# (no network) so they are easy to test. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+_CUSTOM_CMD_RE = re.compile(r"^/[a-z0-9_]{1,31}$")
+# Built-ins a custom command must never shadow: /start + /help (spec),
+# plus /about (served from about_text for every bot), /stats (owner-only)
+# and /broadcast (owner-only) — a custom one would silently never fire.
+RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast")
+
+
+def validate_custom_command_name(name: str):
+    """Validate a custom command name: "/" + 1-31 lowercase letters,
+    digits or underscores (2-32 chars total), not a reserved built-in.
+    Returns the normalized name or None."""
+    name = (name or "").strip()
+    if not _CUSTOM_CMD_RE.match(name):
+        return None
+    if name in RESERVED_COMMANDS:
+        return None
+    return name
+
+
+def add_bot_custom_command(store: Store, bot: dict, name: str,
+                           reply: str) -> tuple:
+    """Add a custom command -> fixed reply (v1.1.8). Max
+    MAX_CUSTOM_COMMANDS_PER_BOT per bot, reply
+    <= MAX_CUSTOM_COMMAND_REPLY_LEN chars. Returns (ok, message)."""
+    name = validate_custom_command_name(name)
+    if not name:
+        return False, (
+            "Command galat hai — '/' se shuru ho, 2–32 chars, sirf "
+            "chhote akshar/digits/underscore. /start, /help, /about, "
+            "/stats aur /broadcast reserved hain."
+        )
+    reply = (reply or "").strip()
+    if not reply:
+        return False, "Reply khaali hai."
+    if len(reply) > MAX_CUSTOM_COMMAND_REPLY_LEN:
+        return False, (
+            f"Reply bahut lamba hai ({len(reply)} chars) — "
+            f"max {MAX_CUSTOM_COMMAND_REPLY_LEN} chars."
+        )
+    cmds = bot.setdefault("custom_commands", {})
+    if name in cmds:
+        return False, f"'{name}' pehle se hai — pehle delete karo."
+    if len(cmds) >= MAX_CUSTOM_COMMANDS_PER_BOT:
+        return False, (
+            f"Max {MAX_CUSTOM_COMMANDS_PER_BOT} custom commands allowed — "
+            "pehle koi delete karo."
+        )
+    cmds[name] = reply
+    store.set_bot(bot)
+    return True, f"Command '{name}' add ho gaya ✅"
+
+
+def delete_bot_custom_command(store: Store, bot: dict, name: str) -> bool:
+    """Delete one custom command by name. Returns False when not found."""
+    cmds = bot.get("custom_commands") or {}
+    if (name or "").strip() in cmds:
+        del cmds[(name or "").strip()]
+        store.set_bot(bot)
+        return True
+    return False
+
+
+def set_bot_ai_fallback(store: Store, bot: dict, text: str) -> tuple:
+    """Set a bot's custom AI fallback reply (max MAX_AI_FALLBACK_LEN
+    chars). Empty text resets to the default polite fallback.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        bot["ai_fallback"] = None
+        store.set_bot(bot)
+        return True, "Fallback reset ho gaya ✅ (default reply use hoga)"
+    if len(text) > MAX_AI_FALLBACK_LEN:
+        return False, (
+            f"Fallback bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_AI_FALLBACK_LEN} chars."
+        )
+    bot["ai_fallback"] = text
+    store.set_bot(bot)
+    return True, "Fallback reply set ho gaya ✅"
+
+
+def bot_ai_fallback_text(bot: dict) -> str:
+    """The fallback a child bot sends when its AI is OFF or the AI call
+    errors: the owner's custom text when set, else the default."""
+    return (bot.get("ai_fallback") or "").strip() or AI_OFF_FALLBACK
+
+
+def set_bot_cooldown(store: Store, bot: dict, seconds: int) -> tuple:
+    """Set a bot's per-user AI-chat cooldown: Off / 10s / 30s / 60s.
+    Returns (ok, message)."""
+    try:
+        seconds = int(seconds)
+    except (TypeError, ValueError):
+        return False, "Cooldown galat hai — Off, 10s, 30s ya 60s chuno."
+    if seconds not in COOLDOWN_OPTIONS:
+        return False, "Cooldown galat hai — Off, 10s, 30s ya 60s chuno."
+    bot["cooldown_sec"] = seconds
+    store.set_bot(bot)
+    label = COOLDOWN_LABELS[seconds]
+    return True, (f"Cooldown set ho gaya ✅ ({label})"
+                  if seconds else "Cooldown band ho gaya ✅ (Off)")
+
+
+def cooldown_label(bot: dict) -> str:
+    """Human label for a bot's cooldown setting (Off by default)."""
+    return COOLDOWN_LABELS.get(bot.get("cooldown_sec") or 0, "Off")
+
+
+_COOLDOWN_LAST = {}  # (bot_id, user_id) -> last AI-chat time (in-memory)
+
+
+def cooldown_blocked(bot: dict, user_id: int, now: float = None) -> bool:
+    """True when this user is still inside the bot's AI-chat cooldown.
+    A blocked check does NOT move the timestamp, so the window is not
+    extended by spamming; an allowed check records `now` (default:
+    time.time()). Cooldown 0 (Off) never blocks. Pure + in-memory —
+    nothing is persisted."""
+    secs = int(bot.get("cooldown_sec") or 0)
+    if secs <= 0:
+        return False
+    now = time.time() if now is None else now
+    key = (bot.get("id"), user_id)
+    last = _COOLDOWN_LAST.get(key)
+    if last is not None and now - last < secs:
+        return True
+    _COOLDOWN_LAST[key] = now
+    return False
+
+
+def set_bot_about_text(store: Store, bot: dict, text: str) -> tuple:
+    """Set a bot's custom /about text (max MAX_ABOUT_LEN chars).
+    Empty text resets to the default about line.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        bot["about_text"] = None
+        store.set_bot(bot)
+        return True, "About reset ho gaya ✅ (default text use hoga)"
+    if len(text) > MAX_ABOUT_LEN:
+        return False, (
+            f"About bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_ABOUT_LEN} chars."
+        )
+    bot["about_text"] = text
+    store.set_bot(bot)
+    return True, "About text set ho gaya ✅"
+
+
+def bot_about_text(bot: dict) -> str:
+    """The /about reply for any child bot: the owner's custom text
+    when set, else the default line."""
+    return (bot.get("about_text") or "").strip() or DEFAULT_ABOUT_TEXT
+
+
+def all_bots_overview_text(store: Store) -> str:
+    """Owner Panel All Bots overview (v1.1.8): read-only summary of
+    every child bot — name, ON/OFF, user count, message count."""
+    bots = list(store.data.get("bots", {}).values())
+    lines = [f"🤖 **All Bots — Overview**\n",
+             f"Total bots: {len(bots)}\n"]
+    for b in bots[:50]:
+        lines.append(
+            f"{'🟢' if b.get('on') else '🔴'} {b.get('name')} "
+            f"(@{b.get('username')})\n"
+            f"   Users: {len(b.get('users', []))} | "
+            f"Messages: {b.get('msg_count', 0)}")
+    if len(bots) > 50:
+        lines.append(f"\n...aur {len(bots) - 50} bots")
+    if not bots:
+        lines.append("Abhi koi bot nahi hai.")
+    return "\n".join(lines)
+
+
+def route_child_message(bot: dict, text: str, user_id: int,
+                        now: float = None) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
     ai=True means: no fixed reply — answer with the bot's AI chat."""
@@ -1899,10 +2118,20 @@ def route_child_message(bot: dict, text: str, user_id: int) -> dict:
             return {"text": help_text(bot), "buttons": None, "ai": False}
         if cmd == "/stats" and user_id == bot.get("owner_id"):
             return {"text": stats_text(bot), "buttons": None, "ai": False}
+        if cmd == "/about":
+            # v1.1.8: /about works for EVERY bot (custom text when
+            # set, else the default line) — not just File Store bots.
+            return {"text": bot_about_text(bot),
+                    "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
                     "buttons": cfg.get("buttons") or None, "ai": False}
+        # v1.1.8: owner-added custom commands — fixed reply, served
+        # before AI chat (keywords never match "/" text anyway).
+        custom = bot.get("custom_commands") or {}
+        if cmd in custom:
+            return {"text": custom[cmd], "buttons": None, "ai": False}
         return {"text": "Ye command nahi hai 🙂 /help likho",
                 "buttons": None, "ai": False}
     lowered = text.lower()
@@ -1913,8 +2142,14 @@ def route_child_message(bot: dict, text: str, user_id: int) -> dict:
     if bot.get("ai_chat"):
         # v1.1.7: AI switched OFF for this bot — keywords above still
         # matched, but AI chat is skipped with a polite fallback.
+        # v1.1.8: the fallback is the owner's custom text when set.
         if not is_bot_ai_enabled(bot):
-            return {"text": AI_OFF_FALLBACK, "buttons": None, "ai": False}
+            return {"text": bot_ai_fallback_text(bot),
+                    "buttons": None, "ai": False}
+        # v1.1.8: per-user cooldown for AI chat only — too-fast
+        # messages get one short notice and no AI call.
+        if cooldown_blocked(bot, user_id, now=now):
+            return {"text": COOLDOWN_NOTICE, "buttons": None, "ai": False}
         return {"text": None, "buttons": None, "ai": True}
     return {"text": "Samajh nahi aaya 🙂 /help likho",
             "buttons": None, "ai": False}
@@ -1998,6 +2233,8 @@ def manage_kb(bot):
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}")],
+        [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
+        [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
@@ -2023,6 +2260,31 @@ def bbc_confirm_kb():
         [_btn("✅ Haan, sabko bhejo", "bbc_send")],
         [_btn("❌ Cancel", "bbc_cancel")],
     ])
+
+
+def customcmds_kb(bot):
+    """Custom commands screen keyboard (v1.1.8): one delete button per
+    command (index-based, so long replies stay under the 64-byte
+    callback limit), plus Add."""
+    rows = []
+    for i, name in enumerate(sorted((bot.get("custom_commands") or {}).keys())):
+        rows.append([_btn(f"❌ {name[:30]}", f"cmddel:{bot['id']}:{i}")])
+    rows.append([_btn("➕ Add command", f"cmdadd:{bot['id']}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def cooldown_kb(bot):
+    """Cooldown picker keyboard (v1.1.8): Off / 10s / 30s / 60s,
+    current value marked."""
+    cur = bot.get("cooldown_sec") or 0
+    rows = []
+    for secs in COOLDOWN_OPTIONS:
+        mark = "✅ " if secs == cur else ""
+        rows.append([_btn(mark + COOLDOWN_LABELS[secs],
+                          f"cooldown_set:{secs}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def keywords_kb(bot):
@@ -2197,6 +2459,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "**My Bots** me apne bots On/Off, Edit, ✏️ Welcome, 📊 Stats, "
             "🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, "
             "🤖 AI ON/OFF, 🌐 AI Language, 📣 Broadcast, 🏷️ Rename, "
+            "📝 Commands, 💬 Fallback, ⏱️ Cooldown, ℹ️ About, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -2222,6 +2485,9 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI replies: {'ON ✅' if is_bot_ai_enabled(bot) else 'OFF ⛔'}"
                 f" | Language: {lang}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
+                f"Custom commands: {len(bot.get('custom_commands') or {})}/"
+                f"{MAX_CUSTOM_COMMANDS_PER_BOT} | "
+                f"Cooldown: {cooldown_label(bot)}\n"
                 f"Users: {len(bot.get('users', []))} | "
                 f"Messages: {bot.get('msg_count', 0)}",
                 manage_kb(bot))
@@ -2310,6 +2576,33 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
         return bot_users_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+    if screen == "customcmds":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        cmds = bot.get("custom_commands") or {}
+        text = (f"📝 **{bot['name']} — Custom commands**\n\n"
+                f"{len(cmds)}/{MAX_CUSTOM_COMMANDS_PER_BOT} commands\n\n")
+        if not cmds:
+            text += ("Abhi koi custom command nahi hai. Add karo — jab "
+                     "user wo command likhega, bot ye fixed reply dega "
+                     "(AI chat se pehle). /start aur /help kabhi overwrite "
+                     "nahi hote.")
+        for name in sorted(cmds):
+            text += f"• `{name}` → {cmds[name][:80]}\n"
+        return text, customcmds_kb(bot)
+    if screen == "cooldown":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"⏱️ **{bot_display_name(bot)} — Cooldown**\n\n"
+                f"Abhi ka cooldown: {cooldown_label(bot)}\n\n"
+                "AI chat ke liye per-user gap: user dobara message kare "
+                "to bot pehle ye gap poora hone ka wait karwayega — "
+                "beech me sirf ek chhota 'ruk jao' notice milega, "
+                "AI call nahi hogi. Commands aur keywords pe cooldown "
+                "nahi lagta.",
+                cooldown_kb(bot))
     if screen == "delete_confirm":
         bot = store.get_bot(kw.get("bot_id", ""))
         name = bot["name"] if bot else "?"
@@ -2378,8 +2671,15 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"{'🟢' if b.get('on') else '🔴'} {b.get('name')} "
                 f"(@{b.get('username')}) — owner {b.get('owner_id')}",
                 f"panel_bot:{b['id']}")])
+        rows.append([_btn("📋 Overview — sab bots ek saath",
+                          "panel_bots_overview")])
         rows.append([_back_btn()])
         return ("🤖 **All Bots** — bot chuno:", InlineKeyboardMarkup(rows))
+    if screen == "panel_bots_overview":
+        # v1.1.8: read-only summary of every child bot — name, ON/OFF,
+        # user count, message count. Back button only.
+        return (all_bots_overview_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -2629,7 +2929,9 @@ def _register_child_handlers(client: Client, bot_id: str):
             if reply:
                 await msg.reply_text(reply)
             else:
-                await msg.reply_text("AI abhi busy hai, thodi der me try karo 🙂")
+                # v1.1.8: AI call failed — the owner's custom fallback
+                # when set, else the default polite line.
+                await msg.reply_text(bot_ai_fallback_text(bot))
             return
         if routed.get("text"):
             await msg.reply_text(
@@ -3514,6 +3816,131 @@ def register_master_handlers(app: Client):
                 nav.push("botusers", bot_id=data[len("busers:"):])
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.8: custom commands / fallback / cooldown / about --
+            if data.startswith("cmds:"):
+                nav.push("customcmds", bot_id=data[len("cmds:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("cmdadd:"):
+                bot_id = data[len("cmdadd:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "cmd_add"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    "📝 **Custom command add karo**\n\n"
+                    "Is format me bhejo:\n"
+                    "`/command | reply`\n\n"
+                    f"Jaise: `/price | Hamare plans /help me dekho 🙂`\n"
+                    f"Command '/' se shuru ho, 2–32 chars, sirf chhote "
+                    f"akshar/digits/underscore. Max "
+                    f"{MAX_CUSTOM_COMMANDS_PER_BOT} commands per bot, "
+                    f"reply ≤ {MAX_CUSTOM_COMMAND_REPLY_LEN} chars.\n"
+                    "/start, /help, /about, /stats aur /broadcast "
+                    "reserved hain.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("cmddel:"):
+                parts = data[len("cmddel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        names = sorted(
+                            (bot.get("custom_commands") or {}).keys())
+                        idx = int(parts[1])
+                        if 0 <= idx < len(names):
+                            delete_bot_custom_command(store, bot, names[idx])
+                            log_event(store, bot["id"],
+                                      f"custom command delete: {names[idx]}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("fallback:"):
+                bot_id = data[len("fallback:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "fallback"
+                sess["bot_id"] = bot_id
+                current = bot_ai_fallback_text(bot)
+                custom = bool((bot.get("ai_fallback") or "").strip())
+                await query.message.edit_text(
+                    f"💬 **{bot['name']}** — Fallback reply\n\n"
+                    f"Abhi ka fallback ({'custom' if custom else 'default'}):\n"
+                    f"{current}\n\n"
+                    f"Naya fallback bhejo (max {MAX_AI_FALLBACK_LEN} "
+                    "chars). Ye reply tab milega jab bot ki AI OFF ho "
+                    "ya AI call fail ho jaye.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("↩️ Default wapas lao",
+                              f"fallback_reset:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("fallback_reset:"):
+                bot_id = data[len("fallback_reset:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_ai_fallback(store, bot, "")
+                    log_event(store, bot["id"], "fallback reset (default)")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("cooldown:"):
+                nav.push("cooldown", bot_id=data[len("cooldown:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("cooldown_set:"):
+                secs = data[len("cooldown_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id and secs.isdigit():
+                    ok, _info = set_bot_cooldown(store, bot, int(secs))
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"cooldown: {COOLDOWN_LABELS[int(secs)]}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("about:"):
+                bot_id = data[len("about:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "about"
+                sess["bot_id"] = bot_id
+                current = bot_about_text(bot)
+                custom = bool((bot.get("about_text") or "").strip())
+                await query.message.edit_text(
+                    f"ℹ️ **{bot['name']}** — About text\n\n"
+                    f"Abhi ka /about ({'custom' if custom else 'default'}):\n"
+                    f"{current}\n\n"
+                    f"Naya about text bhejo (max {MAX_ABOUT_LEN} chars). "
+                    "Ye /about pe har user ko milega.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("↩️ Default wapas lao",
+                              f"about_reset:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("about_reset:"):
+                bot_id = data[len("about_reset:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_about_text(store, bot, "")
+                    log_event(store, bot["id"], "about reset (default)")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_bots_overview":
+                nav.push("panel_bots_overview")
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
             if data.startswith("aitoggle:"):
                 bot_id = data[len("aitoggle:"):]
@@ -3850,6 +4277,89 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}\n\n⏰ **{bot['name']} — Schedules** "
                 f"({len(scheds)}/{MAX_SCHEDULES_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "cmd_add":
+            # v1.1.8: add a custom command ("/command | reply").
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if "|" not in text:
+                await msg.reply_text(
+                    "Format: `/command | reply`\n"
+                    "Jaise: `/price | Hamare plans /help me dekho 🙂`",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            name, reply = text.split("|", 1)
+            ok, info = add_bot_custom_command(store, bot, name, reply)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"custom command add: {name.strip()}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            cmds = bot.get("custom_commands") or {}
+            listing = "\n".join(
+                f"• `{n}` → {cmds[n][:80]}" for n in sorted(cmds)
+            ) or "Koi custom command nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n📝 **{bot['name']} — Custom commands** "
+                f"({len(cmds)}/{MAX_CUSTOM_COMMANDS_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "fallback":
+            # v1.1.8: custom AI fallback reply for one bot.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_ai_fallback(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "fallback reply badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaya fallback:\n{bot_ai_fallback_text(bot)}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "about":
+            # v1.1.8: custom /about text for one bot.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_about_text(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "about text badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaya /about:\n{bot_about_text(bot)}",
                 reply_markup=manage_kb(bot),
             )
             return

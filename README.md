@@ -1,7 +1,40 @@
-# Bot Creater v1.1.7 🤖
+# Bot Creater v1.1.8 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.8 — Custom commands, AI fallback reply, per-user cooldown, custom /about, All Bots overview (2026-12-09)
+
+Cycle 4 of the 30-min improvement loop.
+
+- **📝 Custom commands editor** — My Bots → bot → Commands: `/command |
+  reply` format me apna command + fixed reply add karo (max 10 per bot,
+  reply ≤ 300 chars). Command "/" se shuru ho, 2–32 chars, sirf chhote
+  akshar/digits/underscore; /start, /help, /about, /stats aur /broadcast
+  reserved hain (overwrite nahi hote). Child bot user ke bheje command pe
+  ye fixed reply deta hai — AI chat se pehle, keywords ke baad. List +
+  ek-ek karke delete; bot detail screen me count dikhta hai, /help me bhi
+  list hote hain.
+- **💬 Custom AI fallback reply** — My Bots → bot → Fallback: apna text
+  set karo (max 300 chars, khaali/default button se default wapas). Jab
+  bot ki AI OFF ho ya AI call fail ho jaye, to yehi reply milega — pehle
+  wala hardcoded polite fallback ab sirf default hai. `ai_fallback`
+  save hota hai, export/import me bhi rehta hai.
+- **⏱️ Per-user cooldown picker** — My Bots → bot → Cooldown: Off / 10s /
+  30s / 60s chuno. AI-chat messages pe per-user gap lagta hai — gap ke
+  beech me message aaye to sirf ek chhota "Thoda ruk jao 🙂" notice
+  milta hai, AI call nahi hoti. Commands aur keywords pe cooldown nahi
+  lagta; har user ka apna timer hota hai. Timestamps sirf memory me hain
+  (persist nahi hote), isliye restart pe reset ho jate hain.
+- **ℹ️ Custom /about text** — My Bots → bot → About: apna about text set
+  karo (max 300 chars, khaali/default button se default wapas). Ab
+  **har** bot pe /about chalta hai (pehle sirf File Store template me
+  tha) — custom text ho to wahi, nahi to default "Ye bot Bot Creater se
+  bana hai 🤖". Custom about set ho to /about /help me bhi dikhta hai.
+- **📋 Owner Panel → All Bots overview** — Owner Panel → All Bots →
+  "Overview — sab bots ek saath": har child bot ek hi screen pe — naam,
+  🟢/🔴 status, user count, message count. Read-only summary hai, sirf
+  Back button. Existing Owner Panel buttons same hain.
 
 ## v1.1.7 — Per-bot AI on/off, display-name rename, AI language, per-bot broadcast, Backup now (2026-12-09)
 
@@ -308,7 +341,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**197 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**227 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
@@ -348,7 +381,16 @@ skip + polite fallback; display-name rename: 1–40 chars, My Bots list +
 detail header me dikhta hai; AI language: Hinglish/Hindi/English, system
 prompt me instruction judta hai, Hinglish pe kuch nahi judta; per-bot
 broadcast: preview + count + Confirm, failures skip, no-users pe kuch nahi
-bhejta; Backup now: force backup, non-owner blocked, throttle bypass).
+bhejta; Backup now: force backup, non-owner blocked, throttle bypass),
+**v1.1.8** (custom commands: add/list/delete, max-10, name validation +
+reserved built-ins, /help me list hote hain, AI chat se pehle serve hote
+hain; AI fallback reply: AI OFF ya AI error pe custom text, khaali pe
+default; per-user cooldown: Off/10s/30s/60s, sirf AI chat pe, blocked
+message window extend nahi karta, per-user timer, in-memory only; custom
+/about: har bot pe /about, custom text ya default, /help me tabhi jab set
+ho; All Bots overview: read-only summary — naam, status, users, messages,
+owner-only + sirf Back button; export/import: chaaro naye fields
+round-trip, purane bots ke liye backfill defaults).
 
 ## Notes / limits (v1)
 
