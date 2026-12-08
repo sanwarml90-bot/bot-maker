@@ -11,8 +11,10 @@ No network, no real tokens, no Telegram calls.
 import asyncio
 import json
 import os
+import re
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 
@@ -294,15 +296,24 @@ class TestAgentLoop(unittest.IsolatedAsyncioTestCase):
                 self.replied.append(text)
                 return self.progress
 
-        old_chat = bm.openrouter_chat
-        bm.openrouter_chat = lambda messages, model=None, **_kw: (
-            None, "AI error 429")
+        def _failing_post(provider, model, messages):
+            bm._AI_LAST_POST_ERROR = "AI error 429"
+            return None
+
+        old_key = os.environ.get("OPENROUTER_API_KEY")
+        old_post = bm._ai_post
+        os.environ["OPENROUTER_API_KEY"] = "sk-or-testkey123"
+        bm._ai_post = _failing_post
         try:
             msg = _FakeClientMsg()
             await bm._run_agent_for_user(
                 msg, self.store, {}, self.bot["id"], "banao")
         finally:
-            bm.openrouter_chat = old_chat
+            bm._ai_post = old_post
+            if old_key is None:
+                os.environ.pop("OPENROUTER_API_KEY", None)
+            else:
+                os.environ["OPENROUTER_API_KEY"] = old_key
         shown = msg.progress.edited
         self.assertTrue(any("AI error 429" in t for t in shown))
         self.assertFalse(any("Bot ready" in t
@@ -475,9 +486,11 @@ class TestNoSecretsInCode(unittest.TestCase):
                             "bot.py")
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
-        self.assertNotIn("sk-or-", src)
-        self.assertNotIn("gsk_", src)
-        self.assertNotIn("AIza", src)
+        # A real key has many chars AFTER the prefix; the bare prefix
+        # strings are only format checks (_AI_KEY_PREFIXES) and are fine.
+        self.assertIsNone(re.search(r"sk-or-[A-Za-z0-9]{8,}", src))
+        self.assertIsNone(re.search(r"gsk_[A-Za-z0-9]{8,}", src))
+        self.assertIsNone(re.search(r"AIza[A-Za-z0-9_\-]{10,}", src))
         self.assertNotIn("123456:ABC", src)
 
 
@@ -555,12 +568,16 @@ class TestOwnerPanel(unittest.TestCase):
         self.assertEqual(entries[-1]["event"], "event 24")
 
     def test_ai_model_picker(self):
-        self.assertEqual(self.store.get_ai_model(), bm.OPENROUTER_MODEL)
+        # Default is "auto" (plain list order, Chulbuli-style).
+        self.assertEqual(self.store.get_ai_model(), "auto")
         model_id = bm.AI_MODELS[1]["id"]
         self.assertTrue(self.store.set_ai_model(model_id))
         self.assertEqual(self.store.get_ai_model(), model_id)
         self.assertFalse(self.store.set_ai_model("no-such-model"))
         self.assertEqual(self.store.get_ai_model(), model_id)
+        # "auto" is a valid pick too.
+        self.assertTrue(self.store.set_ai_model("auto"))
+        self.assertEqual(self.store.get_ai_model(), "auto")
 
     def test_default_model_is_in_picker(self):
         # The configured default must be pickable — otherwise the
@@ -570,10 +587,10 @@ class TestOwnerPanel(unittest.TestCase):
 
     def test_stale_saved_model_falls_back_to_default(self):
         # A model saved from the old picker (no longer served free)
-        # must not 404 forever — it falls back to the default.
+        # must not 404 forever — it falls back to "auto" (list order).
         self.store.set_setting(
             "ai_model", "meta-llama/llama-3.3-70b-instruct:free")
-        self.assertEqual(self.store.get_ai_model(), bm.OPENROUTER_MODEL)
+        self.assertEqual(self.store.get_ai_model(), "auto")
 
     def test_ai_model_and_settings_persist_across_reload(self):
         self.store.set_ai_model(bm.AI_MODELS[2]["id"])
@@ -583,20 +600,31 @@ class TestOwnerPanel(unittest.TestCase):
         self.assertTrue(reloaded.get_setting("maintenance"))
 
     def test_ai_key_status(self):
-        old = os.environ.get("OPENROUTER_API_KEY")
+        old = {k: os.environ.get(k) for k in
+               ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")}
         try:
-            os.environ["OPENROUTER_API_KEY"] = "sk-test"
+            # Valid-format fake keys (never real keys) show as Set,
+            # and the value itself never appears in the output.
+            os.environ["OPENROUTER_API_KEY"] = "sk-or-testkey123"
             self.assertIn("Set", bm.ai_key_status())
-            self.assertNotIn("sk-test", bm.ai_key_status())
+            self.assertNotIn("sk-or-testkey123", bm.ai_key_status())
+            os.environ["GROQ_API_KEY"] = "gsk_testkey123"
+            self.assertIn("Set", bm.ai_key_status("groq"))
+            os.environ["GEMINI_API_KEY"] = "AIzaTestKey1234567890"
+            self.assertIn("Set", bm.ai_key_status("gemini"))
+            # A key in the WRONG format is ignored → Not set.
+            os.environ["OPENROUTER_API_KEY"] = "sk-test"
+            self.assertIn("Not set", bm.ai_key_status())
             os.environ["OPENROUTER_API_KEY"] = ""
             self.assertIn("Not set", bm.ai_key_status())
             os.environ.pop("OPENROUTER_API_KEY", None)
             self.assertIn("Not set", bm.ai_key_status())
         finally:
-            if old is None:
-                os.environ.pop("OPENROUTER_API_KEY", None)
-            else:
-                os.environ["OPENROUTER_API_KEY"] = old
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
     def test_ai_prompt_default_change_reset(self):
         self.assertEqual(self.store.get_ai_prompt_default(),
@@ -650,6 +678,308 @@ class TestOwnerPanel(unittest.TestCase):
             nav.push(screen)
             _, kb = bm.screen_for(self.store, nav, self.OWNER)
             self.assertIn("back", self._callbacks(kb), screen)
+
+
+class TestAIChain(unittest.IsolatedAsyncioTestCase):
+    """Chulbuli's provider/model chain (ported v1.1.2): model fallback,
+    provider fallback, keyless providers skipped, quality gate, exact
+    picker lists. The HTTP layer is faked by patching bm._ai_post."""
+
+    _KEY_ENV = ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self._old_env = {k: os.environ.get(k) for k in self._KEY_ENV}
+        self._old_post = bm._ai_post
+        bm._AI_LAST_429.clear()
+        bm._AI_LAST_POST_ERROR = ""
+
+    def tearDown(self):
+        bm._ai_post = self._old_post
+        bm._AI_LAST_429.clear()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _set_keys(self, **keys):
+        for k in self._KEY_ENV:
+            os.environ.pop(k, None)
+        os.environ.update(keys)
+
+    def _msgs(self):
+        return [{"role": "user", "content": "hi"}]
+
+    async def test_chain_order_model_fallback(self):
+        """404 on the first model falls through to the second and wins."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        calls = []
+
+        def fake_post(provider, model, messages):
+            calls.append((provider, model))
+            if model == "google/gemma-4-31b-it:free":
+                bm._AI_LAST_POST_ERROR = "AI error 404"
+                return None
+            return "hello dost, kya haal hai?"
+
+        bm._ai_post = fake_post
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertIsNone(err)
+        self.assertEqual(content, "hello dost, kya haal hai?")
+        self.assertEqual(calls[0],
+                         ("openrouter", "google/gemma-4-31b-it:free"))
+        self.assertEqual(calls[1],
+                         ("openrouter", "google/gemma-4-26b-a4b-it:free"))
+
+    async def test_provider_fallback_openrouter_to_groq(self):
+        """OpenRouter all-models-fail falls through to Groq and wins."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123",
+                       GROQ_API_KEY="gsk_testkey123")
+        calls = []
+
+        def fake_post(provider, model, messages):
+            calls.append((provider, model))
+            if provider == "openrouter":
+                bm._AI_LAST_POST_ERROR = "AI error 429"
+                return None
+            return "groq se jawab, sab badhiya!"
+
+        bm._ai_post = fake_post
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertIsNone(err)
+        self.assertEqual(content, "groq se jawab, sab badhiya!")
+        providers = [p for p, _ in calls]
+        self.assertEqual(providers[:13], ["openrouter"] * 13)
+        self.assertEqual(calls[13], ("groq", "openai/gpt-oss-120b"))
+
+    async def test_keyless_providers_never_called(self):
+        """Only OpenRouter has a key — Groq/Gemini are never called."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        calls = []
+        bm._ai_post = lambda p, m, msgs: calls.append((p, m)) or "hi dost!"
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertEqual(content, "hi dost!")
+        self.assertIsNone(err)
+        self.assertTrue(calls)
+        self.assertTrue(all(p == "openrouter" for p, _ in calls))
+
+    async def test_no_keys_at_all_honest_error_no_calls(self):
+        """No key anywhere: honest error, zero HTTP calls."""
+        self._set_keys()
+        calls = []
+        bm._ai_post = lambda p, m, msgs: calls.append((p, m)) or "x"
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertIsNone(content)
+        self.assertIn("koi AI key nahi hai", err)
+        self.assertEqual(calls, [])
+
+    async def test_wrong_format_key_ignored(self):
+        """A key in the wrong format is ignored — never sent, no calls."""
+        self._set_keys(OPENROUTER_API_KEY="sk-test")
+        calls = []
+        bm._ai_post = lambda p, m, msgs: calls.append((p, m)) or "x"
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertIsNone(content)
+        self.assertIn("key ka format galat hai", err)
+        self.assertEqual(calls, [])
+
+    async def test_bad_replies_rejected_next_model_tried(self):
+        """Empty + confused-rambling replies are rejected; the next model
+        is tried and its good reply is accepted."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        calls = []
+        replies = [
+            None,  # empty (real _ai_post returns None for empty content)
+            "Mmm, okay, wait no — I'm getting confused now, what were "
+            "we talking about?",
+            "hello dost! sab badhiya, tum batao?",
+        ]
+
+        def fake_post(provider, model, messages):
+            calls.append((provider, model))
+            if replies[0] is None:
+                bm._AI_LAST_POST_ERROR = "error"
+            return replies.pop(0)
+
+        bm._ai_post = fake_post
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertIsNone(err)
+        self.assertEqual(content, "hello dost! sab badhiya, tum batao?")
+        self.assertEqual(len(calls), 3)
+
+    async def test_refusal_falls_through(self):
+        """A model refusal is rejected and the next model is tried."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        replies = ["I'm sorry, but I can't help with that.",
+                   "arre haan, batao kya chahiye?"]
+
+        def fake_post(provider, model, messages):
+            return replies.pop(0)
+
+        bm._ai_post = fake_post
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertEqual(content, "arre haan, batao kya chahiye?")
+        self.assertIsNone(err)
+
+    async def test_picker_lists_match_chulbuli_exactly(self):
+        """Provider/model lists must be Chulbuli's exact lists."""
+        self.assertEqual(bm.AI_PROVIDER_ORDER,
+                         ["openrouter", "groq", "gemini"])
+        self.assertEqual(bm.AI_PROVIDERS["openrouter"]["models"], [
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+            "baidu/ernie-5.5-flash-preview:free",
+            "nvidia/nemotron-3.5-lightning:free",
+            "nvidia/nemotron-3.5-super-vl:free",
+            "particle-ai/particle-1:free",
+            "recursive/flint-v1.0:free",
+            "dots-studio/dots-3-note-preview:free",
+            "liquid/lfm-3-1.7b:free",
+            "cohere/north-mini-code:free",
+            "openrouter/free",
+        ])
+        self.assertEqual(bm.AI_PROVIDERS["groq"]["models"], [
+            "openai/gpt-oss-120b", "openai/gpt-oss-20b",
+            "qwen/qwen3.8-27b", "allam-2-7b",
+        ])
+        self.assertEqual(bm.AI_PROVIDERS["gemini"]["models"], [
+            "gemini-3.8-flash", "gemini-4-hydrogen",
+            "gemini-3.6-flash", "gemini-3-flash-preview",
+            "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+            "gemini-2.5-flash-lite",
+        ])
+        # The openrouter picker shows the same ids, in the same order.
+        self.assertEqual([m["id"] for m in bm.AI_MODELS],
+                         bm.AI_PROVIDERS["openrouter"]["models"])
+
+    async def test_provider_picker_drives_chain(self):
+        """Picked provider goes first; picked model goes first within it."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123",
+                       GROQ_API_KEY="gsk_testkey123")
+        self.assertTrue(self.store.set_ai_provider("groq"))
+        calls = []
+        bm._ai_post = lambda p, m, msgs: calls.append((p, m)) or "hi dost!"
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertEqual(content, "hi dost!")
+        self.assertEqual(calls[0], ("groq", "openai/gpt-oss-120b"))
+        self.assertFalse(self.store.set_ai_provider("nope"))
+        # Picked model first within its provider.
+        self.assertTrue(self.store.set_ai_model("openai/gpt-oss-20b"))
+        calls.clear()
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertEqual(calls[0], ("groq", "openai/gpt-oss-20b"))
+
+    async def test_429_cooldown_skips_model(self):
+        """A model that 429'd is skipped for 60s instead of retried."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        bm._AI_LAST_429["google/gemma-4-31b-it:free"] = time.time()
+        calls = []
+        bm._ai_post = lambda p, m, msgs: calls.append((p, m)) or "hi dost!"
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertEqual(content, "hi dost!")
+        self.assertNotIn(("openrouter", "google/gemma-4-31b-it:free"), calls)
+        self.assertEqual(calls[0],
+                         ("openrouter", "google/gemma-4-26b-a4b-it:free"))
+
+    async def test_agent_gate_rejects_plain_reply_tries_next(self):
+        """Agent chain: a plain non-JSON reply (no /complete) is rejected
+        and the next model is tried; a valid JSON batch is accepted."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        calls = []
+        replies = [
+            "haan, main tumhara bot bana dunga, bas batao kaisa chahiye",
+            json.dumps({"actions": [{"action": "set_welcome",
+                                     "text": "Welcome dost!"}],
+                        "complete": True, "note": "ho gaya!"}),
+        ]
+
+        def fake_post(provider, model, messages):
+            calls.append((provider, model))
+            return replies.pop(0)
+
+        bm._ai_post = fake_post
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               agent=True)
+        self.assertIsNone(err)
+        self.assertIn("set_welcome", content)
+        self.assertEqual(len(calls), 2)
+
+    async def test_total_failure_returns_last_real_error(self):
+        """Every model fails: the last real error is returned honestly,
+        never a fake success."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+
+        def _all_fail(provider, model, messages):
+            bm._AI_LAST_POST_ERROR = "429 (free limit)"
+            return None
+
+        bm._ai_post = _all_fail
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               user_text="hi")
+        self.assertIsNone(content)
+        self.assertIn("OpenRouter", err)
+        self.assertIn("429", err)
+
+    async def test_agent_loop_via_chain_builds_bot(self):
+        """End to end: _run_agent_for_user uses the chain; a valid JSON
+        batch builds the command and the user sees progress + Bot ready."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+        replies = [
+            json.dumps({"actions": [{"action": "create_command",
+                                     "command": "/hello",
+                                     "text": "Hello dost!"}],
+                        "complete": False, "note": "ek command bana"}),
+            json.dumps({"actions": [], "complete": True,
+                        "note": "ho gaya!"}),
+        ]
+        bm._ai_post = lambda p, m, msgs: replies.pop(0)
+
+        class _FakeProgress:
+            def __init__(self):
+                self.edited = []
+
+            async def edit_text(self, text, **_kw):
+                self.edited.append(text)
+
+        class _FakeClientMsg:
+            def __init__(self):
+                self.progress = _FakeProgress()
+
+            async def reply_text(self, text, **_kw):
+                return self.progress
+
+        bot = _make_bot(self.store)
+        msg = _FakeClientMsg()
+        await bm._run_agent_for_user(msg, self.store, {}, bot["id"],
+                                     "ek hello bot banao")
+        got = self.store.get_bot(bot["id"])
+        self.assertEqual(got["commands"]["/hello"]["text"], "Hello dost!")
+        shown = msg.progress.edited
+        self.assertTrue(any("Bot ready" in t for t in shown))
+        self.assertTrue(any("Step 1" in t for t in shown))
+
+    def test_panel_model_callback_data_under_64_bytes(self):
+        """Telegram caps callback_data at 64 bytes — the longest model
+        id must still fit with the panel_model: prefix."""
+        for cfg in bm.AI_PROVIDERS.values():
+            for model_id in cfg["models"]:
+                data = f"panel_model:{model_id}"
+                self.assertLess(len(data.encode("utf-8")), 64, data)
+        for p in bm.AI_PROVIDER_ORDER:
+            self.assertLess(len(f"panel_provider:{p}".encode("utf-8")), 64)
 
 
 class TestAsyncLifecycle(unittest.TestCase):

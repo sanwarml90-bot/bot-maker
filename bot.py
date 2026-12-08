@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.1 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.2 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.1"
+VERSION = "1.1.2"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -50,30 +50,86 @@ DEFAULT_AI_PROMPT = (
     "Hinglish (Hindi in Roman letters), 1-2 lines."
 )
 
-# OpenRouter free models the owner can pick in the panel.
-# Verified against https://openrouter.ai/api/v1/models on 2026-12-09:
-# "openrouter/free" IS a real model id, so it stays the default.
-# The old picker list (Llama 3.3 70B, Gemini 2.0 Flash, DeepSeek V3/R1,
-# Qwen 2.5 7B, Mistral Small 3.1, Gemma 3 27B, Nemotron 70B) is NOT in the
-# list any more — those ids now 404 — so it was replaced with ids taken
-# from that fetched list. Free ids rotate, so if a picked model starts
-# 404ing, re-check the public list and refresh this.
+# AI providers — Chulbuli's EXACT setup (ported v1.1.2, verified from
+# ~/workspace/bot-copy-3in1/chulbuli-bot/bot.py). Providers in order:
+# openrouter, groq, gemini. The selected provider is tried first, then
+# the others that have a usable key; providers WITHOUT a key are skipped
+# entirely (no HTTP call). A key with the WRONG format for its provider
+# is ignored (never sent) — it was almost certainly pasted under the
+# wrong provider. Keys come from env vars ONLY.
+AI_PROVIDERS = {
+    "openrouter": {
+        "label": "OpenRouter",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "key_env": "OPENROUTER_API_KEY",
+        # Models filled below from AI_MODELS (same list, same order).
+        "models": None,
+    },
+    "groq": {
+        "label": "Groq",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "key_env": "GROQ_API_KEY",
+        # Free chat models, verified 2026-11-13 (Groq rate-limits page +
+        # Sept 29, 2026 /models test). Llama 3.1/3.3 are Enterprise-only
+        # since 2026-08-16; Whisper/prompt-guard/safeguard are not chat
+        # models, so they are NOT listed.
+        "models": ["openai/gpt-oss-120b", "openai/gpt-oss-20b",
+                   "qwen/qwen3.8-27b", "allam-2-7b"],
+    },
+    "gemini": {
+        "label": "Gemini",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "key_env": "GEMINI_API_KEY",
+        # Free chat models, verified 2026-11-13 (Google pricing page).
+        # 2.5-flash + 2.0-flash are GONE from the free lists, 2.5-pro is
+        # deprecated + closed to new projects — all removed.
+        "models": ["gemini-3.8-flash", "gemini-4-hydrogen",
+                   "gemini-3.6-flash", "gemini-3-flash-preview",
+                   "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+                   "gemini-2.5-flash-lite"],
+    },
+}
+AI_PROVIDER_ORDER = ["openrouter", "groq", "gemini"]
+_AI_KEY_PREFIXES = {"openrouter": "sk-or-", "groq": "gsk_", "gemini": "AIza"}
+
+# OpenRouter free models, Chulbuli's exact list and order (big chat
+# models first, "openrouter/free" LAST as an auto-route fallback).
+# The old v1.1.1 picker list (Gemma 4, Muse Ember, Nemotron 3.5, LFM 3,
+# Particle 1, Flint v1.1) was replaced — Chulbuli's chain is what the
+# user asked for, and its order is what the live logs proved works.
+# Free ids rotate, so if a picked model starts 404ing, re-check the
+# public list and refresh this.
 AI_MODELS = [
-    {"id": "openrouter/free", "label": "Auto — Free"},
     {"id": "google/gemma-4-31b-it:free", "label": "Gemma 4 31B"},
     {"id": "google/gemma-4-26b-a4b-it:free", "label": "Gemma 4 26B"},
-    {"id": "meta/muse-ember-1.1:free", "label": "Muse Ember 1.1"},
+    {"id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+     "label": "Nemotron 3 Ultra 550B"},
     {"id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
      "label": "Nemotron 3 Nano"},
+    {"id": "baidu/ernie-5.5-flash-preview:free", "label": "Ernie 5.5 Flash"},
     {"id": "nvidia/nemotron-3.5-lightning:free",
      "label": "Nemotron 3.5 Lightning"},
-    {"id": "liquid/lfm-3-1.7b:free", "label": "LFM 3 1.7B"},
+    {"id": "nvidia/nemotron-3.5-super-vl:free",
+     "label": "Nemotron 3.5 Super VL"},
     {"id": "particle-ai/particle-1:free", "label": "Particle 1"},
-    {"id": "recursive/flint-v1.1:free", "label": "Flint v1.1"},
+    {"id": "recursive/flint-v1.0:free", "label": "Flint v1.0"},
+    {"id": "dots-studio/dots-3-note-preview:free", "label": "Dots 3 Note"},
+    {"id": "liquid/lfm-3-1.7b:free", "label": "LFM 3 1.7B"},
+    {"id": "cohere/north-mini-code:free", "label": "North Mini Code"},
+    {"id": "openrouter/free", "label": "Auto — Free"},
 ]
+AI_PROVIDERS["openrouter"]["models"] = [m["id"] for m in AI_MODELS]
 
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+# Fallback/auto-route model id (also the env-overridable default).
 OPENROUTER_MODEL = os.environ.get("OPENROUTER_MODEL", "openrouter/free")
+
+
+def _all_model_ids() -> set:
+    """Every model id across all providers (for validation)."""
+    ids = set()
+    for cfg in AI_PROVIDERS.values():
+        ids.update(cfg["models"] or [])
+    return ids
 TELEGRAM_API = "https://api.telegram.org"
 
 logging.basicConfig(
@@ -127,7 +183,8 @@ class Store:
         """Fill in settings/master_log for stores created before v1.1."""
         settings = data.setdefault("settings", {})
         settings.setdefault("maintenance", False)
-        settings.setdefault("ai_model", OPENROUTER_MODEL)
+        settings.setdefault("ai_provider", "openrouter")
+        settings.setdefault("ai_model", "auto")
         settings.setdefault("ai_prompt_default", DEFAULT_AI_PROMPT)
         data.setdefault("master_log", [])
 
@@ -224,17 +281,30 @@ class Store:
         self.data.setdefault("settings", {})[key] = value
         self.save()
 
+    def get_ai_provider(self) -> str:
+        p = self.get_setting("ai_provider", "openrouter") or "openrouter"
+        return p if p in AI_PROVIDERS else "openrouter"
+
+    def set_ai_provider(self, provider: str) -> bool:
+        """Set the AI provider (must be openrouter/groq/gemini)."""
+        if provider not in AI_PROVIDERS:
+            return False
+        self.set_setting("ai_provider", provider)
+        return True
+
     def get_ai_model(self) -> str:
-        saved = self.get_setting("ai_model", OPENROUTER_MODEL) or OPENROUTER_MODEL
-        # A model saved from an older picker may no longer be served;
-        # fall back to the default instead of 404ing forever.
-        if saved not in {m["id"] for m in AI_MODELS}:
-            return OPENROUTER_MODEL
+        """Picked model id, or "auto" (plain list order — Chulbuli's
+        default). A model saved from an older picker may no longer be
+        served; fall back to "auto" instead of 404ing forever."""
+        saved = self.get_setting("ai_model", "auto") or "auto"
+        if saved != "auto" and saved not in _all_model_ids():
+            return "auto"
         return saved
 
     def set_ai_model(self, model_id: str) -> bool:
-        """Set the AI model (must be in AI_MODELS). Returns False if unknown."""
-        if model_id not in {m["id"] for m in AI_MODELS}:
+        """Set the AI model: "auto" (list order) or a model id from ANY
+        provider's list. Returns False if unknown."""
+        if model_id != "auto" and model_id not in _all_model_ids():
             return False
         self.set_setting("ai_model", model_id)
         return True
@@ -305,10 +375,9 @@ def is_newbot_allowed(store: Store, user_id: int) -> bool:
     return True
 
 
-def ai_key_status() -> str:
-    """OpenRouter API key status — Set/Not set ONLY, never the value."""
-    return "Set ✅" if os.environ.get("OPENROUTER_API_KEY", "").strip() \
-        else "Not set ❌"
+def ai_key_status(provider: str = "openrouter") -> str:
+    """API key status for a provider — Set/Not set ONLY, never the value."""
+    return "Set ✅" if _ai_key_for(provider) else "Not set ❌"
 
 
 # --------------------------------------------------------------------------
@@ -406,41 +475,272 @@ def verify_bot_token(token: str, urlopen=None):
 
 
 # --------------------------------------------------------------------------
-# AI — OpenRouter (free models), key from env only
+# AI — Chulbuli's provider/model chain (ported v1.1.2). One sync post
+# serves all providers (they all speak the OpenAI shape). Keys from env
+# vars ONLY, never logged. The chain tries the picked provider's models
+# in order, then the next provider that has a usable key; a bad reply
+# falls through to the next model, never accepted. On total failure the
+# LAST real error is returned honestly — no fake success.
 # --------------------------------------------------------------------------
 
-def openrouter_chat(messages, model=None, max_tokens=800,
-                    temperature=0.7, timeout=30):
-    """One chat-completions call. Returns (content, None) or (None, error)."""
-    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+_AI_LAST_429: dict = {}
+_AI_COOLDOWN_SECS = 60
+_AI_LAST_POST_ERROR = ""
+
+
+def _ai_raw_key(provider: str) -> str:
+    """Whatever key is set for a provider (env var), stripped — used only
+    to tell 'wrong format' apart from 'no key'."""
+    cfg = AI_PROVIDERS.get(provider)
+    if not cfg:
+        return ""
+    return os.environ.get(cfg["key_env"], "").strip()
+
+
+def _ai_key_for(provider: str) -> str:
+    """Usable API key for a provider (env var). A key with the wrong
+    format for this provider is ignored — never sent. The value is
+    NEVER logged or echoed back."""
+    cfg = AI_PROVIDERS.get(provider)
+    if not cfg:
+        return ""
+    prefix = _AI_KEY_PREFIXES.get(provider, "")
+    key = os.environ.get(cfg["key_env"], "").strip()
+    if key and (not prefix or key.startswith(prefix)):
+        return key
+    return ""
+
+
+def ai_provider_order(store: Store) -> list:
+    """Providers to try, in order: the picked one first, then the others
+    that have a usable key. Providers without a key are skipped entirely
+    (no HTTP call, no wasted time)."""
+    selected = store.get_ai_provider()
+    order = [selected]
+    for p in AI_PROVIDER_ORDER:
+        if p != selected and _ai_key_for(p):
+            order.append(p)
+    return order
+
+
+def ai_model_order(provider: str, store: Store) -> list:
+    """Model try-order for a provider: the owner's pick first when it
+    belongs to THAT provider's list, else the provider's plain list.
+    "auto" means the plain list order."""
+    models = list(AI_PROVIDERS[provider]["models"])
+    chosen = store.get_ai_model()
+    if chosen != "auto" and chosen in models:
+        return [chosen] + [m for m in models if m != chosen]
+    return models
+
+
+def _ai_post(provider: str, model: str, messages: list):
+    """One synchronous chat-completions call. Returns reply text or None.
+    Sets _AI_LAST_POST_ERROR. The key is never logged."""
+    global _AI_LAST_POST_ERROR
+    cfg = AI_PROVIDERS.get(provider)
+    if not cfg:
+        return None
+    key = _ai_key_for(provider)
     if not key:
-        return None, "OPENROUTER_API_KEY set nahi hai."
+        _AI_LAST_POST_ERROR = "no key"
+        return None
     body = json.dumps({
-        "model": model or OPENROUTER_MODEL,
+        "model": model,
         "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
+        "max_tokens": 800,
+        "temperature": 0.7,
     }).encode("utf-8")
+    headers = {
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+        # Groq sits behind Cloudflare, which 403s (error code 1010)
+        # requests carrying urllib's default "Python-urllib/3.x"
+        # signature BEFORE the key is even read — identify the client
+        # honestly instead.
+        "User-Agent": f"BotCreater/{VERSION}",
+    }
+    if provider == "openrouter":
+        headers["HTTP-Referer"] = "https://t.me/BotCreater"
+        headers["X-Title"] = "Bot Creater"
     req = urllib.request.Request(
-        OPENROUTER_URL, data=body, method="POST",
-        headers={
-            "Authorization": "Bearer " + key,
-            "Content-Type": "application/json",
-            "User-Agent": f"BotCreater/{VERSION}",
-            "HTTP-Referer": "https://t.me/BotCreater",
-            "X-Title": "Bot Creater",
-        },
+        cfg["url"], data=body, method="POST", headers=headers,
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
         content = content.strip()
-        return (content or None), None
-    except urllib.error.HTTPError as exc:
-        return None, f"AI error {exc.code}"
+        return content or None
     except Exception as exc:
-        return None, f"AI error: {exc}"
+        s = str(exc)
+        # The error BODY tells a real key rejection apart from a
+        # network/edge block. Cloudflare "error code: 1010" means the
+        # request never reached the provider at all — a FAKE key gets the
+        # same 1010, so the key was never checked and is NOT the problem.
+        err_body = ""
+        if hasattr(exc, "read"):
+            try:
+                err_body = exc.read().decode("utf-8", "replace")[:200]
+            except Exception:
+                err_body = ""
+        if "429" in s:
+            # Remember the rate-limit so the next call skips this model
+            # instead of burning another call on it.
+            _AI_LAST_429[model] = time.time()
+            _AI_LAST_POST_ERROR = "429 (free limit)"
+        elif "401" in s:
+            _AI_LAST_POST_ERROR = "401 (galat key?)"
+        elif "403" in s:
+            if "1010" in err_body:
+                _AI_LAST_POST_ERROR = "403 Cloudflare-1010 (key check nahi hui)"
+            else:
+                _AI_LAST_POST_ERROR = "403"
+        elif "timed out" in s.lower() or "timeout" in s.lower():
+            _AI_LAST_POST_ERROR = "timeout"
+        else:
+            _AI_LAST_POST_ERROR = "error"
+        log.warning("AI call failed (%s/%s): %r", provider, model, exc)
+        return None
+
+
+# Model-refusal phrases: when a model refuses, it answers "I'm sorry,
+# but I can't help with that" — that is NOT a reply, and it must fall
+# through to the next model, never reach the chat. Matched
+# case-insensitively, as substrings.
+_AI_REFUSAL_PATTERNS = (
+    "i'm sorry, but i can't",
+    "i'm sorry, but i cannot",
+    "i can't help with that",
+    "i can't help you",
+    "i cannot help with",
+    "i cannot help you",
+    "i'm sorry, i can't",
+    "sorry, i can't help",
+    "i'm unable to",
+    "i can't assist",
+    "i am unable to help",
+    "i'm not able to",
+    "as an ai language model",
+)
+
+
+def _is_ai_refusal(text: str) -> bool:
+    """True when the text is an AI-model refusal."""
+    if not text:
+        return False
+    return any(p in text.strip().lower() for p in _AI_REFUSAL_PATTERNS)
+
+
+def _ai_reply_ok(out, user_text: str = "") -> bool:
+    """Quality gate for a chat reply — a tiny model "succeeds" with
+    nonsense, so the first non-empty reply is NOT good enough. Rejects:
+    empty/too-short, over-400-char replies, model refusals, the
+    confused-rambling pattern ("I'm getting confused", "what were we
+    talking about", "Mmm, okay" starts), echoing the user's own message
+    back, and a reply that is one line repeated over and over. A
+    rejected reply falls through to the next model instead of answering
+    with nonsense."""
+    if not out:
+        return False
+    text = out.strip()
+    if len(text) < 5:
+        return False
+    if len(text) > 400:
+        return False
+    low = text.lower()
+    if _is_ai_refusal(text):
+        return False
+    if any(p in low for p in ("i'm getting confused", "i am getting confused",
+                              "what were we talking about", "i lost track",
+                              "samajh me nahi aa raha", "i don't know what we were")):
+        return False
+    if low.startswith(("mmm", "mmm,", "okay, wait", "wait no")):
+        return False
+    user = (user_text or "").strip()
+    if user and low == user.lower():
+        return False
+    # Echo: the reply is mostly the user's own long message quoted back.
+    # Short generic phrases are natural to reuse, so only long user texts
+    # are checked, and only when they make up most of the reply.
+    if len(user) >= 20 and user.lower() in low \
+            and len(user) / max(len(text), 1) > 0.5:
+        return False
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if len(lines) > 1 and len(set(lines)) == 1:
+        return False
+    return True
+
+
+def _ai_agent_reply_ok(reply) -> bool:
+    """Quality gate for an agent-loop reply: it must be a JSON action
+    batch (or a plain reply ending in /complete), not a refusal, not
+    confused rambling, not empty. A rejected reply falls through to the
+    next model instead of burning an agent step."""
+    if not reply:
+        return False
+    text = reply.strip()
+    if not text:
+        return False
+    if _is_ai_refusal(text):
+        return False
+    low = text.lower()
+    if any(p in low for p in ("i'm getting confused", "i am getting confused",
+                              "what were we talking about", "i lost track",
+                              "samajh me nahi aa raha", "i don't know what we were")):
+        return False
+    if _extract_json(text) is not None:
+        return True
+    if "/complete" in text:
+        return True
+    return False
+
+
+async def ai_chain_reply(messages, store: Store, user_text: str = "",
+                         agent: bool = False):
+    """Try the AI chain: picked provider's models in order, then the next
+    provider that has a key. Returns (content, None) on success or
+    (None, error_string) on total failure — the LAST real error, never a
+    fake success. agent=True uses the agent quality gate (JSON replies);
+    otherwise the chat quality gate. Never raises."""
+    failed: dict = {}
+    if not any(_ai_key_for(p) for p in AI_PROVIDER_ORDER):
+        wrong = [f"{AI_PROVIDERS[p]['label']}: key ka format galat hai"
+                 for p in AI_PROVIDER_ORDER if _ai_raw_key(p)]
+        err = "koi AI key nahi hai — Owner Panel → 🧠 AI Settings se key daalo"
+        if wrong:
+            err += " | " + " | ".join(wrong)
+        return None, err
+    for provider in ai_provider_order(store):
+        for model in ai_model_order(provider, store):
+            if time.time() - _AI_LAST_429.get(model, 0) < _AI_COOLDOWN_SECS:
+                log.info("AI model skipped (429 cooldown): %s", model)
+                failed.setdefault(provider, "sab 429 cooldown")
+                continue
+            try:
+                out = await asyncio.to_thread(_ai_post, provider, model, messages)
+            except Exception:
+                failed[provider] = "thread fail"
+                out = None
+            ok = _ai_agent_reply_ok(out) if agent else _ai_reply_ok(out, user_text)
+            if ok:
+                return out.strip(), None
+            if out:
+                log.info("AI reply rejected (%s/%s)", provider, model)
+                failed[provider] = "reply reject hua (quality gate)"
+            elif out is None:
+                failed[provider] = _AI_LAST_POST_ERROR or "fail"
+    err = " | ".join(
+        f"{AI_PROVIDERS[p]['label']}: {e}" for p, e in failed.items()
+    ) or "AI fail — wajah pata nahi"
+    # A provider with a stored key in the WRONG format never even got
+    # tried — say so, so the owner knows the key is the problem.
+    wrong = [f"{AI_PROVIDERS[p]['label']}: key ka format galat hai"
+             for p in AI_PROVIDER_ORDER
+             if p not in failed and _ai_raw_key(p) and not _ai_key_for(p)]
+    if wrong:
+        err += " | " + " | ".join(wrong)
+    return None, err
 
 
 # --------------------------------------------------------------------------
@@ -890,12 +1190,30 @@ def panel_kb():
     ])
 
 
+def _model_label(provider: str, model_id: str) -> str:
+    """Short button label for a model id."""
+    if provider == "openrouter":
+        for m in AI_MODELS:
+            if m["id"] == model_id:
+                return m["label"]
+    return model_id.split("/")[-1].replace(":free", "")
+
+
 def panel_ai_kb(store: Store):
+    provider = store.get_ai_provider()
     current = store.get_ai_model()
     rows = []
-    for model in AI_MODELS:
-        mark = "✅ " if model["id"] == current else ""
-        rows.append([_btn(mark + model["label"], f"panel_model:{model['id']}")])
+    rows.append([
+        _btn(("✅ " if p == provider else "") + AI_PROVIDERS[p]["label"],
+             f"panel_provider:{p}")
+        for p in AI_PROVIDER_ORDER
+    ])
+    for model_id in AI_PROVIDERS[provider]["models"]:
+        mark = "✅ " if model_id == current else ""
+        rows.append([_btn(mark + _model_label(provider, model_id),
+                          f"panel_model:{model_id}")])
+    auto_mark = "✅ " if current == "auto" else ""
+    rows.append([_btn(auto_mark + "🔀 Auto (list order)", "panel_model:auto")])
     rows.append([_btn("✏️ System prompt badlo", "panel_prompt_change")])
     rows.append([_btn("↩️ System prompt reset karo", "panel_prompt_reset")])
     rows.append([_back_btn()])
@@ -1041,9 +1359,15 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 panel_bot_kb(bot))
     if screen == "panel_ai":
         prompt = store.get_ai_prompt_default()
+        provider = store.get_ai_provider()
+        model = store.get_ai_model()
+        model_text = "auto (list order)" if model == "auto" else model
         text = (f"🧠 **AI Settings**\n\n"
-                f"Model: {store.get_ai_model()}\n"
-                f"API key: {ai_key_status()}\n\n"
+                f"Provider: {AI_PROVIDERS[provider]['label']}\n"
+                f"Model: {model_text}\n"
+                f"OpenRouter API key: {ai_key_status('openrouter')}\n"
+                f"Groq API key: {ai_key_status('groq')}\n"
+                f"Gemini API key: {ai_key_status('gemini')}\n\n"
                 f"System prompt (default):\n{prompt[:300]}")
         return text, panel_ai_kb(store)
     if screen == "panel_broadcast":
@@ -1136,15 +1460,15 @@ def _api_config():
     return int(api_id), api_hash
 
 
-def _child_ai_reply(bot: dict, user_text: str, model=None):
-    """AI chat reply for a child bot. Returns text or None."""
-    content, _err = openrouter_chat(
+async def _child_ai_reply(bot: dict, user_text: str, store: Store):
+    """AI chat reply for a child bot, via the provider/model chain.
+    Returns text or None."""
+    content, _err = await ai_chain_reply(
         [
             {"role": "system", "content": bot.get("ai_prompt", "")},
             {"role": "user", "content": user_text},
         ],
-        model=model or OPENROUTER_MODEL,
-        max_tokens=250, temperature=0.7, timeout=20,
+        store, user_text=user_text,
     )
     return content
 
@@ -1203,8 +1527,7 @@ def _register_child_handlers(client: Client, bot_id: str):
 
         routed = route_child_message(bot, text, user.id)
         if routed.get("ai"):
-            reply = await asyncio.to_thread(
-                _child_ai_reply, bot, text, store.get_ai_model())
+            reply = await _child_ai_reply(bot, text, store)
             if reply:
                 await msg.reply_text(reply)
             else:
@@ -1277,11 +1600,7 @@ async def _run_agent_for_user(client_msg, store: Store, sess: dict,
             pass
 
     async def ai_call(messages):
-        content, err = await asyncio.to_thread(
-            openrouter_chat, messages, store.get_ai_model())
-        if content is None:
-            return None, err
-        return content, None
+        return await ai_chain_reply(messages, store, agent=True)
 
     result = await run_agent_loop(
         store, bot_id, instruction, ai_call, on_progress,
@@ -1443,6 +1762,12 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_ai":
                 nav.push("panel_ai")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("panel_provider:"):
+                prov = data[len("panel_provider:"):]
+                if store.set_ai_provider(prov):
+                    log_master_event(store, f"AI provider badla: {prov}")
                 await show_screen(query, store, sess)
                 return
             if data.startswith("panel_model:"):
@@ -1827,8 +2152,8 @@ def register_master_handlers(app: Client):
 
 async def amain():
     store = get_store()
-    if not os.environ.get("OPENROUTER_API_KEY", "").strip():
-        log.warning("OPENROUTER_API_KEY nahi hai — AI features kaam nahi karengi.")
+    if not any(_ai_key_for(p) for p in AI_PROVIDER_ORDER):
+        log.warning("koi AI key nahi hai — AI features kaam nahi karengi.")
     app = _master_client()
     register_master_handlers(app)
     await app.start()
