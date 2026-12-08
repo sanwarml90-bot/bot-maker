@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.2 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.5 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -36,10 +36,15 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.3"
+VERSION = "1.1.5"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
+# v1.1.5 limits: welcome text, keyword auto-replies per bot.
+MAX_WELCOME_LEN = 400
+MAX_KEYWORDS_PER_BOT = 10
+MAX_KEYWORD_LEN = 50
+MAX_KEYWORD_REPLY_LEN = 300
 
 # Owner Panel: owner-only. Env override, default Sanji.
 OWNER_ID = int(os.environ.get("OWNER_ID", "7966027018"))
@@ -221,6 +226,10 @@ class Store:
             "name": name,
             "username": username,
             "token": token,  # needed to run the child bot; NEVER log it
+            # Per-bot AI keys (v1.1.4): the bot OWNER's own keys, e.g.
+            # {"openrouter": "sk-or-..."}. The MASTER's env keys are NEVER
+            # used for a child bot — a child with AI needs its owner's key.
+            "ai_keys": {},
             "on": True,
             "welcome": f"Namaste! Main {name} hoon 🙂 /help likho.",
             "ai_chat": False,
@@ -232,6 +241,7 @@ class Store:
             "keywords": {},
             "users": [],
             "msg_count": 0,
+            "cmd_count": 0,  # v1.1.5: commands served (for per-bot stats)
             "log": [],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -347,6 +357,92 @@ def log_master_event(store: Store, event: str) -> None:
     store.save()
 
 
+# --------------------------------------------------------------------------
+# Data backup / export / import (v1.1.4, Bug E). The store has NO volume
+# on Railway Free, so data.json lives in the container filesystem and a
+# redeploy can wipe it. Every mutation saves to disk immediately (see
+# Store.save callers), important changes auto-backup data.json to the
+# owner, and the owner can /export + /import by hand.
+# WARNING: data.json contains child bot tokens + per-bot AI keys. A
+# backup/export must NEVER be forwarded to anyone except the owner, and
+# its contents must never be logged or printed.
+# --------------------------------------------------------------------------
+
+AUTO_BACKUP_MIN_INTERVAL_SECS = 600  # at most one auto-backup per 10 min
+
+
+def export_data_bytes(store: Store) -> bytes:
+    """The whole store as data.json bytes (for /export + auto-backup)."""
+    return json.dumps(store.data, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def import_data_bytes(store: Store, raw: bytes) -> tuple:
+    """Validate + restore data.json bytes into the store. The CURRENT
+    data is first copied to data.json.bak-<timestamp> next to the store
+    file. Returns (ok, message). On failure nothing changes."""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return False, "File JSON nahi hai — sahi data.json bhejo."
+    if not isinstance(data, dict) \
+            or not isinstance(data.get("bots"), dict) \
+            or not isinstance(data.get("users"), dict):
+        return False, (
+            "Galat format — ye Bot Creater ka data.json nahi lagta "
+            "(bots + users chahiye)."
+        )
+    for bid, b in data["bots"].items():
+        if not isinstance(b, dict) or not b.get("id") or not b.get("token"):
+            return False, f"Bot {bid} ka data adhura hai (id/token nahi)."
+    backup_path = (store.path + ".bak-"
+                   + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S"))
+    try:
+        if os.path.exists(store.path):
+            import shutil
+            shutil.copyfile(store.path, backup_path)
+    except OSError as exc:
+        log.warning("import backup copy failed: %s", exc)
+    store.data = data
+    store._ensure_defaults(store.data)
+    store.save()
+    return True, (
+        f"Import ho gaya — {len(data['bots'])} bots, "
+        f"{len(data['users'])} users."
+    )
+
+
+def auto_backup_due(store: Store, now: float = None) -> bool:
+    """True when the 10-minute throttle allows another auto-backup."""
+    last = store.get_setting("last_auto_backup_ts", 0) or 0
+    return (now if now is not None else time.time()) - last \
+        >= AUTO_BACKUP_MIN_INTERVAL_SECS
+
+
+async def maybe_auto_backup(client, store: Store, reason: str = "") -> bool:
+    """Send data.json to the OWNER as a document after an important
+    change (create/delete/key change), at most once per 10 minutes.
+    Best-effort — never raises, never logs file contents. Returns True
+    when a backup was actually sent."""
+    if not auto_backup_due(store):
+        return False
+    try:
+        await client.send_document(
+            OWNER_ID, store.path,
+            caption=(
+                "💾 Bot Creater backup — data.json\n"
+                f"({reason or 'auto backup'})\n"
+                "⚠️ Isme bot tokens + AI keys hain — "
+                "kisi ko forward mat karo."
+            ),
+        )
+        store.set_setting("last_auto_backup_ts", time.time())
+        log.info("auto backup sent (%s)", reason or "auto backup")
+        return True
+    except Exception as exc:
+        log.warning("auto backup failed: %s", exc)
+        return False
+
+
 def dashboard_stats(store: Store) -> dict:
     """Owner Panel dashboard counts."""
     bots = store.data.get("bots", {})
@@ -358,10 +454,59 @@ def dashboard_stats(store: Store) -> dict:
     }
 
 
-def broadcast_recipients(store: Store) -> list:
-    """All master-bot user ids (everyone who owns at least one bot)."""
-    return [int(uid) for uid in store.data.get("users", {}).keys()
-            if str(uid).lstrip("-").isdigit()]
+def broadcast_recipients(store: Store, target: str = "all") -> list:
+    """Master-bot user ids for a broadcast target (v1.1.5).
+    "all" = everyone, "owners" = users with at least one bot,
+    "no_bots" = users whose bot list is empty (e.g. deleted them all).
+    Unknown target falls back to "all"."""
+    users = store.data.get("users", {})
+    out = []
+    for uid, rec in users.items():
+        if not str(uid).lstrip("-").isdigit():
+            continue
+        has_bots = bool((rec or {}).get("bots"))
+        if target == "owners" and not has_bots:
+            continue
+        if target == "no_bots" and has_bots:
+            continue
+        out.append(int(uid))
+    return out
+
+
+BROADCAST_TARGETS = {
+    "all": "👥 All users",
+    "owners": "🤖 Bot owners only",
+    "no_bots": "🆕 Users with no bots",
+}
+
+
+def is_user_blocked(store: Store, user_id: int) -> bool:
+    """True when the owner blocked this user (v1.1.5). The owner can
+    never be blocked. Bots created before v1.1.5 have no flag."""
+    if is_owner(user_id):
+        return False
+    rec = store.data.get("users", {}).get(str(user_id)) or {}
+    return bool(rec.get("blocked"))
+
+
+def set_user_blocked(store: Store, user_id: int, blocked: bool) -> bool:
+    """Block/unblock a user (v1.1.5). Returns False when the user does
+    not exist or is the owner (owner can never be blocked)."""
+    if is_owner(user_id):
+        return False
+    rec = store.data.get("users", {}).get(str(user_id))
+    if rec is None:
+        return False
+    rec["blocked"] = bool(blocked)
+    store.save()
+    return True
+
+
+# Polite message a blocked user gets instead of any bot function.
+BLOCKED_MSG = (
+    "🚫 Aapko Bot Creater se rok diya gaya hai — "
+    "owner se contact karo 🙂"
+)
 
 
 def is_owner(user_id: int) -> bool:
@@ -378,6 +523,72 @@ def is_newbot_allowed(store: Store, user_id: int) -> bool:
 def ai_key_status(provider: str = "openrouter") -> str:
     """API key status for a provider — Set/Not set ONLY, never the value."""
     return "Set ✅" if _ai_key_for(provider) else "Not set ❌"
+
+
+# --------------------------------------------------------------------------
+# Per-bot AI keys (v1.1.4, Bug B) — STANDING RULE: the master's keys are
+# NEVER used for a child bot. A child bot that needs AI (agent build or
+# AI chat) uses ONLY its owner's own key, stored per-bot in
+# bot["ai_keys"]. If the owner never gives one, the child is built with
+# AI OFF and told how to add the key later (My Bots -> AI Key).
+# --------------------------------------------------------------------------
+
+def bot_ai_key(bot: dict, provider: str = "openrouter") -> str:
+    """Usable per-bot API key for a provider. A key with the wrong format
+    is ignored — never sent. The value is NEVER logged or echoed back.
+    Bots created before v1.1.4 have no ai_keys field at all."""
+    keys = bot.get("ai_keys") or {}
+    prefix = _AI_KEY_PREFIXES.get(provider, "")
+    key = (keys.get(provider) or "").strip()
+    if key and (not prefix or key.startswith(prefix)):
+        return key
+    return ""
+
+
+def bot_ai_key_status(bot: dict, provider: str = "openrouter") -> str:
+    """Per-bot key status — Set/Not set ONLY, never the value."""
+    return "Set ✅" if bot_ai_key(bot, provider) else "Not set ❌"
+
+
+def set_bot_ai_key(store: Store, bot: dict, provider: str,
+                   key: str) -> tuple:
+    """Save (or remove, with an empty key) a per-bot AI key. The key is
+    validated by format only and is NEVER echoed back. Saves to disk.
+    Returns (ok, message)."""
+    if provider not in AI_PROVIDERS:
+        return False, "Unknown provider."
+    key = (key or "").strip()
+    if not key:
+        (bot.get("ai_keys") or {}).pop(provider, None)
+        store.set_bot(bot)
+        return True, "AI key hata di gayi."
+    prefix = _AI_KEY_PREFIXES.get(provider, "")
+    if prefix and not key.startswith(prefix):
+        return False, (
+            f"Key ka format galat hai — {AI_PROVIDERS[provider]['label']} "
+            f"key '{prefix}...' se shuru hoti hai."
+        )
+    bot.setdefault("ai_keys", {})[provider] = key
+    store.set_bot(bot)
+    return True, "AI key save ho gayi ✅"
+
+
+def ensure_ai_key_or_disable(store: Store, bot: dict) -> bool:
+    """If the bot wants AI chat but has no per-bot OpenRouter key, turn
+    AI OFF (a child must never silently run on the master's key).
+    Returns True when AI was disabled for this reason."""
+    if bot.get("ai_chat") and not bot_ai_key(bot):
+        bot["ai_chat"] = False
+        store.set_bot(bot)
+        return True
+    return False
+
+
+AI_KEY_HOWTO = (
+    "AI ke liye tumhari apni OpenRouter key chahiye (free key: "
+    "openrouter.ai/keys se milti hai).\n"
+    "My Bots → apna bot → 🔑 AI Key se daalo — key kabhi dikhayi nahi jayegi."
+)
 
 
 # --------------------------------------------------------------------------
@@ -534,14 +745,16 @@ def ai_model_order(provider: str, store: Store) -> list:
     return models
 
 
-def _ai_post(provider: str, model: str, messages: list):
-    """One synchronous chat-completions call. Returns reply text or None.
-    Sets _AI_LAST_POST_ERROR. The key is never logged."""
+def _ai_post_with_key(provider: str, model: str, messages: list, key: str):
+    """One synchronous chat-completions call with an EXPLICIT key.
+    Returns reply text or None. Sets _AI_LAST_POST_ERROR. The key is
+    never logged. The caller decides whose key this is — the master's
+    env key (_ai_post) or a child bot owner's per-bot key
+    (child_ai_chain_reply)."""
     global _AI_LAST_POST_ERROR
     cfg = AI_PROVIDERS.get(provider)
     if not cfg:
         return None
-    key = _ai_key_for(provider)
     if not key:
         _AI_LAST_POST_ERROR = "no key"
         return None
@@ -602,6 +815,14 @@ def _ai_post(provider: str, model: str, messages: list):
             _AI_LAST_POST_ERROR = "error"
         log.warning("AI call failed (%s/%s): %r", provider, model, exc)
         return None
+
+
+def _ai_post(provider: str, model: str, messages: list):
+    """One synchronous chat-completions call with the MASTER's env key.
+    Master-only — never use this for a child bot (see
+    child_ai_chain_reply)."""
+    return _ai_post_with_key(provider, model, messages,
+                             _ai_key_for(provider))
 
 
 # Model-refusal phrases: when a model refuses, it answers "I'm sorry,
@@ -740,6 +961,45 @@ async def ai_chain_reply(messages, store: Store, user_text: str = "",
              if p not in failed and _ai_raw_key(p) and not _ai_key_for(p)]
     if wrong:
         err += " | " + " | ".join(wrong)
+    return None, err
+
+
+async def child_ai_chain_reply(bot: dict, messages, user_text: str = ""):
+    """AI chain for a CHILD bot — uses ONLY that bot owner's own per-bot
+    keys (bot["ai_keys"]). The master's env keys are NEVER read here, so
+    a child can never silently run on the master's key. Providers in
+    order openrouter -> groq -> gemini, plain list order per provider
+    (the Owner Panel's picked model is the MASTER's, not the child's).
+    Returns (content, None) on success or (None, error_string)."""
+    failed: dict = {}
+    usable = [p for p in AI_PROVIDER_ORDER if bot_ai_key(bot, p)]
+    if not usable:
+        return None, (
+            "is bot ki koi AI key nahi hai — owner ko apni key deni hogi "
+            "(My Bots → bot → 🔑 AI Key, free key: openrouter.ai/keys)"
+        )
+    for provider in usable:
+        key = bot_ai_key(bot, provider)
+        for model in AI_PROVIDERS[provider]["models"]:
+            if time.time() - _AI_LAST_429.get(model, 0) < _AI_COOLDOWN_SECS:
+                failed.setdefault(provider, "sab 429 cooldown")
+                continue
+            try:
+                out = await asyncio.to_thread(
+                    _ai_post_with_key, provider, model, messages, key)
+            except Exception:
+                failed[provider] = "thread fail"
+                out = None
+            if _ai_reply_ok(out, user_text):
+                return out.strip(), None
+            if out:
+                log.info("child AI reply rejected (%s/%s)", provider, model)
+                failed[provider] = "reply reject hua (quality gate)"
+            elif out is None:
+                failed[provider] = _AI_LAST_POST_ERROR or "fail"
+    err = " | ".join(
+        f"{AI_PROVIDERS[p]['label']}: {e}" for p, e in failed.items()
+    ) or "AI fail — wajah pata nahi"
     return None, err
 
 
@@ -902,6 +1162,16 @@ def apply_agent_action(store: Store, bot_id: str, action: dict) -> str:
         store.set_bot(bot)
         return "welcome set ho gaya ✅"
     if kind == "set_ai_chat":
+        if action.get("on") and not bot_ai_key(bot):
+            # Bug B: a child bot's AI runs ONLY on its owner's own key.
+            # Never silently switch it on against the master's key.
+            bot["ai_chat"] = False
+            store.set_bot(bot)
+            return (
+                "AI chat OFF rakha hai — is bot ki AI ke liye owner ki "
+                "apni OpenRouter key chahiye (My Bots → 🔑 AI Key, "
+                "free key: openrouter.ai/keys)"
+            )
         bot["ai_chat"] = bool(action.get("on"))
         store.set_bot(bot)
         return "AI chat " + ("ON ✅" if bot["ai_chat"] else "OFF")
@@ -1052,6 +1322,111 @@ def stats_text(bot: dict) -> str:
     )
 
 
+# --------------------------------------------------------------------------
+# v1.1.5 — per-bot welcome editor, per-bot stats, keyword manager.
+# Pure helpers (no network) so they are easy to test. None of these
+# touch AI keys — welcome/keywords/stats are plain bot config.
+# --------------------------------------------------------------------------
+
+def set_bot_welcome(store: Store, bot: dict, text: str) -> tuple:
+    """Set a bot's welcome message (max MAX_WELCOME_LEN chars).
+    /start's text mirrors the welcome, so both are updated together.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        return False, "Welcome text khaali hai — kuch likho 🙂"
+    if len(text) > MAX_WELCOME_LEN:
+        return False, (
+            f"Welcome bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_WELCOME_LEN} chars."
+        )
+    bot["welcome"] = text
+    bot.setdefault("commands", {}).setdefault(
+        "/start", {"text": "", "buttons": []})["text"] = text
+    store.set_bot(bot)
+    return True, "Welcome message set ho gaya ✅"
+
+
+def record_bot_message(bot: dict, text: str) -> None:
+    """Count one incoming message for a child bot: every message bumps
+    msg_count; a message starting with '/' also bumps cmd_count
+    (commands served). Pure counter — the caller saves the bot."""
+    bot["msg_count"] = bot.get("msg_count", 0) + 1
+    if (text or "").strip().startswith("/"):
+        bot["cmd_count"] = bot.get("cmd_count", 0) + 1
+
+
+def bot_detail_stats_text(bot: dict) -> str:
+    """Per-bot stats for My Bots → Stats (v1.1.5): messages served,
+    commands served, started-at in IST, ON/OFF. Bots created before
+    v1.1.5 have no cmd_count — it reads as 0."""
+    from datetime import timedelta
+    ist = timezone(timedelta(hours=5, minutes=30))
+    started = "?"
+    try:
+        created = datetime.fromisoformat(
+            bot.get("created_at", "")).astimezone(ist)
+        started = created.strftime("%d %b %Y, %I:%M %p IST")
+    except Exception:
+        pass
+    return (
+        f"📊 **{bot.get('name')} — Stats**\n\n"
+        f"Messages served: {bot.get('msg_count', 0)}\n"
+        f"Commands served: {bot.get('cmd_count', 0)}\n"
+        f"Users: {len(bot.get('users', []))}\n"
+        f"Started: {started}\n"
+        f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
+        f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}"
+    )
+
+
+def add_bot_keyword(store: Store, bot: dict, keyword: str,
+                    reply: str) -> tuple:
+    """Add a keyword → reply pair (v1.1.5). Max MAX_KEYWORDS_PER_BOT
+    per bot, keyword ≤ MAX_KEYWORD_LEN, reply ≤ MAX_KEYWORD_REPLY_LEN.
+    Matching is case-insensitive (route_child_message lowercases),
+    so a duplicate in another case is rejected. Returns (ok, message)."""
+    keyword = (keyword or "").strip()
+    reply = (reply or "").strip()
+    if not keyword:
+        return False, "Keyword khaali hai."
+    if len(keyword) > MAX_KEYWORD_LEN:
+        return False, (
+            f"Keyword bahut lamba hai ({len(keyword)} chars) — "
+            f"max {MAX_KEYWORD_LEN} chars."
+        )
+    if not reply:
+        return False, "Reply khaali hai."
+    if len(reply) > MAX_KEYWORD_REPLY_LEN:
+        return False, (
+            f"Reply bahut lamba hai ({len(reply)} chars) — "
+            f"max {MAX_KEYWORD_REPLY_LEN} chars."
+        )
+    kws = bot.setdefault("keywords", {})
+    if keyword.lower() in {k.lower() for k in kws}:
+        return False, f"'{keyword}' pehle se hai — pehle delete karo."
+    if len(kws) >= MAX_KEYWORDS_PER_BOT:
+        return False, (
+            f"Max {MAX_KEYWORDS_PER_BOT} keywords allowed — "
+            "pehle koi delete karo."
+        )
+    kws[keyword] = reply
+    store.set_bot(bot)
+    return True, f"Keyword '{keyword}' add ho gaya ✅"
+
+
+def delete_bot_keyword(store: Store, bot: dict, keyword: str) -> bool:
+    """Delete one keyword (case-insensitive match). Returns False when
+    the keyword is not on this bot."""
+    kws = bot.get("keywords") or {}
+    for key in list(kws):
+        if key.lower() == (keyword or "").strip().lower():
+            del kws[key]
+            store.set_bot(bot)
+            return True
+    return False
+
+
 def route_child_message(bot: dict, text: str, user_id: int) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
@@ -1151,15 +1526,40 @@ def manage_kb(bot):
     toggle = "⏸️ Off karo" if bot.get("on") else "▶️ On karo"
     return InlineKeyboardMarkup([
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
-        [_btn("🔑 API Key badlo", f"key:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
+        [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
+        [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
+        [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
+        [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
         [_back_btn()],
     ])
 
 
+def keywords_kb(bot):
+    """Keywords screen keyboard (v1.1.5): one delete button per pair
+    (index-based, so long keywords stay under the 64-byte callback
+    limit), plus Add."""
+    rows = []
+    for i, word in enumerate(sorted((bot.get("keywords") or {}).keys())):
+        rows.append([_btn(f"❌ {word[:30]}", f"kwdel:{bot['id']}:{i}")])
+    rows.append([_btn("➕ Add keyword", f"kwadd:{bot['id']}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
 def finish_kb():
     return InlineKeyboardMarkup([
         [_btn("✅ Finish — ab token do", "finish")],
+        [_back_btn()],
+    ])
+
+
+def edit_kb():
+    """Edit screen keyboard (v1.1.4, Bug A): the Edit flow ends with
+    Done, which goes back to the manage screen. It must NEVER show the
+    New Bot 'finish' button — that button routes into the token flow."""
+    return InlineKeyboardMarkup([
+        [_btn("✅ Done — wapas jao", "edit_done")],
         [_back_btn()],
     ])
 
@@ -1255,9 +1655,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         return (
             "❓ **Kaise use karein**\n\n"
             "1. **New Bot** dabao — template chuno ya Custom se AI ko batao kaisa bot chahiye.\n"
-            "2. **Finish** dabao, phir BotFather se mila token bhejo.\n"
-            "3. Token check hote hi bot live ho jayega ✅\n\n"
-            "**My Bots** me apne bots On/Off, Edit, API Key, Logs aur Delete kar sakte ho.\n"
+            "2. **Pehle details do** — AI ko naam, kaam, commands batao. Is step me kuch banta nahi, sirf details collect hoti hain.\n"
+            "3. **Finish** dabao — tab AI banana start karegi (commands batches me).\n"
+            "4. BotFather token bhejo → check → **Confirm** → bot live ✅\n\n"
+            "**My Bots** me apne bots On/Off, Edit, ✏️ Welcome, 📊 Stats, "
+            "🔑 Keywords, API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
         )
@@ -1277,6 +1679,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         return (f"🤖 **{bot['name']}** (@{bot['username']})\n"
                 f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
                 f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
+                f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Users: {len(bot.get('users', []))} | "
                 f"Messages: {bot.get('msg_count', 0)}",
                 manage_kb(bot))
@@ -1288,14 +1691,32 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         text = f"📜 **{bot['name']} — Logs**\n\n"
         text += "\n".join(f"{e['ts']} — {e['event']}" for e in entries) or "Koi log nahi hai."
         return text, InlineKeyboardMarkup([[_back_btn()]])
-    if screen == "delete_confirm":
+    if screen == "botstats":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return bot_detail_stats_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+    if screen == "keywords":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        kws = bot.get("keywords") or {}
+        text = (f"🔑 **{bot['name']} — Keywords**\n\n"
+                f"{len(kws)}/{MAX_KEYWORDS_PER_BOT} keywords\n\n")
+        if not kws:
+            text += "Abhi koi keyword nahi hai. Add karo — jab user wo word likhega, bot ye reply dega (AI chat se pehle)."
+        for word in sorted(kws):
+            text += f"• `{word}` → {kws[word][:80]}\n"
+        return text, keywords_kb(bot)
         bot = store.get_bot(kw.get("bot_id", ""))
         name = bot["name"] if bot else "?"
         return (f"🗑️ **{name}** delete kar dun?\nYe wapas nahi aayega.",
                 delete_confirm_kb(kw.get("bot_id", "")))
     # -- Owner Panel screens --------------------------------------------
     if screen == "panel":
-        return ("👑 **Owner Panel**\n\nBot Creater ka full control:",
+        return ("👑 **Owner Panel**\n\nBot Creater ka full control:\n\n"
+                "💾 Backup: /export se data.json lo, "
+                "/import se wapas lao (reply to a data.json file).",
                 panel_kb())
     if screen == "panel_dashboard":
         s = dashboard_stats(store)
@@ -1323,7 +1744,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         bots = [store.get_bot(bid) for bid in
                 (store.data.get("users", {}).get(uid) or {}).get("bots", [])]
         bots = [b for b in bots if b]
-        text = f"👤 **User {uid}**\n\n"
+        blocked = is_user_blocked(store, int(uid)) if uid.lstrip("-").isdigit() else False
+        text = f"👤 **User {uid}**"
+        if blocked:
+            text += " 🚫 **BLOCKED**"
+        text += "\n\n"
         if not bots:
             text += "Koi bot nahi hai."
         for b in bots:
@@ -1331,6 +1756,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                      f"(@{b.get('username')}) — {b.get('msg_count', 0)} msgs\n")
         rows = [[_btn(f"{'🟢' if b.get('on') else '🔴'} {b.get('name')}",
                       f"panel_bot:{b['id']}")] for b in bots]
+        if uid.lstrip("-").isdigit() and not is_owner(int(uid)):
+            if blocked:
+                rows.append([_btn("✅ Unblock karo", f"panel_unblock:{uid}")])
+            else:
+                rows.append([_btn("🚫 Block karo", f"panel_block:{uid}")])
         rows.append([_back_btn()])
         return text, InlineKeyboardMarkup(rows)
     if screen == "panel_bots":
@@ -1371,14 +1801,16 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"System prompt (default):\n{prompt[:300]}")
         return text, panel_ai_kb(store)
     if screen == "panel_broadcast":
-        n = len(broadcast_recipients(store))
-        return (f"📣 **Broadcast**\n\n"
-                f"{n} users ko jayega.\n"
-                "Broadcast likhne ke liye neeche dabao:",
-                InlineKeyboardMarkup([
-                    [_btn("✉️ Broadcast likho", "panel_bc_write")],
-                    [_back_btn()],
-                ]))
+        counts = {t: len(broadcast_recipients(store, t))
+                  for t in BROADCAST_TARGETS}
+        text = ("📣 **Broadcast**\n\nKisko bhejna hai? Pehle target chuno, "
+                "phir message likho:\n\n")
+        for t, label in BROADCAST_TARGETS.items():
+            text += f"{label}: {counts[t]} users\n"
+        rows = [[_btn(f"{label} ({counts[t]})", f"panel_bc_target:{t}")]
+                for t, label in BROADCAST_TARGETS.items()]
+        rows.append([_back_btn()])
+        return text, InlineKeyboardMarkup(rows)
     if screen == "panel_logs":
         entries = store.data.get("master_log", [])[-10:]
         text = "📜 **Master Logs**\n\n"
@@ -1426,14 +1858,16 @@ def get_session(user_id: int) -> dict:
     if not sess:
         sess = {
             "nav": NavStack(),
-            "mode": "idle",  # idle | desc | token | edit | newkey |
-                             # panel_broadcast | panel_prompt
+            "mode": "idle",  # idle | desc | building | token | edit |
+                             # newkey | aikey | panel_broadcast | panel_prompt
+                             # | welcome | kw_add
             "bot_id": None,
             "template": None,
             "pending_token": None,
             "pending_name": None,
             "pending_username": None,
             "pending_broadcast": None,
+            "bc_target": "all",  # v1.1.5: broadcast target (all/owners/no_bots)
             "desc": "",
         }
         SESSIONS[user_id] = sess
@@ -1461,19 +1895,60 @@ def _api_config():
 
 
 async def _child_ai_reply(bot: dict, user_text: str, store: Store):
-    """AI chat reply for a child bot, via the provider/model chain.
-    Returns text or None."""
-    content, _err = await ai_chain_reply(
+    """AI chat reply for a child bot, via the CHILD chain — the bot
+    owner's own per-bot key ONLY (v1.1.4, Bug B). The master's env keys
+    are never used here. Returns text or None (None also when the bot
+    has no per-bot key — the caller tells the owner how to add one)."""
+    content, _err = await child_ai_chain_reply(
+        bot,
         [
             {"role": "system", "content": bot.get("ai_prompt", "")},
             {"role": "user", "content": user_text},
         ],
-        store, user_text=user_text,
+        user_text=user_text,
     )
     return content
 
 
+async def drop_pending_updates(client) -> int:
+    """Drop updates queued while the bot was down, so a restart does not
+    replay them as duplicate replies (v1.1.4, Bug D). Pyrogram 2.0.106
+    has NO drop_pending_updates option — the MTProto equivalent is:
+    (1) GetState + GetDifference at the CURRENT pts, which tells the
+    server we are caught up, so queued updates are never re-pushed;
+    (2) drain the dispatcher's updates_queue, which holds updates that
+    were already pushed before the call. Best-effort — never raises.
+    Returns how many queued updates were drained."""
+    drained = 0
+    try:
+        from pyrogram import raw
+        state = await client.invoke(raw.functions.updates.GetState())
+        await client.invoke(raw.functions.updates.GetDifference(
+            pts=state.pts, date=state.date, qts=state.qts))
+    except Exception as exc:
+        log.warning("drop pending updates failed: %s", exc)
+        return 0
+    try:
+        queue = client.dispatcher.updates_queue
+        while not queue.empty():
+            try:
+                queue.get_nowait()
+                drained += 1
+            except asyncio.QueueEmpty:
+                break
+    except Exception as exc:
+        log.warning("drain updates queue failed: %s", exc)
+    if drained:
+        log.info("dropped %d pending updates on start", drained)
+    return drained
+
+
 def _register_child_handlers(client: Client, bot_id: str):
+    # Guard (Bug D): registering the same handlers twice on one client
+    # makes every message match twice -> two replies.
+    if getattr(client, "_botmaker_child_handlers", False):
+        return
+    client._botmaker_child_handlers = True
     store = get_store()
 
     @client.on_message(filters.new_chat_members)
@@ -1502,10 +1977,11 @@ def _register_child_handlers(client: Client, bot_id: str):
             return
         if user.id not in bot.get("users", []):
             bot.setdefault("users", []).append(user.id)
-        bot["msg_count"] = bot.get("msg_count", 0) + 1
+        text = msg.text or msg.caption or ""
+        # v1.1.5: count the message (and the command, if it is one).
+        record_bot_message(bot, text)
         store.set_bot(bot)
 
-        text = msg.text or msg.caption or ""
         # Owner-only broadcast: /broadcast <text> (or reply to a message).
         if text.startswith("/broadcast") and user.id == bot.get("owner_id"):
             body = text[len("/broadcast"):].strip() or (
@@ -1527,6 +2003,19 @@ def _register_child_handlers(client: Client, bot_id: str):
 
         routed = route_child_message(bot, text, user.id)
         if routed.get("ai"):
+            if not bot_ai_key(bot):
+                # Bug B: AI needs the OWNER's own key — never fall back
+                # to the master's. The owner gets the how-to, anyone
+                # else just a short "not available".
+                if user.id == bot.get("owner_id"):
+                    await msg.reply_text(
+                        "🤖 Is bot me AI ON hai, par AI key nahi hai.\n\n"
+                        + AI_KEY_HOWTO
+                    )
+                else:
+                    await msg.reply_text(
+                        "AI abhi available nahi hai 🙂")
+                return
             reply = await _child_ai_reply(bot, text, store)
             if reply:
                 await msg.reply_text(reply)
@@ -1540,33 +2029,22 @@ def _register_child_handlers(client: Client, bot_id: str):
             )
 
 
-async def start_child(bot: dict):
-    """Start (or restart) a child bot client. Returns True on success.
-    Must be awaited — Pyrogram's start() returns a coroutine when the
-    event loop is already running (inside handlers)."""
-    await stop_child(bot["id"])
-    if not bot.get("on"):
-        return False
-    try:
-        api_id, api_hash = _api_config()
-        client = Client(
-            f"botmaker_child_{bot['id']}",
-            api_id=api_id, api_hash=api_hash,
-            bot_token=bot["token"], in_memory=True,
-        )
-        _register_child_handlers(client, bot["id"])
-        await client.start()
-        CHILD_CLIENTS[bot["id"]] = client
-        log_event(get_store(), bot["id"], "started")
-        log.info("child bot @%s started", bot.get("username"))
-        return True
-    except Exception as exc:
-        log_event(get_store(), bot["id"], f"start error: {type(exc).__name__}")
-        log.warning("child bot @%s start failed: %s", bot.get("username"), exc)
-        return False
+_CHILD_LOCKS = {}  # bot_id -> asyncio.Lock (Bug D: serialize start/stop)
 
 
-async def stop_child(bot_id: str) -> bool:
+def _child_lock(bot_id: str) -> asyncio.Lock:
+    """One lock per child bot, so two concurrent start/stop calls for
+    the same bot can never interleave and leave two live clients."""
+    lock = _CHILD_LOCKS.get(bot_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _CHILD_LOCKS[bot_id] = lock
+    return lock
+
+
+async def _stop_child_now(bot_id: str) -> bool:
+    """Stop the live client for a bot (no locking — callers hold the
+    bot's lock, or no start can be racing)."""
     client = CHILD_CLIENTS.pop(bot_id, None)
     if not client:
         return False
@@ -1577,20 +2055,64 @@ async def stop_child(bot_id: str) -> bool:
     return True
 
 
+async def start_child(bot: dict):
+    """Start (or restart) a child bot client. Returns True on success.
+    Must be awaited — Pyrogram's start() returns a coroutine when the
+    event loop is already running (inside handlers). The per-bot lock
+    (Bug D) makes two concurrent starts serialize: the second stops the
+    first's client before creating its own, so exactly ONE live client
+    ever exists per token — two live clients = two replies to every
+    message."""
+    async with _child_lock(bot["id"]):
+        await _stop_child_now(bot["id"])
+        if not bot.get("on"):
+            return False
+        try:
+            api_id, api_hash = _api_config()
+            client = Client(
+                f"botmaker_child_{bot['id']}",
+                api_id=api_id, api_hash=api_hash,
+                bot_token=bot["token"], in_memory=True,
+            )
+            _register_child_handlers(client, bot["id"])
+            await client.start()
+            await drop_pending_updates(client)
+            CHILD_CLIENTS[bot["id"]] = client
+            log_event(get_store(), bot["id"], "started")
+            log.info("child bot @%s started", bot.get("username"))
+            return True
+        except Exception as exc:
+            log_event(get_store(), bot["id"],
+                      f"start error: {type(exc).__name__}")
+            log.warning("child bot @%s start failed: %s",
+                        bot.get("username"), exc)
+            return False
+
+
+async def stop_child(bot_id: str) -> bool:
+    """Stop a child bot client (serialized with start_child per bot)."""
+    async with _child_lock(bot_id):
+        return await _stop_child_now(bot_id)
+
+
 # --------------------------------------------------------------------------
 # Master-bot handlers
 # --------------------------------------------------------------------------
 
 async def _run_agent_for_user(client_msg, store: Store, sess: dict,
                               bot_id: str, instruction: str,
-                              context_extra: str = ""):
+                              context_extra: str = "",
+                              closing: str = None):
     """Run one agent-loop turn for the master user, with progress messages.
     Runs fully on the main event loop: only the blocking OpenRouter HTTP
     call goes through asyncio.to_thread, one call at a time. Progress edits
     are plain awaits — never run_coroutine_threadsafe and never to_thread
     around the loop (that is what crashed live with a cross-loop error:
     Pyrogram's sync edit_text binds to the worker thread's loop).
-    On an AI error the user sees the REAL error, not a fake success."""
+    On an AI error the user sees the REAL error, not a fake success.
+    closing: text appended after the summary — None (default) means the
+    Edit-mode line ('...warna ✅ Done dabao'), '' means no closing line
+    (the Finish/build flow shows the token prompt next instead)."""
     progress_msg = await client_msg.reply_text("🤖 AI kaam kar rahi hai...")
 
     async def on_progress(text: str):
@@ -1618,10 +2140,13 @@ async def _run_agent_for_user(client_msg, store: Store, sess: dict,
     )
     applied = result.get("applied") or []
     summary = "\n".join(f"• {a}" for a in applied[-6:]) or "• kuch nahi badla"
-    await progress_msg.edit_text(
-        f"🤖 {done}\n\n{summary}\n\n"
-        "Aur kuch chahiye to likho, warna **Finish** dabao."
-    )
+    if closing is None:
+        # Edit mode: the flow ends with the Done button, never Finish.
+        closing = "Aur kuch chahiye to likho, warna ✅ Done dabao."
+    text = f"🤖 {done}\n\n{summary}"
+    if closing:
+        text += f"\n\n{closing}"
+    await progress_msg.edit_text(text)
 
 
 def _master_client():
@@ -1636,10 +2161,18 @@ def _master_client():
 
 
 def register_master_handlers(app: Client):
+    # Guard (Bug D): registering the same handlers twice on one client
+    # makes every message/command match twice -> two replies.
+    if getattr(app, "_botmaker_handlers_registered", False):
+        return
+    app._botmaker_handlers_registered = True
     store = get_store()
 
     @app.on_message(filters.command("start") & filters.private)
     async def _start(_c, msg: Message):
+        if is_user_blocked(get_store(), msg.from_user.id):
+            await msg.reply_text(BLOCKED_MSG)
+            return
         sess = get_session(msg.from_user.id)
         sess["nav"].reset()
         sess["mode"] = "idle"
@@ -1659,6 +2192,62 @@ def register_master_handlers(app: Client):
         text, kb = screen_for(store, sess["nav"], msg.from_user.id)
         await msg.reply_text(text, reply_markup=kb)
 
+    @app.on_message(filters.command("export") & filters.private)
+    async def _export(_c, msg: Message):
+        """Owner-only: send the current data.json (Bug E). The file
+        contains bot tokens + per-bot AI keys — never forward it."""
+        if not is_owner(msg.from_user.id):
+            await msg.reply_text("Ye sirf owner ke liye hai 🙂")
+            return
+        await msg.reply_document(
+            store.path,
+            caption=(
+                "💾 Bot Creater backup — data.json\n"
+                "⚠️ Isme bot tokens + AI keys hain — "
+                "kisi ko forward mat karo."
+            ),
+        )
+
+    @app.on_message(filters.command("import") & filters.private)
+    async def _import(_c, msg: Message):
+        """Owner-only: reply to a data.json document with /import to
+        restore it (Bug E). The current data is backed up first, then
+        child bots are restarted from the restored data."""
+        if not is_owner(msg.from_user.id):
+            await msg.reply_text("Ye sirf owner ke liye hai 🙂")
+            return
+        replied = msg.reply_to_message
+        if not replied or not getattr(replied, "document", None):
+            await msg.reply_text(
+                "Usage: data.json file pe **reply** karke /import likho."
+            )
+            return
+        try:
+            path = await replied.download()
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except Exception as exc:
+            await msg.reply_text(f"❌ File download nahi hui: {exc}")
+            return
+        ok, info = import_data_bytes(store, raw)
+        if not ok:
+            await msg.reply_text(f"❌ Import nahi hua: {info}")
+            return
+        # Restart child bots from the restored data.
+        for bot_id in list(CHILD_CLIENTS):
+            await stop_child(bot_id)
+        started = 0
+        for bot in list(store.data["bots"].values()):
+            if bot.get("on") and bot.get("token") \
+                    and bot["token"] != "DRAFT":
+                if await start_child(bot):
+                    started += 1
+        log_master_event(store, f"data import: {info}")
+        await msg.reply_text(
+            f"✅ {info}\n{started} child bots restart ho gaye.\n"
+            "Pehle wala data data.json.bak-<time> me save hai."
+        )
+
     @app.on_callback_query()
     async def _callbacks(_c, query: CallbackQuery):
         user_id = query.from_user.id
@@ -1667,6 +2256,11 @@ def register_master_handlers(app: Client):
         data = query.data or ""
         await query.answer()
         try:
+            # v1.1.5: blocked users cannot use the master bot at all
+            # (buttons included). The owner can never be blocked.
+            if is_user_blocked(store, user_id):
+                await query.answer(BLOCKED_MSG, show_alert=True)
+                return
             # Owner Panel: everything under "panel*" and the broadcast
             # confirm buttons is owner-only.
             if (data.startswith("panel") or data in ("bc_send", "bc_cancel")) \
@@ -1675,7 +2269,15 @@ def register_master_handlers(app: Client):
                                    show_alert=True)
                 return
             if data == "back":
-                if sess.get("mode") == "desc":
+                if sess.get("mode") == "building":
+                    # A build is running — Back would strand it mid-run.
+                    await query.answer(
+                        "🤖 AI abhi bot bana rahi hai, thoda ruko 🙂",
+                        show_alert=True)
+                    return
+                if sess.get("mode") in ("desc", "token"):
+                    # Abandoned draft (token step se wapas) — clean it up
+                    # so it never becomes a phantom bot.
                     store.cleanup_drafts()
                     sess["bot_id"] = None
                 nav.back()
@@ -1756,6 +2358,8 @@ def register_master_handlers(app: Client):
                     log_master_event(
                         store,
                         f"owner ne delete kiya: @{bot.get('username')}")
+                    await maybe_auto_backup(
+                        _c, store, f"owner delete @{bot['username']}")
                 nav.reset()
                 nav.push("panel_bots")
                 await show_screen(query, store, sess)
@@ -1793,13 +2397,33 @@ def register_master_handlers(app: Client):
                 nav.push("panel_broadcast")
                 await show_screen(query, store, sess)
                 return
-            if data == "panel_bc_write":
+            if data.startswith("panel_bc_target:"):
+                target = data[len("panel_bc_target:"):]
+                if target not in BROADCAST_TARGETS:
+                    target = "all"
+                sess["bc_target"] = target
                 sess["mode"] = "panel_broadcast"
+                n = len(broadcast_recipients(store, target))
                 await query.message.edit_text(
-                    "✉️ **Broadcast** — jo message sab users ko bhejna hai, "
-                    "wo likho:",
+                    f"✉️ **Broadcast — {BROADCAST_TARGETS[target]}**\n\n"
+                    f"{n} users ko jayega.\n"
+                    "Jo message bhejna hai, wo likho:",
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
+                return
+            if data.startswith("panel_block:"):
+                uid = data[len("panel_block:"):]
+                if uid.lstrip("-").isdigit() \
+                        and set_user_blocked(store, int(uid), True):
+                    log_master_event(store, f"user block kiya: {uid}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("panel_unblock:"):
+                uid = data[len("panel_unblock:"):]
+                if uid.lstrip("-").isdigit() \
+                        and set_user_blocked(store, int(uid), False):
+                    log_master_event(store, f"user unblock kiya: {uid}")
+                await show_screen(query, store, sess)
                 return
             if data == "bc_send":
                 body = (sess.get("pending_broadcast") or "").strip()
@@ -1809,7 +2433,8 @@ def register_master_handlers(app: Client):
                         reply_markup=panel_kb(),
                     )
                     return
-                recipients = broadcast_recipients(store)
+                target = sess.get("bc_target") or "all"
+                recipients = broadcast_recipients(store, target)
                 sent = 0
                 for uid in recipients:
                     try:
@@ -1818,20 +2443,24 @@ def register_master_handlers(app: Client):
                     except Exception:
                         continue
                 sess["pending_broadcast"] = None
+                sess["bc_target"] = "all"
                 sess["mode"] = "idle"
                 log_master_event(
                     store,
-                    f"broadcast: {sent}/{len(recipients)} users ko bheja")
+                    f"broadcast [{target}]: {sent}/{len(recipients)} "
+                    "users ko bheja")
                 nav.reset()
                 nav.push("panel")
                 await query.message.edit_text(
-                    f"📣 Broadcast ho gaya — {sent}/{len(recipients)} "
-                    "users ko bheja.",
+                    f"📣 Broadcast ho gaya "
+                    f"({BROADCAST_TARGETS.get(target, 'All users')}) — "
+                    f"{sent}/{len(recipients)} users ko bheja.",
                     reply_markup=panel_kb(),
                 )
                 return
             if data == "bc_cancel":
                 sess["pending_broadcast"] = None
+                sess["bc_target"] = "all"
                 sess["mode"] = "idle"
                 await show_screen(query, store, sess)
                 return
@@ -1855,34 +2484,117 @@ def register_master_handlers(app: Client):
                 key = data[4:]
                 sess["template"] = key
                 sess["mode"] = "desc"
+                sess["desc"] = ""
+                sess["bot_id"] = None
                 tpl = TEMPLATES.get(key)
                 label = tpl["label"] if tpl else key
                 await query.message.edit_text(
                     f"Template chuna: **{label}** ✅\n\n"
                     "Ab AI ko batao apne bot ke baare me — naam, kaam, kaisi "
-                    "baat-cheet chahiye. Jaise hi ho jaye, **Finish** dabana.",
+                    "baat-cheet chahiye.\n\n"
+                    "⚠️ Abhi kuch banega nahi — pehle sirf details loonga. "
+                    "Jaise hi ho jaye, **Finish** dabana, tab AI banana "
+                    "start karegi.",
                     reply_markup=finish_kb(),
                 )
                 return
             if data == "custom":
                 sess["template"] = None
                 sess["mode"] = "desc"
+                sess["desc"] = ""
+                sess["bot_id"] = None
                 await query.message.edit_text(
                     "✨ **Custom bot** — AI ko batao kaisa bot chahiye:\n"
-                    "naam, kaam, commands, kaisi baat-cheet.\n"
-                    "Ho jaye to **Finish** dabana.",
+                    "naam, kaam, commands, kaisi baat-cheet.\n\n"
+                    "⚠️ Abhi kuch banega nahi — pehle sirf details loonga. "
+                    "Ho jaye to **Finish** dabana, tab AI banana start karegi.",
                     reply_markup=finish_kb(),
                 )
                 return
             if data == "finish":
-                sess["mode"] = "token"
+                # Bug A guard: Finish is ONLY the New Bot flow. If the
+                # user is somehow in Edit mode, Finish must never route
+                # into the new-bot token flow — it ends the edit.
+                if sess.get("mode") == "edit":
+                    sess["mode"] = "idle"
+                    sess["bot_id"] = None
+                    await show_screen(query, store, sess)
+                    return
+                if sess.get("mode") != "desc":
+                    return
+                desc = (sess.get("desc") or "").strip()
+                if not desc:
+                    await query.message.edit_text(
+                        "Pehle AI ko batao kaisa bot chahiye — naam, kaam, "
+                        "commands.\nPhir **Finish** dabana, tab AI banana "
+                        "start karegi.",
+                        reply_markup=finish_kb(),
+                    )
+                    return
+                # Phase 2 (Bug C): ONLY NOW does the AI start building —
+                # from the collected spec, in batches, until /complete.
+                sess["mode"] = "building"
+                draft = None
+                if sess.get("bot_id"):
+                    cand = store.get_bot(sess["bot_id"])
+                    if cand and cand.get("token") == "DRAFT":
+                        draft = cand
+                if draft is None:
+                    draft, err = store.create_bot(
+                        user_id, "DRAFT", "Draft Bot", "draft"
+                    )
+                    if draft is None:
+                        sess["mode"] = "idle"
+                        await query.message.edit_text(
+                            f"❌ {err}", reply_markup=main_menu_kb(user_id)
+                        )
+                        return
+                    # Drafts don't count: remove from the user's list
+                    # until confirm.
+                    store.data["users"][str(user_id)]["bots"].remove(
+                        draft["id"])
+                    store.save()
+                    sess["bot_id"] = draft["id"]
+                ai_note = False
+                if sess.get("template"):
+                    apply_template(store.get_bot(draft["id"]),
+                                   sess["template"])
+                    store.save()
+                # Bug B: template/agent AI needs the owner's own key —
+                # without it the bot is built with AI OFF.
+                if ensure_ai_key_or_disable(
+                        store, store.get_bot(draft["id"])):
+                    ai_note = True
                 await query.message.edit_text(
-                    "✅ Description done!\n\n"
+                    "🤖 AI bot bana rahi hai — details se commands ban "
+                    "rahi hain, thoda ruko..."
+                )
+                await _run_agent_for_user(
+                    query.message, store, sess, draft["id"], desc,
+                    closing="",
+                )
+                if ensure_ai_key_or_disable(
+                        store, store.get_bot(draft["id"])):
+                    ai_note = True
+                sess["mode"] = "token"
+                token_text = (
+                    "✅ Bot ban gaya!\n\n"
                     "Ab **BotFather** se mile hue bot ka **API token** bhejo "
                     "(BotFather pe /newbot se banta hai).\n"
-                    "Token sirf bot chalane ke liye save hoga, kabhi dikhaya nahi jayega.",
+                    "Token sirf bot chalane ke liye save hoga, kabhi dikhaya nahi jayega."
+                )
+                if ai_note:
+                    token_text += "\n\nℹ️ " + AI_KEY_HOWTO + \
+                        "\nTab tak bot me AI OFF rahega."
+                await query.message.edit_text(
+                    token_text,
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
+                return
+            if data == "edit_done":
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
                 return
             if data == "confirm_new":
                 pending = (sess.get("pending_token") or "").strip()
@@ -1930,17 +2642,29 @@ def register_master_handlers(app: Client):
                         f"❌ {err}", reply_markup=main_menu_kb(user_id)
                     )
                     return
+                # Bug B: without the owner's own key the bot goes live
+                # with AI OFF (never on the master's key).
+                ai_note = bool(
+                    bot and ensure_ai_key_or_disable(store, bot))
                 ok = await start_child(bot)
                 log_master_event(
                     store, f"naya bot: @{bot['username']} (owner {user_id})")
+                await maybe_auto_backup(
+                    _c, store, f"naya bot @{bot['username']}")
                 sess["mode"] = "idle"
                 sess["pending_token"] = None
                 sess["bot_id"] = None
                 nav.reset()
-                await query.message.edit_text(
+                live_text = (
                     f"🎉 **Bot live ho gaya!**\n\n"
                     f"@{bot['username']} — {'chal raha hai ✅' if ok else 'start nahi ho paya, My Bots se On karo'}\n"
-                    "My Bots se kabhi bhi Edit / Off / Delete kar sakte ho.",
+                    "My Bots se kabhi bhi Edit / Off / Delete kar sakte ho."
+                )
+                if ai_note:
+                    live_text += "\n\nℹ️ " + AI_KEY_HOWTO + \
+                        "\nTab tak bot me AI OFF rahega."
+                await query.message.edit_text(
+                    live_text,
                     reply_markup=main_menu_kb(user_id),
                 )
                 return
@@ -1978,9 +2702,103 @@ def register_master_handlers(app: Client):
                 await query.message.edit_text(
                     f"✏️ **Edit: {bot['name']}**\n\n"
                     "AI ko bot ki poori details bhej di hain ✅\n"
-                    "Ab batao — kya sahi karna hai, kya change karna hai?",
-                    reply_markup=finish_kb(),
+                    "Ab batao — kya sahi karna hai, kya change karna hai?\n"
+                    "Ho jaye to **Done** dabana.",
+                    reply_markup=edit_kb(),
                 )
+                return
+            if data.startswith("aikey:"):
+                bot_id = data[len("aikey:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "aikey"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    f"🔑 **{bot['name']}** — AI Key\n\n"
+                    f"Status: {bot_ai_key_status(bot)}\n\n"
+                    "Apni **OpenRouter API key** bhejo (free key: "
+                    "openrouter.ai/keys).\n"
+                    "Ye key SIRF is bot ki AI ke liye use hogi — "
+                    "master ki key kabhi is bot me nahi lagti.\n"
+                    "Key save hogi, kabhi dikhayi nahi jayegi.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("❌ AI Key hatao",
+                              f"aikey_rm:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("aikey_rm:"):
+                bot_id = data[len("aikey_rm:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    (bot.get("ai_keys") or {}).pop("openrouter", None)
+                    # Key gayi to AI chat bhi OFF — bina key ke AI ka
+                    # koi matlab nahi, aur master key kabhi nahi lagegi.
+                    bot["ai_chat"] = False
+                    store.set_bot(bot)
+                    await maybe_auto_backup(
+                        _c, store, f"AI key hatayi @{bot['username']}")
+                    log_event(store, bot["id"], "AI key hatayi")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.5: per-bot Welcome / Stats / Keywords ------------
+            if data.startswith("welcome:"):
+                bot_id = data[len("welcome:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "welcome"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    f"✏️ **{bot['name']}** — Welcome message\n\n"
+                    f"Abhi ka welcome:\n{bot.get('welcome', '')}\n\n"
+                    f"Naya welcome bhejo (max {MAX_WELCOME_LEN} chars). "
+                    "{name} likho to user ka naam aa jayega.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("bstats:"):
+                nav.push("botstats", bot_id=data[len("bstats:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("kw:"):
+                nav.push("keywords", bot_id=data[3:])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("kwadd:"):
+                bot_id = data[len("kwadd:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "kw_add"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    "🔑 **Keyword add karo**\n\n"
+                    "Is format me bhejo:\n"
+                    "`keyword | reply`\n\n"
+                    f"Jaise: `price | Hamare plans /help me dekho 🙂`\n"
+                    f"Max {MAX_KEYWORDS_PER_BOT} keywords per bot, "
+                    f"keyword ≤ {MAX_KEYWORD_LEN} chars, "
+                    f"reply ≤ {MAX_KEYWORD_REPLY_LEN} chars.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("kwdel:"):
+                parts = data[len("kwdel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        words = sorted((bot.get("keywords") or {}).keys())
+                        idx = int(parts[1])
+                        if 0 <= idx < len(words):
+                            delete_bot_keyword(store, bot, words[idx])
+                            log_event(store, bot["id"],
+                                      f"keyword delete: {words[idx]}")
+                await show_screen(query, store, sess)
                 return
             if data.startswith("key:"):
                 bot_id = data[4:]
@@ -2008,6 +2826,8 @@ def register_master_handlers(app: Client):
                 if bot and bot["owner_id"] == user_id:
                     await stop_child(bot_id)
                     store.delete_bot(bot_id)
+                    await maybe_auto_backup(
+                        _c, store, f"bot delete @{bot['username']}")
                 sess["mode"] = "idle"
                 nav.reset()
                 nav.push("mybots")
@@ -2023,13 +2843,18 @@ def register_master_handlers(app: Client):
                 pass
 
     @app.on_message(filters.private & filters.text
-                     & ~filters.command(["start", "panel"]))
+                     & ~filters.command(["start", "panel",
+                                         "export", "import"]))
     async def _texts(_c, msg: Message):
         user_id = msg.from_user.id
         sess = get_session(user_id)
         mode = sess.get("mode")
         text = (msg.text or "").strip()
         if not text:
+            return
+        # v1.1.5: blocked users get the polite notice for any message.
+        if is_user_blocked(store, user_id):
+            await msg.reply_text(BLOCKED_MSG)
             return
         if mode == "panel_broadcast":
             if not is_owner(user_id):
@@ -2038,9 +2863,12 @@ def register_master_handlers(app: Client):
                 return
             sess["pending_broadcast"] = text
             sess["mode"] = "idle"
-            recipients = broadcast_recipients(store)
+            target = sess.get("bc_target") or "all"
+            recipients = broadcast_recipients(store, target)
             await msg.reply_text(
-                f"📣 **Broadcast preview** ({len(recipients)} users):\n\n"
+                f"📣 **Broadcast preview** "
+                f"({BROADCAST_TARGETS.get(target, 'All users')} — "
+                f"{len(recipients)} users):\n\n"
                 f"{text[:500]}\n\nBhejun?",
                 reply_markup=broadcast_confirm_kb(),
             )
@@ -2058,29 +2886,81 @@ def register_master_handlers(app: Client):
                 reply_markup=panel_ai_kb(store),
             )
             return
-        if mode == "desc":
-            # Build into a temp bot config so the agent has somewhere to work.
+        if mode == "welcome":
+            # v1.1.5: per-bot welcome editor (My Bots -> Welcome).
             bot_id = sess.get("bot_id")
-            if not bot_id:
-                # Draft bot (not counted in the max-3 until confirmed).
-                draft, _err = store.create_bot(
-                    user_id, "DRAFT", "Draft Bot", "draft"
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_welcome(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
-                if draft is None:
-                    await msg.reply_text(
-                        "Max 3 bots ho gaye hain. Pehle koi bot delete karo."
-                    )
-                    return
-                # Drafts don't count: remove from the user's list until confirm.
-                store.data["users"][str(user_id)]["bots"].remove(draft["id"])
-                store.save()
-                bot_id = draft["id"]
-                sess["bot_id"] = bot_id
-                if sess.get("template"):
-                    apply_template(store.get_bot(bot_id), sess["template"])
-                    store.save()
+                return
+            log_event(store, bot["id"], "welcome message badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaya welcome:\n{text[:400]}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "kw_add":
+            # v1.1.5: add a keyword -> reply pair ("keyword | reply").
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if "|" not in text:
+                await msg.reply_text(
+                    "Format: `keyword | reply`\nJaise: `price | Plans /help me dekho 🙂`",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            keyword, reply = text.split("|", 1)
+            ok, info = add_bot_keyword(store, bot, keyword, reply)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], f"keyword add: {keyword.strip()}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            kws = bot.get("keywords") or {}
+            listing = "\n".join(
+                f"• `{w}` → {kws[w][:80]}" for w in sorted(kws)
+            ) or "Koi keyword nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n🔑 **{bot['name']} — Keywords** "
+                f"({len(kws)}/{MAX_KEYWORDS_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "building":
+            await msg.reply_text(
+                "🤖 AI abhi bot bana rahi hai, thoda ruko 🙂")
+            return
+        if mode == "desc":
+            # Phase 1 (Bug C): collect ONLY. No draft bot, no agent loop,
+            # no commands — the AI only takes the details here. The build
+            # starts ONLY when the user taps Finish. Deterministic reply
+            # (no AI call): the summary shows what was noted, and it works
+            # even when AI is rate-limited (live: all free models 429).
             sess["desc"] = (sess.get("desc", "") + "\n" + text).strip()
-            await _run_agent_for_user(msg, store, sess, bot_id, text)
+            await msg.reply_text(
+                f"📝 **Details note kar li:**\n\n{sess['desc'][:1000]}\n\n"
+                "Aur kuch add karna hai to likho, ya **Finish** dabao — "
+                "Finish dabate hi AI banana start karegi.",
+                reply_markup=finish_kb(),
+            )
             return
         if mode == "token":
             ok, name, username, err = await asyncio.to_thread(
@@ -2132,11 +3012,40 @@ def register_master_handlers(app: Client):
             bot["name"] = name
             bot["username"] = username
             store.set_bot(bot)
+            await maybe_auto_backup(
+                _c, store, f"API key badli @{username}")
             sess["mode"] = "idle"
             if bot.get("on"):
                 await start_child(bot)
             await msg.reply_text(
                 f"✅ API key badal gayi — @{username} restart ho gaya.",
+                reply_markup=main_menu_kb(user_id),
+            )
+            return
+        if mode == "aikey":
+            # Bug B: the bot owner's OWN OpenRouter key for their bot's AI.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_ai_key(store, bot, "openrouter", text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nSahi key bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            await maybe_auto_backup(
+                _c, store, f"AI key set @{bot['username']}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                "✅ AI key save ho gayi (Set ✅).\n"
+                "Key kabhi dikhayi nahi jayegi.\n\n"
+                "AI chat ON karne ke liye bot ko **Edit** karo aur AI on "
+                "karne ko bolo — ya AI Chat template wala bot banao.",
                 reply_markup=main_menu_kb(user_id),
             )
             return
@@ -2157,6 +3066,9 @@ async def amain():
     app = _master_client()
     register_master_handlers(app)
     await app.start()
+    # Bug D: drop updates queued while the bot was down, so a restart
+    # does not replay them as duplicate replies.
+    await drop_pending_updates(app)
     log.info("master bot started (v%s)", VERSION)
     log_master_event(store, "master bot started")
     # Restart child bots that were ON.

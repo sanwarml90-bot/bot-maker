@@ -1,4 +1,4 @@
-# Bot Creater v1.1.3 🤖
+# Bot Creater v1.1.5 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
@@ -27,6 +27,76 @@ entry `/panel` command se ya main menu ke **👑 Owner Panel** button se
   "paused" message milta hai; owner phir bhi bana sakta hai.
 
 Har panel screen pe **⬅️ Back** button hai.
+
+## v1.1.4 — Sanji ke live-test bugs A–E (2026-12-09)
+
+Sanji ne live test me 5 bugs report kiye (03:42–03:44 IST) — sab fix,
+har ek ka regression test hai:
+
+- **(A) Edit New Bot page kholta tha** — Edit screen `finish_kb`
+  ("✅ Finish — ab token do") reuse karti thi, jo New Bot token flow me
+  le jata tha. Ab Edit ka apna keyboard hai (**✅ Done — wapas jao**,
+  `edit_done` → manage screen), aur `finish` callback Edit mode me
+  kabhi token flow me nahi jata (guard bhi hai).
+- **(B) Child-bot AI master ki key use karta tha** — STANDING RULE ab:
+  **master ki keys kabhi child bot ke liye nahi.** Har child bot ki AI
+  sirf uske **owner ki apni OpenRouter key** se chalti hai
+  (`bot["ai_keys"]`, My Bots → bot → **🔑 AI Key** se set/change/remove;
+  sirf Set/Not set dikhta hai, value kabhi nahi). Key na ho to agent
+  AI chat ON karne se mana karta hai aur bot **AI OFF** banke banta hai,
+  saaf message ke saath (free key: openrouter.ai/keys). Master ki keys
+  sirf master ke apne agent + Owner Panel ke liye hain.
+- **(C) AI Finish se pehle hi banana start kar deti thi** — ab flow
+  **two-phase** hai: Phase 1 me description messages **sirf details
+  collect** karte hain (koi draft, koi command, koi agent loop nahi —
+  deterministic summary reply, taaki AI rate-limited ho tab bhi kaam
+  kare); **Finish** dabate hi Phase 2 me agent collected spec se
+  commands banata hai (batches + /complete), phir token → verify →
+  confirm → start.
+- **(D) Ek message → do replies** — in-process causes fix: master +
+  child handlers **exactly once** register hote hain (idempotency guard),
+  `start_child` per-bot lock se serialize hota hai (do concurrent
+  starts bhi ek hi live client chhodte hain), master start pe pending
+  updates drop karta hai (Pyrogram me `drop_pending_updates` nahi hai —
+  MTProto equivalent: current pts pe `GetState` + `GetDifference`, phir
+  dispatcher queue drain), aur `/export` + `/import` commands `_texts`
+  filter se exclude hain (warna command handler + text handler dono
+  reply karte). NOTE: Railway redeploy ke dauraan purana + naya
+  deployment kuch der dono poll kar sakte hain — wo environmental hai,
+  khud khatam hota hai (2026-12-09 03:45 pe sirf ek ACTIVE deployment
+  tha, overlap khatam).
+- **(E) Data save** — har mutation turant disk pe save hoti hai
+  (`Store.save` audit); create/delete/key-change ke baad **auto-backup**:
+  `data.json` owner ko document ke roop me (max 10 min me ek baar);
+  owner **`/export`** (data.json bhejta hai) + **`/import`** (data.json
+  file pe reply karke restore; pehle wala data `data.json.bak-<time>`
+  me save hota hai, phir child bots restart hote hain). ⚠️ Backup/export
+  me bot tokens + AI keys hain — kabhi forward mat karo.
+
+## v1.1.5 — Welcome editor, per-bot stats, keywords manager, broadcast targeting, block/unblock (2026-12-09)
+
+Cycle 1 of the 30-min improvement loop. (v1.1.4 ke live-test bugfixes A–E
+bhi isi release me hain — wo kabhi commit/push nahi hue the.)
+
+- **✏️ Welcome editor** — My Bots → bot → Welcome: abhi ka welcome dikhta
+  hai, naya bhejo (max 400 chars) — `/start` ka text bhi saath me badal
+  jata hai, aur group welcome bhi wahi use karta hai.
+- **📊 Per-bot Stats** — My Bots → bot → Stats: messages served, commands
+  served (naye counters, har incoming message/command pe badhte hain),
+  started-at (IST), ON/OFF, users, AI chat.
+- **🔑 Keywords manager** — My Bots → bot → Keywords: keyword → reply
+  pairs add karo (`keyword | reply` format, max 10 per bot, keyword ≤ 50
+  chars, reply ≤ 300 chars), list dekho, ek-ek karke delete karo. Child
+  bot keyword pehle check karta hai (AI chat se pehle, case-insensitive,
+  whole-word match — "hi" "bhi" me fire nahi karta).
+- **📣 Broadcast targeting** — Owner Panel → Broadcast: pehle target chuno —
+  👥 All users / 🤖 Bot owners only / 🆕 Users with no bots — phir message
+  likho, preview me target + count dikhta hai, sirf chune hue users ko jata
+  hai, sent count bhi usi target ka hota hai.
+- **🚫 Block / ✅ Unblock** — Owner Panel → Users → user: block karo to wo
+  user master bot kuch bhi use nahi kar sakta — /start, message aur buttons
+  pe sirf "aapko rok diya gaya hai" milta hai. Owner kabhi block nahi ho
+  sakta. Unblock karte hi access wapas.
 
 ## v1.1.3 — OpenRouter list, aaj ki live free list pe refresh (2026-12-09)
 
@@ -70,8 +140,11 @@ karti hai. Ab Bot Creater me **wahi exact setup** hai:
   user ki baat echo karne wala reply reject hota hai — agla model try hota
   hai, kharab reply kabhi accept nahi hota. 429 wala model 60s ke liye skip
   hota hai.
-- **Agent loop aur child-bot AI chat dono** isi chain se chalte hain. Total
-  failure pe LAST asli error user ko dikhta hai — fake success nahi.
+- **Agent loop aur child-bot AI chat dono** isi chain se chalte hain.
+  v1.1.4 se: **agent loop** (master ka build agent) master ki keys se
+  chalta hai, par **child-bot AI chat** sirf us bot ke owner ki apni
+  per-bot key se chalti hai — master ki key kabhi child me nahi lagti.
+  Total failure pe LAST asli error user ko dikhta hai — fake success nahi.
 - Picked model "auto" ho to plain list order chalti hai (gemma pehle,
   `openrouter/free` last); koi specific model pick karo to wo apne provider
   me pehle try hota hai.
@@ -106,21 +179,27 @@ Fix:
 
 1. Master bot pe **🆕 New Bot** dabao — template chuno (AI Chat / Welcome /
    File Store) ya **Custom** se AI ko batao kaisa bot chahiye.
-2. AI **agent ki tarah** kaam karti hai: commands **batches me** banati hai
-   (pehle aadhe, phir baaki), har step pe progress batati hai, aur jab kaam
-   poora ho jaye to **/complete** bhejti hai — tab loop ruk jata hai.
-   Loop max **8 steps** tak chalta hai, kabhi infinite nahi.
-3. **Finish** dabao → BotFather token bhejo → token `getMe` se check hota hai
+2. **Pehle sirf details do** — naam, kaam, commands batao. Is step me
+   kuch banta nahi, sirf details collect hoti hain (summary dikhta hai).
+3. **Finish** dabao — tab AI **agent ki tarah** banana start karti hai:
+   commands **batches me** banati hai (pehle aadhe, phir baaki), har step
+   pe progress batati hai, aur jab kaam poora ho jaye to **/complete**
+   bhejti hai — tab loop ruk jata hai. Loop max **8 steps** tak chalta
+   hai, kabhi infinite nahi.
+4. BotFather token bhejo → token `getMe` se check hota hai
    → **Confirm** → tumhara bot turant live ✅
-4. **🤖 My Bots** me bot chuno: **On/Off, Edit, API Key badlo, Logs, Delete**.
-   Edit pe AI ko bot ki **poori details pehle** milti hain, phir tum bologe
-   "ye change karo" aur AI agent ki tarah edit karegi.
-5. Har user **max 3 bots** bana sakta hai. Har screen pe **⬅️ Back** button hai.
+5. **🤖 My Bots** me bot chuno: **On/Off, Edit, ✏️ Welcome, 📊 Stats,
+   🔑 Keywords, API Key badlo, 🔑 AI Key, Logs, Delete**. Edit pe AI ko bot ki **poori details
+   pehle** milti hain, phir tum bologe "ye change karo" aur AI agent ki
+   tarah edit karegi — ho jaye to **Done** dabao.
+6. Har user **max 3 bots** bana sakta hai. Har screen pe **⬅️ Back** button hai.
 
 ## Child bot kya-kya karta hai (v1)
 
 - Custom commands + text replies (`/start`, `/help`, apne commands)
-- AI chat toggle (ON = anjaan messages ka AI jawab, Hinglish me)
+- AI chat toggle (ON = anjaan messages ka AI jawab, Hinglish me) —
+  **AI ke liye bot owner ki apni OpenRouter key chahiye** (My Bots →
+  🔑 AI Key; bina key ke AI OFF rehta hai, master ki key kabhi nahi lagti)
 - Welcome message (DM + naye group members)
 - Replies pe inline URL buttons
 - Keyword auto-replies (whole-word match)
@@ -152,9 +231,9 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 
 ## User se kya chahiye (abhi baaki)
 
-1. **v1.1.3 ka push + Railway redeploy** — v1.1.1 LIVE hai (Railway service
-   `bot-maker`, deployment ACTIVE); ye refresh abhi local hi hai, deploy parent
-   karega. Groq/Gemini keys optional hain — agar set karni hon to Railway
+1. **v1.1.5 ka push + Railway redeploy** — v1.1.1 LIVE hai (Railway service
+   `bot-maker`, deployment ACTIVE); v1.1.4 ke bugfixes + v1.1.5 features abhi
+   local hi hain, deploy parent karega. Groq/Gemini keys optional hain — agar set karni hon to Railway
    vars me daalni hongi (parent karega, key values yahan nahi hain).
 2. **Live test** — Sanji se: `/start` → New Bot flow → AI se baat → Finish.
 
@@ -164,7 +243,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**70 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**126 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
@@ -177,7 +256,21 @@ picker me hai, stale saved model default pe fall back karta hai),
 **v1.1.2 AI chain** (model fallback, provider fallback OpenRouter→Groq,
 keyless providers kabhi call nahi hote, wrong-format key ignore hoti hai,
 bad/empty/refusal replies reject hote hain, 429 cooldown skip, picker lists
-Chulbuli ke exact lists, agent loop chain se end-to-end bot banata hai).
+Chulbuli ke exact lists, agent loop chain se end-to-end bot banata hai),
+**v1.1.4 regression** (Edit flow kabhi New Bot/token flow me nahi jata +
+Done wapas le jata hai; description messages zero commands banate hain,
+Finish hi build start karta hai; child AI chain master ki key kabhi use
+nahi karta — per-bot key hi chalti hai, bina key ke AI OFF; master + child
+handlers exactly once, do concurrent starts ek hi live client chhodte
+hain, pending updates drop hote hain, `/export`/`/import` `_texts` se
+exclude hain; har mutation disk pe save hoti hai, export/import round-trip
++ backup file, auto-backup 10-min throttle),
+**v1.1.5** (welcome editor: welcome + /start sync, empty/too-long reject;
+per-bot stats: message/command counters + IST started-at; keywords manager:
+add/delete/max-10, keyword AI chat se pehle jeetta hai; broadcast targeting:
+all/owners/no-bots split + targeted send sirf owners ko; block/unblock:
+flag persist karta hai, owner kabhi block nahi hota, blocked user ko
+/start, text aur buttons pe sirf polite notice milta hai).
 
 ## Notes / limits (v1)
 
@@ -189,6 +282,19 @@ Chulbuli ke exact lists, agent loop chain se end-to-end bot banata hai).
 - Child bot tokens `data.json` me save hote hain (bot chalane ke liye zaroori);
   kabhi log/print nahi hote. User BotFather `/revoke` se kabhi bhi band kar
   sakta hai.
+- **Data backup (v1.1.4):** Railway Free pe koi volume nahi hai, isliye
+  `data.json` container filesystem me hai — redeploy wipe kar sakta hai.
+  Isliye har mutation turant save hoti hai, create/delete/key-change pe
+  auto-backup owner ko jata hai (10 min throttle), aur owner `/export` +
+  `/import` se manual backup/restore kar sakta hai. Backup/export file me
+  tokens + AI keys hain — kabhi forward mat karo.
+- **Per-bot AI keys (v1.1.4):** child bot ki AI sirf uske owner ki apni
+  OpenRouter key se chalti hai — master ki key kabhi child me nahi lagti.
 - Free-plan AI models kabhi 429 (rate limit) de sakte hain — tab chain agle
   model/provider pe fall through karta hai (429 wala model 60s skip hota
   hai); sab fail hon to asli error user ko dikhta hai.
+- **AI live status (2026-12-09 ~03:45 IST, Railway logs):** v1.1.2
+  deployment pe 144 AI lines me **zero** calls succeed hui — sab OpenRouter
+  free models 429 de rahe the (Groq gpt-oss-120b 429, gpt-oss-20b 400/429).
+  v1.1.3 ki refreshed model list se abhi tak koi successful AI call log
+  nahi hui — live AI test baaki hai.
