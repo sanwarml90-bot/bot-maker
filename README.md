@@ -1,7 +1,47 @@
-# Bot Creater v1.1.14 🤖
+# Bot Creater v1.1.15 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.15 — Music Bot template, Top users leaderboard, feedback inbox, AI creativity, restart all bots (2026-12-09)
+
+Cycle 11 of the 30-min improvement loop.
+
+- **🎵 New template: Music Bot** — New Bot picker me dasvaan
+  template. Gaane wala welcome, keywords (`gaana`, `music`, `song` —
+  har ek pe chhoti Hinglish reply) aur `/song` command (fixed reply —
+  aaj ka gaana). AI chat OFF rehta hai — ye template
+  Motivation/Shayari/Study/Joke template ki tarah fixed replies se
+  chalta hai. `/song` kisi aur template ke command se collide nahi
+  karta.
+- **📊 Per-bot Top users leaderboard** — Stats screen pe nayi
+  section \"Top users\": top 5 users by message count, naam user list
+  se (na ho to id). Har counted incoming message user ke count me
+  judta hai — `user_msgs` (`{user_id: count}`, max 200 users, sabse
+  purana drop). Quiet-hours / banned-word / blocked messages count
+  nahi hote (msg_count ki tarah). Purane bots ke liye `{}` backfill
+  hota hai; export/import me `user_msgs` round-trip karta hai.
+- **📬 Feedback inbox** — Owner Panel → \"💬 Feedbacks\": sab bots
+  ke recent feedbacks ek jagah, newest first (max 20 lines — bot
+  naam + user naam + chhoti text). Har bot apne last 10 feedbacks
+  `feedbacks` me rakhta hai (`{user, name, text, time IST}`, newest
+  first). `/feedback` ka purana behaviour same hai — owner DM forward
+  + `feedback_count` — ab inbox me bhi record hota hai. Koi feedback
+  na ho to empty state dikhta hai.
+- **🌡️ Per-bot AI creativity picker** — My Bots → bot → AI
+  Creativity: Low (temperature 0.3) / Balanced (0.7, default) /
+  Creative (1.0). Child bot ki AI call me ye temperature jata hai —
+  master ki apni AI calls 0.7 pe hi rehti hain, aur child bots hamesha
+  ki tarah sirf owner ki apni per-bot key use karte hain. Manage
+  screen pe abhi ki creativity dikhti hai. Galat stored value
+  Balanced pe reset hoti hai; export/import me `ai_creativity`
+  round-trip karta hai.
+- **🔄 Owner Panel → Restart all bots** — Ek button se saare ON child
+  bots restart hote hain (existing per-bot restart helper se — stop
+  phir start). OFF bots chhoote nahi jate, stats/users/settings kabhi
+  reset nahi hote. Report milti hai: \"N bots restarted, M failed\" —
+  aur koi bot ON na ho to \"Koi bot ON nahi hai\" message. Sirf owner
+  ke liye hai.
 
 ## v1.1.14 — Joke Bot template, custom /rules, group welcome, stats export, new users today (2026-12-09)
 

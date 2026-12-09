@@ -1356,7 +1356,7 @@ class TestV114ChildAIChain(unittest.IsolatedAsyncioTestCase):
         os.environ["OPENROUTER_API_KEY"] = "sk-or-masterkey123"
         os.environ["GROQ_API_KEY"] = "gsk_masterkey123"
         calls = []
-        bm._ai_post_with_key = lambda p, m, msgs, k, max_tokens=800: \
+        bm._ai_post_with_key = lambda p, m, msgs, k, max_tokens=800, temperature=0.7: \
             calls.append((p, m, k)) or "x"
         bm._ai_post = lambda p, m, msgs: \
             calls.append(("MASTER", p, m)) or "x"
@@ -1373,7 +1373,7 @@ class TestV114ChildAIChain(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         def fake_post_with_key(provider, model, messages, key,
-                               max_tokens=800):
+                               max_tokens=800, temperature=0.7):
             calls.append((provider, model, key))
             return "hello dost, kya haal hai?"
 
@@ -2202,7 +2202,8 @@ class TestV116ChildAIModelChain(unittest.IsolatedAsyncioTestCase):
         bm.set_bot_ai_model(self.store, self.bot, "qwen/qwen3.8-27b")
         calls = []
 
-        def fake_post(provider, model, messages, key, max_tokens=800):
+        def fake_post(provider, model, messages, key, max_tokens=800,
+                      temperature=0.7):
             calls.append((provider, model, key))
             return "hello dost, kya haal hai?"
 
@@ -2219,7 +2220,7 @@ class TestV116ChildAIModelChain(unittest.IsolatedAsyncioTestCase):
                           "sk-or-ownerkey456")
         self.assertTrue(self.store.set_ai_model(bm.AI_MODELS[1]["id"]))
         calls = []
-        bm._ai_post_with_key = lambda p, m, msgs, k, max_tokens=800: \
+        bm._ai_post_with_key = lambda p, m, msgs, k, max_tokens=800, temperature=0.7: \
             calls.append((p, m, k)) or "hi dost!"
         content, err = await bm.child_ai_chain_reply(
             self.bot, self._msgs(), user_text="hi", store=self.store)
@@ -4941,7 +4942,8 @@ class TestV1111ChildAIChain(unittest.IsolatedAsyncioTestCase):
         bm.set_bot_ai_length(self.store, self.bot, "short")
         seen = []
 
-        def fake_post(provider, model, messages, key, max_tokens=800):
+        def fake_post(provider, model, messages, key, max_tokens=800,
+                      temperature=0.7):
             seen.append(max_tokens)
             return "short jawab 🙂"
 
@@ -6834,6 +6836,549 @@ class TestV1114Flows(unittest.IsolatedAsyncioTestCase):
             q = await h.callback(f"bstatsexp:{self.bot['id']}")
             self.assertEqual(q.message.documents, [])
             self.assertEqual(q.message.edited, [])
+
+
+# --------------------------------------------------------------------------
+# v1.1.15 — Music Bot template, per-user message counts (Top users),
+# feedback inbox, per-bot AI creativity, Owner Panel restart all bots.
+# --------------------------------------------------------------------------
+
+class TestV1115Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1115_defaults(self):
+        self.assertEqual(self.bot.get("user_msgs"), {})
+        self.assertEqual(self.bot.get("feedbacks"), [])
+        self.assertEqual(self.bot.get("ai_creativity"), "balanced")
+
+    def test_music_template_in_picker_and_builds(self):
+        self.assertIn("music", bm.TEMPLATES)
+        self.assertIn("🎵", bm.TEMPLATES["music"]["label"])
+        ok = bm.apply_template(self.bot, "music")
+        self.assertTrue(ok)
+        self.assertIn("gaana", self.bot["welcome"].lower())
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("/song", self.bot["commands"])
+        self.assertEqual(
+            set(self.bot["keywords"]), {"gaana", "music", "song"})
+        # /song collides with no other template's command.
+        for key, tpl in bm.TEMPLATES.items():
+            if key == "music":
+                continue
+            self.assertNotIn("/song", tpl["patch"].get("commands", {}))
+
+    def test_record_user_msg_counts_and_caps_at_200(self):
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 777)
+        self.assertEqual(self.bot["user_msgs"], {"555": 2, "777": 1})
+        # 201 distinct users: oldest (first-seen) is dropped.
+        for uid in range(1, 202):
+            bm.record_user_msg(self.bot, uid)
+        msgs = self.bot["user_msgs"]
+        self.assertEqual(len(msgs), bm.MAX_BOT_USERS)
+        self.assertNotIn("1", msgs)
+        self.assertIn("201", msgs)
+        self.assertEqual(msgs["201"], 1)
+
+    def test_top_users_order_names_and_unknown_id(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Neha")
+        for _ in range(3):
+            bm.record_user_msg(self.bot, 555)
+        for _ in range(5):
+            bm.record_user_msg(self.bot, 777)
+        for _ in range(4):
+            bm.record_user_msg(self.bot, 999)  # never in users list
+        top = bm.top_users(self.bot)
+        self.assertEqual(top, [("Neha", 5), ("999", 4), ("Rahul", 3)])
+        # Limit + deterministic ties (same count -> name asc).
+        bm.record_user_msg(self.bot, 555)  # Rahul now 4, ties with 999
+        top = bm.top_users(self.bot)
+        self.assertEqual(top[1], ("999", 4))
+        self.assertEqual(top[2], ("Rahul", 4))
+        self.assertEqual(bm.top_users(self.bot, limit=2),
+                         [("Neha", 5), ("999", 4)])
+        self.assertEqual(bm.top_users({"user_msgs": "nope"}), [])
+
+    def test_stats_text_shows_top_users(self):
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Top users: abhi koi nahi", text)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 777)
+        self.store.set_bot(self.bot)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Top users:", text)
+        self.assertIn("Rahul — 2", text)
+        self.assertIn("777 — 1", text)
+        self.assertLess(text.index("Rahul — 2"), text.index("777 — 1"))
+
+    def test_record_feedback_caps_at_10_newest_first(self):
+        for i in range(12):
+            bm.record_feedback(self.bot, 555, "Rahul", f"feedback {i}")
+        entries = self.bot["feedbacks"]
+        self.assertEqual(len(entries), bm.MAX_FEEDBACKS_PER_BOT)
+        self.assertEqual(entries[0]["text"], "feedback 11")
+        self.assertEqual(entries[-1]["text"], "feedback 2")
+        self.assertEqual(entries[0]["user"], 555)
+        self.assertEqual(entries[0]["name"], "Rahul")
+        self.assertRegex(entries[0]["time"],
+                         r"^\d{2} [A-Z][a-z]{2} \d{2}:\d{2}$")
+
+    def test_feedbacks_text_empty_and_multi_bot(self):
+        self.assertIn("koi feedback nahi",
+                      bm.feedbacks_text(self.store))
+        bot2, err = self.store.create_bot(
+            111, "TOKEN-y", "Second Bot", "secondbot")
+        self.assertIsNone(err)
+        # Fixed times so cross-bot ordering is testable.
+        self.bot["feedbacks"] = [{
+            "user": 555, "name": "Rahul", "text": "pehla wala",
+            "time": "09 Dec 08:00"}]
+        bot2["feedbacks"] = [{
+            "user": 777, "name": "Neha", "text": "dusra wala",
+            "time": "09 Dec 09:00"}]
+        self.store.set_bot(self.bot)
+        self.store.set_bot(bot2)
+        text = bm.feedbacks_text(self.store)
+        self.assertIn("Test Bot — Rahul: pehla wala", text)
+        self.assertIn("Second Bot — Neha: dusra wala", text)
+        # Newest first across bots: 09:00 before 08:00.
+        self.assertLess(text.index("dusra wala"), text.index("pehla wala"))
+        # Long feedback text is shortened in the inbox line.
+        bot2["feedbacks"] = [{
+            "user": 777, "name": "Neha", "text": "x" * 100,
+            "time": "09 Dec 09:00"}]
+        self.store.set_bot(bot2)
+        self.assertIn("…", bm.feedbacks_text(self.store))
+
+    def test_creativity_labels_set_and_temperature(self):
+        self.assertEqual(bm.ai_creativity_label(self.bot), "Balanced")
+        self.assertEqual(bm.bot_ai_temperature(self.bot), 0.7)
+        ok, msg = bm.set_bot_ai_creativity(self.store, self.bot, "low")
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.store.get_bot(self.bot["id"])["ai_creativity"],
+                         "low")
+        self.assertEqual(bm.bot_ai_temperature(self.bot), 0.3)
+        self.assertEqual(bm.ai_creativity_label(self.bot), "Low")
+        ok, _ = bm.set_bot_ai_creativity(self.store, self.bot, "creative")
+        self.assertTrue(ok)
+        self.assertEqual(bm.bot_ai_temperature(self.bot), 1.0)
+        self.assertEqual(bm.ai_creativity_label(self.bot), "Creative")
+        ok, msg = bm.set_bot_ai_creativity(self.store, self.bot, "wild")
+        self.assertFalse(ok)
+        self.assertIn("creativity", msg)
+        self.assertEqual(self.store.get_bot(self.bot["id"])["ai_creativity"],
+                         "creative")
+        # A damaged stored value reads as Balanced, never crashes.
+        self.bot["ai_creativity"] = "wild"
+        self.assertEqual(bm.bot_ai_temperature(self.bot), 0.7)
+        self.assertEqual(bm.ai_creativity_label(self.bot), "Balanced")
+        self.bot.pop("ai_creativity", None)
+        self.assertEqual(bm.bot_ai_temperature(self.bot), 0.7)
+
+    def test_normalize_backfills_v1115_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        for field in ("user_msgs", "feedbacks", "ai_creativity"):
+            b.pop(field, None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["user_msgs"], {})
+        self.assertEqual(got["feedbacks"], [])
+        self.assertEqual(got["ai_creativity"], "balanced")
+        # Damaged values are reset, not trusted.
+        self.bot["user_msgs"] = "not-a-dict"
+        self.bot["feedbacks"] = "not-a-list"
+        self.bot["ai_creativity"] = "wild"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["user_msgs"], {})
+        self.assertEqual(self.bot["feedbacks"], [])
+        self.assertEqual(self.bot["ai_creativity"], "balanced")
+        self.bot["user_msgs"] = {"555": 3, "777": "x", 888: 2}
+        self.bot["feedbacks"] = [{"user": 1, "text": "ok"}, "junk"]
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["user_msgs"], {"555": 3, "888": 2})
+        self.assertEqual(self.bot["feedbacks"],
+                         [{"user": 1, "text": "ok"}])
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.set_bot_ai_creativity(self.store, self.bot, "creative")
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        bm.record_feedback(self.bot, 555, "Rahul", "Bot badhiya hai 🙂")
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["ai_creativity"], "creative")
+        self.assertEqual(exp_bot["user_msgs"], {"555": 2})
+        self.assertEqual(len(exp_bot["feedbacks"]), 1)
+        self.assertEqual(exp_bot["feedbacks"][0]["text"],
+                         "Bot badhiya hai 🙂")
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["ai_creativity"], "creative")
+        self.assertEqual(got["user_msgs"], {"555": 2})
+        self.assertEqual(got["feedbacks"][0]["text"], "Bot badhiya hai 🙂")
+        self.assertEqual(got["feedbacks"][0]["name"], "Rahul")
+
+
+class TestV1115Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = False
+        self.store.set_bot(self.bot)
+
+    def test_music_song_command_and_keywords(self):
+        bm.apply_template(self.bot, "music")
+        routed = bm.route_child_message(self.bot, "/song", 555)
+        self.assertIn("Aaj ka gaana", routed["text"])
+        self.assertFalse(routed["ai"])
+        # @mention still works.
+        routed = bm.route_child_message(self.bot, "/song@testbot", 555)
+        self.assertIn("Aaj ka gaana", routed["text"])
+        # Keywords route to their short replies.
+        routed = bm.route_child_message(self.bot, "gaana sunna hai", 555)
+        self.assertIn("/song", routed["text"])
+        routed = bm.route_child_message(self.bot, "I love music", 555)
+        self.assertIn("/song", routed["text"])
+        routed = bm.route_child_message(self.bot, "ek song sunao", 555)
+        self.assertIn("/song", routed["text"])
+
+    def test_feedback_routing_still_thanks(self):
+        routed = bm.route_child_message(
+            self.bot, "/feedback Bot badhiya hai 🙂", 555)
+        self.assertEqual(routed["text"], bm.FEEDBACK_THANKS)
+        self.assertEqual(routed["feedback"], "Bot badhiya hai 🙂")
+        self.assertFalse(routed["ai"])
+
+
+class TestV1115ChildAIChain(unittest.IsolatedAsyncioTestCase):
+    """The child AI call receives the bot's picked temperature."""
+
+    _KEY_ENV = ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self._old_env = {k: os.environ.get(k) for k in self._KEY_ENV}
+        self._old_post_with_key = bm._ai_post_with_key
+        bm._AI_LAST_429.clear()
+        os.environ["OPENROUTER_API_KEY"] = "<redacted>"
+
+    def tearDown(self):
+        bm._ai_post_with_key = self._old_post_with_key
+        bm._AI_LAST_429.clear()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    async def test_child_ai_call_uses_picked_temperature(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+        seen = []
+
+        def fake_post(provider, model, messages, key, max_tokens=800,
+                      temperature=0.7):
+            seen.append(temperature)
+            return "creative jawab 🙂"
+
+        bm._ai_post_with_key = fake_post
+        # Default (Balanced) -> 0.7.
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, [{"role": "user", "content": "hi"}],
+            user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(seen, [0.7])
+        # Creative -> 1.0, Low -> 0.3.
+        bm.set_bot_ai_creativity(self.store, self.bot, "creative")
+        seen.clear()
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, [{"role": "user", "content": "hi"}],
+            user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(seen, [1.0])
+        bm.set_bot_ai_creativity(self.store, self.bot, "low")
+        seen.clear()
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, [{"role": "user", "content": "hi"}],
+            user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(seen, [0.3])
+
+
+class TestV1115ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: per-user
+    message counts tick with msg_count, and /feedback lands in the
+    inbox as well as the owner's DM."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _route(self):
+        app = Client("t-child-v1115", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text):
+            self.from_user = TestV1115ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_route_counts_per_user_msgs_with_msg_count(self):
+        route = await self._route()
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi there"))
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi again"))
+        await route(None, self._FakeChildMsg(777, "Neha", "hello"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 3)
+        self.assertEqual(got["user_msgs"], {"555": 2, "777": 1})
+        self.assertEqual(bm.top_users(got),
+                         [("Rahul", 2), ("Neha", 1)])
+
+    async def test_feedback_via_route_records_inbox_and_dms_owner(self):
+        route = await self._route()
+        msg = self._FakeChildMsg(555, "Rahul",
+                                 "/feedback Bot bahut badhiya hai 🙂")
+        await route(None, msg)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["feedback_count"], 1)
+        self.assertEqual(len(got["feedbacks"]), 1)
+        self.assertEqual(got["feedbacks"][0]["text"],
+                         "Bot bahut badhiya hai 🙂")
+        self.assertEqual(got["feedbacks"][0]["name"], "Rahul")
+        # The owner DM still goes out (best-effort, as before) —
+        # the new-user alert also fires for this first message, so
+        # filter the sends to the bot's owner (111).
+        feedback_dms = [s for s in self.client.sent if s[0] == 111]
+        self.assertEqual(len(feedback_dms), 1)
+        uid, text = feedback_dms[0]
+        self.assertEqual(uid, 111)
+        self.assertIn("Bot bahut badhiya hai", text)
+        # The user still sees the thanks reply.
+        self.assertIn(bm.FEEDBACK_THANKS, msg.replied)
+
+
+class TestV1115Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> AI Creativity picker and Owner Panel -> Feedbacks /
+    Restart all bots, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v1115_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"aicreat:{self.bot['id']}", cbs)
+        self.assertTrue(any("AI Creativity: Balanced" in t for t in labels))
+        # Nothing old was lost.
+        self.assertIn(f"aitone:{self.bot['id']}", cbs)
+        self.assertIn(f"restart:{self.bot['id']}", cbs)
+        # Owner Panel has the Feedbacks + Restart all buttons.
+        panel_cbs = [b.callback_data for row in bm.panel_kb().inline_keyboard
+                     for b in row]
+        self.assertIn("panel_feedbacks", panel_cbs)
+        self.assertIn("panel_restart_all", panel_cbs)
+        # New template is in the picker.
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:music", tpl_cbs)
+
+    def test_manage_screen_shows_creativity(self):
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("AI creativity: Balanced", text)
+        bm.set_bot_ai_creativity(self.store, self.bot, "creative")
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("AI creativity: Creative", text)
+
+    async def test_creativity_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aicreat:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("AI Creativity", text)
+            self.assertIn("Balanced", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("aicreat_set:low", cbs)
+            self.assertIn("aicreat_set:balanced", cbs)
+            self.assertIn("aicreat_set:creative", cbs)
+            q2 = await h.callback("aicreat_set:creative")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_creativity"],
+                "creative")
+            labels = [b.text for row in q2.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("✅ Creative" in t for t in labels))
+            # Back on the manage screen the new value shows.
+            q3 = await h.callback("back")
+            self.assertIn("AI creativity: Creative",
+                          q3.message.edited[-1][0])
+
+    async def test_creativity_picker_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback("aicreat_set:creative")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_creativity"],
+                "balanced")
+
+    async def test_panel_feedbacks_flow(self):
+        bm.record_feedback(self.bot, 555, "Rahul", "Bot badhiya hai 🙂")
+        bot2, err = self.store.create_bot(
+            111, "TOKEN-y", "Second Bot", "secondbot")
+        self.assertIsNone(err)
+        bm.record_feedback(bot2, 777, "Neha", "Maza aa gaya!")
+        self.store.set_bot(self.bot)
+        self.store.set_bot(bot2)
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_feedbacks")
+            text = q.message.edited[-1][0]
+            self.assertIn("Feedbacks", text)
+            self.assertIn("Test Bot — Rahul: Bot badhiya hai", text)
+            self.assertIn("Second Bot — Neha: Maza aa gaya!", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertEqual(cbs, ["back"])  # read-only: Back only
+
+    async def test_panel_feedbacks_empty(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_feedbacks")
+            self.assertIn("koi feedback nahi", q.message.edited[-1][0])
+
+    async def test_panel_feedbacks_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_feedbacks")
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
+
+    async def test_panel_restart_all_flow(self):
+        bot2, err = self.store.create_bot(
+            111, "TOKEN-y", "Second Bot", "secondbot")
+        self.assertIsNone(err)
+        bot3, err = self.store.create_bot(
+            111, "TOKEN-z", "Third Bot", "thirdbot")
+        self.assertIsNone(err)
+        bot3["on"] = False  # OFF bots are left untouched.
+        for b in (self.bot, bot2, bot3):
+            b["msg_count"] = 5
+            self.store.set_bot(b)
+        calls = {"stop": [], "start": []}
+
+        async def fake_stop(bot_id):
+            calls["stop"].append(bot_id)
+            return True
+
+        async def fake_start(bot):
+            calls["start"].append(bot["id"])
+            return True
+
+        old_stop, old_start = bm.stop_child, bm.start_child
+        bm.stop_child, bm.start_child = fake_stop, fake_start
+        try:
+            async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+                q = await h.callback("panel_restart_all")
+                self.assertIn("2 bots restarted, 0 failed",
+                              q.message.edited[-1][0])
+        finally:
+            bm.stop_child, bm.start_child = old_stop, old_start
+        # Only the two ON bots were touched, in store order.
+        self.assertEqual(calls["stop"],
+                         [self.bot["id"], bot2["id"]])
+        self.assertEqual(calls["start"],
+                         [self.bot["id"], bot2["id"]])
+        # Stats/users/settings untouched by the restart.
+        for b in (self.bot, bot2, bot3):
+            got = self.store.get_bot(b["id"])
+            self.assertEqual(got["msg_count"], 5)
+            self.assertEqual(got["ai_creativity"], "balanced")
+
+    async def test_panel_restart_all_counts_failures(self):
+        async def fake_stop(bot_id):
+            return True
+
+        async def fake_start(bot):
+            bm.log_event(self.store, bot["id"],
+                         "start error: FakeConnectError")
+            return False
+
+        old_stop, old_start = bm.stop_child, bm.start_child
+        bm.stop_child, bm.start_child = fake_stop, fake_start
+        try:
+            async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+                q = await h.callback("panel_restart_all")
+                self.assertIn("0 bots restarted, 1 failed",
+                              q.message.edited[-1][0])
+        finally:
+            bm.stop_child, bm.start_child = old_stop, old_start
+
+    async def test_panel_restart_all_nothing_on(self):
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_restart_all")
+            self.assertIn("Koi bot ON nahi hai", q.message.edited[-1][0])
+
+    async def test_panel_restart_all_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_restart_all")
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
 
 
 if __name__ == "__main__":

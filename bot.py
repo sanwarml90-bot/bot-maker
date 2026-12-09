@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.14"
+VERSION = "1.1.15"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -72,7 +72,16 @@ MAX_OWNER_NOTE_LEN = 200
 # v1.1.13 limits: per-bot banned words (My Bots -> Banned words).
 MAX_BANNED_WORDS_PER_BOT = 10
 MAX_BANNED_WORD_LEN = 30
-# v1.1.14 limits: custom /rules text + group welcome text (My Bots
+# v1.1.15 limits: feedbacks kept per bot + shown in the Owner
+# Panel inbox, top users shown on the Stats screen.
+MAX_FEEDBACKS_PER_BOT = 10
+MAX_FEEDBACKS_SHOWN = 20
+MAX_TOP_USERS_SHOWN = 5
+# v1.1.15: per-bot AI creativity (temperature). Balanced = default
+# (existing behaviour — the child AI call already used 0.7).
+AI_CREATIVITY_OPTIONS = {"low": 0.3, "balanced": 0.7, "creative": 1.0}
+AI_CREATIVITY_LABELS = {"low": "Low", "balanced": "Balanced",
+                        "creative": "Creative"}
 # -> Rules / Group Welcome), both max 300 chars like /about.
 MAX_RULES_LEN = 300
 MAX_GROUP_WELCOME_LEN = 300
@@ -426,6 +435,19 @@ class Store:
             # /feedback count (v1.1.10): how many feedbacks users
             # sent to this bot (shown on the Stats screen).
             "feedback_count": 0,
+            # Per-user message counts (v1.1.15): {str(user_id):
+            # count} — the Top users leaderboard on the Stats
+            # screen. Capped at MAX_BOT_USERS (oldest dropped),
+            # like bot["users"].
+            "user_msgs": {},
+            # Feedback inbox (v1.1.15): the last 10 feedbacks,
+            # newest first — {user, name, text, time IST}.
+            "feedbacks": [],
+            # Per-bot AI creativity (v1.1.15): "low" / "balanced"
+            # (default) / "creative" — temperature 0.3 / 0.7 / 1.0
+            # for the child AI call. The master's own AI calls
+            # stay at 0.7.
+            "ai_creativity": "balanced",
             # Messages today (v1.1.10): {"date": YYYY-MM-DD (IST),
             # "count": N} — rolls forward on the next message after
             # the IST date changes.
@@ -703,6 +725,28 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["jokes"] = [j for j in jokes
                         if isinstance(j, str) and j.strip()]
+    # (v1.1.15): per-user message counts, the feedback inbox and
+    # AI creativity. A damaged user_msgs (not a dict of str->int)
+    # or feedbacks (not a list of dicts) is reset to empty; an
+    # unknown creativity is reset to Balanced, so pre-v1.1.15 bots
+    # behave like new ones.
+    msgs = bot.get("user_msgs")
+    if not isinstance(msgs, dict):
+        bot["user_msgs"] = {}
+    else:
+        bot["user_msgs"] = {
+            str(k): v for k, v in msgs.items()
+            if isinstance(v, int)
+        }
+    fbs = bot.get("feedbacks")
+    if not isinstance(fbs, list):
+        bot["feedbacks"] = []
+    else:
+        bot["feedbacks"] = [f for f in fbs
+                            if isinstance(f, dict)][:MAX_FEEDBACKS_PER_BOT]
+    creat = (bot.get("ai_creativity") or "balanced").strip().lower()
+    bot["ai_creativity"] = (
+        creat if creat in AI_CREATIVITY_OPTIONS else "balanced")
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1117,6 +1161,24 @@ TEMPLATES = {
             "jokes": JOKES,
         },
     },
+    "music": {
+        "label": "🎵 Music Bot",
+        "desc": "Gaane aur music wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎵 Main tumhara music bot hoon — gaana sunna ho to /song likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎵 Main tumhara music bot hoon — gaana sunna ho to /song likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/song — aaj ka gaana\n\nKeywords: gaana, music, song", "buttons": []},
+                "/song": {"text": "🎵 Aaj ka gaana:\n\n\"Tum Hi Ho\" — Arijit Singh 🎶\n\nAur chahiye to 'gaana' likho 🙂", "buttons": []},
+            },
+            "keywords": {
+                "gaana": "🎵 Gaana sunna hai? /song likho — aaj ka gaana suno!",
+                "music": "🎶 Music ka mood hai? /song likho, ek achha gaana milega!",
+                "song": "🎵 Song sunna hai to /song likho 🙂",
+            },
+        },
+    },
 }
 
 
@@ -1224,7 +1286,7 @@ def ai_model_order(provider: str, store: Store) -> list:
 
 
 def _ai_post_with_key(provider: str, model: str, messages: list, key: str,
-                      max_tokens: int = 800):
+                      max_tokens: int = 800, temperature: float = 0.7):
     """One synchronous chat-completions call with an EXPLICIT key.
     Returns reply text or None. Sets _AI_LAST_POST_ERROR. The key is
     never logged. The caller decides whose key this is — the master's
@@ -1241,7 +1303,7 @@ def _ai_post_with_key(provider: str, model: str, messages: list, key: str,
         "model": model,
         "messages": messages,
         "max_tokens": max_tokens,
-        "temperature": 0.7,
+        "temperature": temperature,
     }).encode("utf-8")
     headers = {
         "Authorization": "Bearer " + key,
@@ -1521,7 +1583,8 @@ async def child_ai_chain_reply(bot: dict, messages, user_text: str = "",
             try:
                 out = await asyncio.to_thread(
                     _ai_post_with_key, provider, model, messages, key,
-                    max_tokens=bot_ai_max_tokens(bot))
+                    max_tokens=bot_ai_max_tokens(bot),
+                    temperature=bot_ai_temperature(bot))
             except Exception:
                 failed[provider] = "thread fail"
                 out = None
@@ -2142,6 +2205,156 @@ def build_stats_export_text(bot: dict) -> str:
 
 
 # --------------------------------------------------------------------------
+# v1.1.15 — Music Bot template, per-user message counts (Top users),
+# feedback inbox, per-bot AI creativity, restart all bots. Pure
+# helpers (no network) except restart_all_child_bots, which only
+# calls the existing per-bot restart (stop/start) helpers. None of
+# these touch AI keys — the creativity temperature goes through the
+# existing per-bot-key child AI path.
+# --------------------------------------------------------------------------
+
+def record_user_msg(bot: dict, user_id: int) -> None:
+    """Count one incoming message for one user of a child bot:
+    bot["user_msgs"] is {str(user_id): count}. The dict is capped
+    at MAX_BOT_USERS (oldest first-seen user dropped), the same cap
+    as bot["users"]. Pure — the caller saves the bot."""
+    msgs = bot.setdefault("user_msgs", {})
+    if not isinstance(msgs, dict):
+        msgs = bot["user_msgs"] = {}
+    key = str(user_id)
+    count = msgs.get(key)
+    msgs[key] = (count + 1) if isinstance(count, int) else 1
+    while len(msgs) > MAX_BOT_USERS:
+        msgs.pop(next(iter(msgs)))
+
+
+def top_users(bot: dict, limit: int = MAX_TOP_USERS_SHOWN) -> list:
+    """The bot's most active users (v1.1.15): [(display, count)]
+    sorted by count desc, then display name asc (so ties are
+    deterministic). The display is the name from bot["users"] when
+    known, else the user id. Bots created before v1.1.15 have no
+    user_msgs — they read as []."""
+    msgs = bot.get("user_msgs") or {}
+    if not isinstance(msgs, dict):
+        return []
+    names = {}
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and isinstance(u.get("id"), int):
+            names[str(u["id"])] = (u.get("name") or "").strip() or str(u["id"])
+    ranked = sorted(
+        ((uid, n) for uid, n in msgs.items()
+         if isinstance(uid, str) and isinstance(n, int)),
+        key=lambda item: (-item[1], names.get(item[0], item[0])),
+    )
+    return [(names.get(uid, uid), n) for uid, n in ranked[:limit]]
+
+
+def record_feedback(bot: dict, user_id: int, name: str = "",
+                    text: str = "") -> None:
+    """Store one /feedback in the bot's inbox (v1.1.15): newest
+    first, last MAX_FEEDBACKS_PER_BOT kept. The entry is
+    {user, name, text, time IST} — the owner DM forward and the
+    feedback_count still happen in maybe_send_feedback. Pure —
+    the caller saves the bot."""
+    entries = bot.setdefault("feedbacks", [])
+    if not isinstance(entries, list):
+        entries = bot["feedbacks"] = []
+    entries.insert(0, {
+        "user": user_id,
+        "name": (name or "—").strip() or "—",
+        "text": (text or "").strip(),
+        "time": datetime.now(IST).strftime("%d %b %H:%M"),
+    })
+    bot["feedbacks"] = entries[:MAX_FEEDBACKS_PER_BOT]
+
+
+def _feedback_sort_key(entry: dict):
+    """Sort key for one feedback entry: its IST time parsed with
+    the current year, so the inbox lists newest first across bots.
+    An unparsable time sorts last (oldest), never crashes."""
+    try:
+        return datetime.strptime(
+            f"{datetime.now(IST).year} {entry.get('time', '')}",
+            "%Y %d %b %H:%M").replace(tzinfo=IST)
+    except Exception:
+        return datetime.min.replace(tzinfo=IST)
+
+
+def feedbacks_text(store: Store) -> str:
+    """Owner Panel feedback inbox (v1.1.15): recent feedbacks
+    across ALL child bots, newest first, cap MAX_FEEDBACKS_SHOWN
+    shown. Each line: bot name + user name + short text."""
+    entries = []
+    for bot in store.data.get("bots", {}).values():
+        for fb in (bot.get("feedbacks") or [])[:MAX_FEEDBACKS_PER_BOT]:
+            if isinstance(fb, dict):
+                entries.append((bot.get("name", "Bot"), fb))
+    lines = ["💬 **Feedbacks**\n"]
+    if not entries:
+        lines.append("Abhi koi feedback nahi hai.")
+        return "\n".join(lines)
+    entries.sort(key=lambda item: _feedback_sort_key(item[1]),
+                 reverse=True)
+    for bot_name, fb in entries[:MAX_FEEDBACKS_SHOWN]:
+        user = (fb.get("name") or "—").strip() or "—"
+        text = (fb.get("text") or "").strip()
+        if len(text) > 60:
+            text = text[:60] + "…"
+        lines.append(f"• {bot_name} — {user}: {text}")
+    return "\n".join(lines)
+
+
+def bot_ai_temperature(bot: dict) -> float:
+    """Temperature for this bot's child AI calls (v1.1.15): Low
+    0.3 / Balanced 0.7 (default) / Creative 1.0. Anything else
+    (incl. a pre-v1.1.15 bot with no field) reads as Balanced —
+    never trusted blindly."""
+    key = (bot.get("ai_creativity") or "balanced").strip().lower()
+    return AI_CREATIVITY_OPTIONS.get(key, 0.7)
+
+
+def ai_creativity_label(bot: dict) -> str:
+    """The current AI creativity choice label (Balanced by default)."""
+    key = (bot.get("ai_creativity") or "balanced").strip().lower()
+    return AI_CREATIVITY_LABELS.get(key, "Balanced")
+
+
+def set_bot_ai_creativity(store: Store, bot: dict, key: str) -> tuple:
+    """Set a child bot's AI creativity (low/balanced/creative).
+    Returns (ok, message)."""
+    key = (key or "").strip().lower()
+    if key not in AI_CREATIVITY_OPTIONS:
+        return False, "Ye creativity nahi hai — Low, Balanced ya Creative chuno."
+    bot["ai_creativity"] = key
+    store.set_bot(bot)
+    return True, (
+        f"AI creativity set ho gayi ✅ ({AI_CREATIVITY_LABELS[key]})"
+    )
+
+
+async def restart_all_child_bots(store: Store) -> tuple:
+    """Restart every child bot that is currently ON (v1.1.15),
+    via the existing per-bot restart helper (stop then start).
+    OFF bots are left untouched, and stats/users/settings are
+    never reset — a restart only stops/starts the client.
+    Returns (restarted, failed). Never raises."""
+    restarted = 0
+    failed = 0
+    for bot in list(store.data.get("bots", {}).values()):
+        if not bot.get("on"):
+            continue
+        try:
+            ok, _info = await restart_child_bot(store, bot)
+        except Exception:
+            ok = False
+        if ok:
+            restarted += 1
+        else:
+            failed += 1
+    return restarted, failed
+
+
+# --------------------------------------------------------------------------
 # v1.1.11 — per-bot AI reply length, AI in groups, usage summary,
 # per-bot DM to one user. Pure helpers (no network) except the one
 # async sender, which is best-effort like the v1.1.9 new-user alert.
@@ -2377,7 +2590,8 @@ async def send_bot_broadcast(client, bot: dict, body: str) -> int:
     return sent
 
 
-def record_bot_message(bot: dict, text: str, now=None) -> None:
+def record_bot_message(bot: dict, text: str, now=None,
+                       user_id: int = None) -> None:
     """Count one incoming message for a child bot: every message bumps
     msg_count; a message starting with '/' also bumps cmd_count
     (commands served). (v1.1.9) The exact command is also counted in
@@ -2386,9 +2600,15 @@ def record_bot_message(bot: dict, text: str, now=None) -> None:
     (v1.1.10) /feedback is a message, not a counted command — it bumps
     msg_count only, never cmd_count/cmd_counts. Every message also
     rolls bot["daily_msgs"] forward (count for today, IST).
+    (v1.1.15) When user_id is given, the message is also counted in
+    bot["user_msgs"] (the Top users leaderboard) — at this same
+    point, so quiet-hours / banned-word / blocked messages (which
+    return before this call) never count anywhere.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     record_daily_msg(bot, now=now)
+    if user_id is not None:
+        record_user_msg(bot, user_id)
     stripped = (text or "").strip()
     if stripped.startswith("/"):
         cmd = stripped.split()[0].split("@")[0].lower()
@@ -2447,6 +2667,14 @@ def bot_detail_stats_text(bot: dict) -> str:
             f"• {cmd} — {n}" for cmd, n in top)
     else:
         text += "\n\nTop commands: abhi koi nahi"
+    # (v1.1.15) Top users — top 5 by per-user message count, name
+    # from the user list when known, else the id.
+    top_u = top_users(bot)
+    if top_u:
+        text += "\n\nTop users:\n" + "\n".join(
+            f"• {name} — {n}" for name, n in top_u)
+    else:
+        text += "\n\nTop users: abhi koi nahi"
     return text
 
 
@@ -3176,6 +3404,9 @@ async def maybe_send_feedback(client, store: Store, bot: dict,
     Never raises."""
     count = bot.get("feedback_count")
     bot["feedback_count"] = (count + 1) if isinstance(count, int) else 1
+    # (v1.1.15) Also store it in the bot's feedback inbox (newest
+    # first, last 10 kept) — the Owner Panel reads it from there.
+    record_feedback(bot, user_id, name, text)
     store.set_bot(bot)
     owner_id = bot.get("owner_id")
     if client is None or not owner_id:
@@ -3439,6 +3670,9 @@ def manage_kb(bot):
         # v1.1.13: AI tone picker + banned-words manager.
         [_btn(f"🎭 AI Tone: {ai_tone_label(bot)}", f"aitone:{bot['id']}"),
          _btn("🚫 Banned words", f"banned:{bot['id']}")],
+        # v1.1.15: AI creativity picker.
+        [_btn(f"🌡️ AI Creativity: {ai_creativity_label(bot)}",
+              f"aicreat:{bot['id']}")],
         # v1.1.14: group welcome toggle + text editor, rules editor.
         [_btn(gwelcome_toggle, f"gwelcome:{bot['id']}"),
          _btn("👋 Group welcome text", f"gwtext:{bot['id']}")],
@@ -3558,6 +3792,18 @@ def aitone_kb(bot):
     for key, label in AI_TONES.items():
         mark = "✅ " if key == cur else ""
         rows.append([_btn(mark + label, f"aitone_set:{key}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def aicreat_kb(bot):
+    """AI Creativity picker keyboard (v1.1.15): Low / Balanced /
+    Creative, current value marked."""
+    cur = (bot.get("ai_creativity") or "balanced").strip().lower()
+    rows = []
+    for key, label in AI_CREATIVITY_LABELS.items():
+        mark = "✅ " if key == cur else ""
+        rows.append([_btn(mark + label, f"aicreat_set:{key}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -3708,6 +3954,8 @@ def panel_kb():
         [_btn("📜 Broadcast history", "panel_bcast_history")],
         [_btn("📊 Usage", "panel_usage")],
         [_btn("🏆 Top bots", "panel_topbots")],
+        [_btn("💬 Feedbacks", "panel_feedbacks"),
+         _btn("🔄 Restart all bots", "panel_restart_all")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_back_btn()],
     ])
@@ -3789,6 +4037,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "📝 Help text, 🔄 Restart, ✂️ AI Length, "
             "👥 AI in Groups, 🌙 Quiet Hours, 📝 Note, "
             "🎭 AI Tone, 🚫 Banned words, 📤 Users export, "
+            "🌡️ AI Creativity, "
             "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
             "🤖 Bot kholo, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
@@ -3826,6 +4075,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI tone: {ai_tone_label(bot)} | "
                 f"Banned words: {len(bot.get('banned_words') or [])}/"
                 f"{MAX_BANNED_WORDS_PER_BOT}\n"
+                f"AI creativity: {ai_creativity_label(bot)}\n"
                 f"Group welcome: {'ON ✅' if is_group_welcome_enabled(bot) else 'OFF ⛔'} | "
                 f"Rules: {'Set ✅' if (bot.get('rules_text') or '').strip() else 'Default'}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
@@ -3921,6 +4171,17 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 "Friendly = pehle jaisa (default), Funny = halke jokes "
                 "aur cheeky andaaz, Formal = polite aur professional.",
                 aitone_kb(bot))
+    if screen == "aicreativity":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"🌡️ **{bot_display_name(bot)} — AI Creativity**\n\n"
+                f"Abhi ki creativity: {ai_creativity_label(bot)}\n\n"
+                "Low = safe aur predictable jawab (temperature 0.3), "
+                "Balanced = normal (0.7, default), Creative = zyada "
+                "imaginative aur alag jawab (1.0). "
+                "Ye sirf is bot ki AI chat pe lagega.",
+                aicreat_kb(bot))
     if screen == "banned":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -4146,6 +4407,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
     if screen == "panel_topbots":
         # v1.1.12: read-only top 5 child bots by messages. Back only.
         return (top_bots_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_feedbacks":
+        # v1.1.15: recent feedbacks across all bots, newest first.
+        # Back only.
+        return (feedbacks_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -4416,7 +4682,9 @@ def _register_child_handlers(client: Client, bot_id: str):
         if is_new:
             record_daily_new_user(bot)
         # v1.1.5: count the message (and the command, if it is one).
-        record_bot_message(bot, text)
+        # v1.1.15: the user_id goes along, so the per-user count
+        # (Top users) ticks at the same point as msg_count.
+        record_bot_message(bot, text, user_id=user.id)
         store.set_bot(bot)
         # v1.1.9: first-time user → DM the owner (best-effort, never
         # blocks the reply). The master bot's client sends it when
@@ -5931,6 +6199,29 @@ def register_master_handlers(app: Client):
                 nav.push("panel_topbots")
                 await show_screen(query, store, sess)
                 return
+            if data == "panel_feedbacks":
+                nav.push("panel_feedbacks")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_restart_all":
+                # v1.1.15: restart every ON child bot, OFF bots
+                # untouched, stats/users/settings never reset.
+                restarted, failed = await restart_all_child_bots(store)
+                if restarted == 0 and failed == 0:
+                    text = ("🔄 **Restart all bots**\n\n"
+                            "Koi bot ON nahi hai — restart karne ko "
+                            "kuch nahi 🙂")
+                else:
+                    text = (f"🔄 **Restart all bots**\n\n"
+                            f"{restarted} bots restarted, "
+                            f"{failed} failed.")
+                log_master_event(
+                    store,
+                    f"restart all: {restarted} restarted, "
+                    f"{failed} failed")
+                await query.message.edit_text(
+                    text, reply_markup=panel_kb())
+                return
             # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
             if data.startswith("aitoggle:"):
                 bot_id = data[len("aitoggle:"):]
@@ -5975,6 +6266,23 @@ def register_master_handlers(app: Client):
                     if ok:
                         log_event(store, bot["id"],
                                   f"AI tone: {tone}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.15: per-bot AI creativity picker ---------------
+            if data.startswith("aicreat:"):
+                nav.push("aicreativity", bot_id=data[len("aicreat:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("aicreat_set:"):
+                key = data[len("aicreat_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_ai_creativity(store, bot, key)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"AI creativity: {key}")
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.13: per-bot banned words -----------------------
