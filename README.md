@@ -1,7 +1,46 @@
-# Bot Creater v1.1.32 🤖
+# Bot Creater v1.1.33 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.33 — Finance Bot template, Stats pichle 7 din total, per-bot feedbacks, saare schedules hatao, child-bot /time (2026-12-09)
+
+Cycle 29 of the 30-min improvement loop.
+
+- **💰 Finance Bot template** — New Bot picker me chhabbisvaan
+  template: paise bachane aur budget wale tips wala bot (Hinglish).
+  Welcome text, `/tip` (money-saving tip), `/about`, `/help` aur
+  keywords `paise`, `bachat`, `budget`, `kharcha` — baaki 25
+  templates ke exact pattern pe. Koi rotation list nahi, to
+  `apply_template` me koi naya clear rule nahi chahiye.
+- **📊 Stats — Pichle 7 din (total)** — Stats screen aur stats
+  export file me nayi line: `msg_history` ke aakhri 7 din ka sum.
+  Ye "Is hafte" se alag hai — "Is hafte" Monday–Sunday calendar
+  week ka counter hai, ye rolling 7-din ka total hai. Koi naya
+  field nahi — purane bots 0 padhte hain.
+- **💬 Per-bot Feedbacks dekho** — My Bots → bot detail me naya
+  button: us bot ke apne feedbacks, newest first, cap 10 (user
+  name + time + text). Read-only. (Owner Panel ka "All feedbacks"
+  screen — sab bots ke feedbacks, newest first — v1.1.15 se pehle
+  se maujood hai, isliye brief ka wo item duplicate nikla aur
+  ye per-bot view uski jagah banaya gaya.)
+- **🗑️ Saare schedules hatao** — Schedules screen me naya button
+  (sirf jab schedules hon): Confirm screen poochta hai, phir us
+  bot ke SAARE schedules delete ho jate hain — doosre bots ke
+  schedules ko kuch nahi hota. Confirm/Cancel dono hain; Cancel
+  wapas Schedules screen pe le jata hai.
+- **🕐 Child-bot /time** — Har child bot `/time` pe current IST
+  date + time batata hai (`📅 09 Dec 2026` / `🕐 05:52 PM IST`),
+  DM aur group dono me. `/id` ki tarah ye counted command nahi
+  hai (sirf msg_count badhta hai), custom command `/time` ko
+  shadow nahi kar sakta (reserved), aur Telegram commands menu
+  me bhi dikhta hai (menu sync list me jud gaya).
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 me se 1
+  item pehle se bana hua tha — Owner Panel → "💬 Feedbacks"
+  screen (v1.1.15, `panel_feedbacks`): sab bots ke feedbacks,
+  newest first, cap 20, har line me bot name + user name +
+  feedback text — isliye uska duplicate nahi banaya gaya;
+  uski jagah per-bot feedbacks view banaya gaya (upar).
 
 ## v1.1.32 — /motivate rotation, schedule list sorted by time, keywords export, custom-commands export, Stats total keyword replies (2026-12-09)
 

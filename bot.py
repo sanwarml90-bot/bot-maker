@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.32"
+VERSION = "1.1.33"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -2240,6 +2240,30 @@ TEMPLATES = {
             "tech_tips": TECH_TIPS,
         },
     },
+    # v1.1.33: Finance Bot — paise bachane aur budget wale tips.
+    # Same shape as the other templates: welcome, /start /help
+    # /tip /about commands, money keywords. No rotation list, so
+    # apply_template needs no new clear rule.
+    "finance": {
+        "label": "💰 Finance Bot",
+        "desc": "Paise bachane aur budget wale tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 💰 Main tumhara finance bot hoon — paise bachane aur budget ke tips ke liye /tip likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 💰 Main tumhara finance bot hoon — paise bachane aur budget ke tips ke liye /tip likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/tip — aaj ki money-saving tip\n/about — bot ke baare me\n\nKeywords: paise, bachat, budget, kharcha", "buttons": []},
+                "/tip": {"text": "💰 Money-saving tip:\n\nHar kharche se pehle ek baar socho — 'ye zaroorat hai ya shauk?' Zaroorat pe kharch karo, shauk ke liye budget banao 🙂\n\nAur tip chahiye to 'paise' likho!", "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Paise bachao, smart raho!", "buttons": []},
+            },
+            "keywords": {
+                "paise": "💰 Paise bachane ke liye /tip likho — aaj ki money-saving tip milegi!",
+                "bachat": "💰 Bachat ki baat hai? /tip likho — ek kaam ki tip milegi!",
+                "budget": "💰 Budget banana hai? /tip likho — paise sambhalne ki tip milegi!",
+                "kharcha": "💰 Kharcha zyada ho raha hai? /tip likho — bachane ka tareeqa jaano!",
+            },
+        },
+    },
 }
 
 
@@ -3376,6 +3400,18 @@ def new_users_week_total(bot: dict) -> int:
     return sum(n for n in hist.values() if isinstance(n, int))
 
 
+def msgs_last_7d_total(bot: dict) -> int:
+    """Messages this bot got in the last 7 stored days (v1.1.33):
+    the sum of bot["msg_history"] — the rolling 7-day total, NOT
+    the calendar-week counter ("Is hafte" is Monday–Sunday from
+    weekly_msgs). A bot with no history reads as 0. Pure —
+    computed, no new data field."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return 0
+    return sum(n for n in hist.values() if isinstance(n, int))
+
+
 def build_stats_export_text(bot: dict) -> str:
     """The bot's stats as a plain-text file body (v1.1.14): totals
     (messages, commands, users), messages today, new users today,
@@ -3395,6 +3431,9 @@ def build_stats_export_text(bot: dict) -> str:
         f"Sabse active user: {most_active_user_text(bot)}",
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
+        # (v1.1.33) Rolling last-7-days total from msg_history —
+        # same value as the Stats screen.
+        f"Pichle 7 din (total): {msgs_last_7d_total(bot)} msgs",
         # (v1.1.24) Messages this month + last month (IST), and the
         # most-hit keyword — same values as the Stats screen.
         f"Is mahine: {monthly_msgs_count(bot)} msgs",
@@ -3535,6 +3574,31 @@ def feedbacks_text(store: Store) -> str:
         if len(text) > 60:
             text = text[:60] + "…"
         lines.append(f"• {bot_name} — {user}: {text}")
+    return "\n".join(lines)
+
+
+def bot_feedbacks_text(bot: dict) -> str:
+    """One bot's own feedback inbox (v1.1.33): the bot's feedbacks,
+    newest first (they are stored newest first), cap
+    MAX_FEEDBACKS_PER_BOT shown. Each line: user name + time +
+    text. Read-only — the Owner Panel screen already shows ALL
+    bots' feedbacks; this is the per-bot view from My Bots."""
+    entries = [fb for fb in (bot.get("feedbacks") or [])
+               if isinstance(fb, dict)]
+    lines = [f"💬 **{bot.get('name')} — Feedbacks**\n"]
+    if not entries:
+        lines.append("Abhi koi feedback nahi hai.")
+        return "\n".join(lines)
+    for fb in entries[:MAX_FEEDBACKS_PER_BOT]:
+        user = (fb.get("name") or "—").strip() or "—"
+        text = (fb.get("text") or "").strip()
+        if len(text) > 80:
+            text = text[:80] + "…"
+        when = (fb.get("time") or "").strip()
+        if when:
+            lines.append(f"• {user} ({when}): {text}")
+        else:
+            lines.append(f"• {user}: {text}")
     return "\n".join(lines)
 
 
@@ -4315,7 +4379,8 @@ def record_bot_message(bot: dict, text: str, now=None,
     custom commands all count, with any @botname mention stripped.
     (v1.1.10) /feedback is a message, not a counted command — it bumps
     msg_count only, never cmd_count/cmd_counts. (v1.1.18) /id is the
-    same — a message, never a counted command. Every message also
+    same — a message, never a counted command. (v1.1.33) /time is
+    the same too. Every message also
     rolls bot["daily_msgs"] forward (count for today, IST).
     (v1.1.15) When user_id is given, the message is also counted in
     bot["user_msgs"] (the Top users leaderboard) — at this same
@@ -4370,6 +4435,10 @@ def record_bot_message(bot: dict, text: str, now=None,
         # (v1.1.18) /id is a message, not a counted command — it bumps
         # msg_count only, never cmd_count/cmd_counts, like /feedback.
         if cmd == "/id":
+            return
+        # (v1.1.33) /time is the same kind of utility as /id — a
+        # message, not a counted command.
+        if cmd == "/time":
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -4468,6 +4537,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
         f"Kal: {daily_msgs_yesterday(bot)} msgs\n"
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
+        # (v1.1.33) Rolling last-7-days total from msg_history —
+        # different from "Is hafte" (Mon–Sun calendar week).
+        f"Pichle 7 din (total): {msgs_last_7d_total(bot)} msgs\n"
         # (v1.1.24) Messages this month + last month (IST).
         f"Is mahine: {monthly_msgs_count(bot)} msgs\n"
         f"Pichle mahine: {prev_month_msgs(bot)} msgs\n"
@@ -4932,6 +5004,18 @@ def delete_bot_schedule(store: Store, bot: dict, schedule_id: str) -> bool:
     return False
 
 
+def clear_all_bot_schedules(store: Store, bot: dict) -> int:
+    """Delete ALL schedules of this bot only (v1.1.33). Returns how
+    many were removed (0 when there were none). Other bots are
+    untouched, and nothing else on this bot changes. The caller
+    logs the event."""
+    scheds = bot.get("schedules") or []
+    count = len(scheds) if isinstance(scheds, list) else 0
+    bot["schedules"] = []
+    store.set_bot(bot)
+    return count
+
+
 def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
     """Copy one schedule (v1.1.30): same HH:MM, repeat, target
     (v1.1.31), message and enabled flag, as a new entry with a
@@ -5377,8 +5461,10 @@ _CUSTOM_CMD_RE = re.compile(r"^/[a-z0-9_]{1,31}$")
 # (v1.1.18) /id (every user's own id, works even with AI off) and
 # /roll (the Dice Bot's random 1–6 roll, served for every bot) are
 # built-ins too, so they are reserved for the same reason.
+# (v1.1.33) /time (current IST date + time, served for every bot)
+# is a built-in too.
 RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
-                     "/id", "/roll")
+                     "/id", "/roll", "/time")
 
 
 def validate_custom_command_name(name: str):
@@ -6165,6 +6251,8 @@ CHILD_MENU_COMMANDS = (
     ("/feedback", "Feedback bhejo"),
     ("/rules", "Group rules"),
     ("/id", "Apni ID dekho"),
+    # (v1.1.33) /time — current IST date + time, DM + group.
+    ("/time", "Aaj ki date aur time"),
 )
 
 
@@ -6268,9 +6356,11 @@ def route_child_message(bot: dict, text: str, user_id: int,
     replies with the user's own Telegram id (+ first name when the
     caller passes user_name) for every bot, even with AI off, and is
     never counted as a command; /roll replies with a random 1–6 dice
-    result for every bot (the Dice Bot template's command); /start
-    carries "start": True so the handler can add the About/Help/
-    Feedback quick buttons in a private chat.
+    result for every bot (the Dice Bot template's command); /time
+    (v1.1.33) replies with the current IST date + time for every
+    bot, DM + group, and is never counted as a command, like /id;
+    /start carries "start": True so the handler can add the
+    About/Help/Feedback quick buttons in a private chat.
     (v1.1.19) ai_mention_only: in a group, AI chat replies only
     when the message @-mentions the bot's @username or is a reply
     to one of the bot's own messages (the handler passes
@@ -6340,6 +6430,15 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # for every bot (same face style as the Game Bot's /dice).
             # It runs before the command lookup, so it always rolls.
             return {"text": f"🎲 Dice gira — {random.randint(1, 6)}!",
+                    "buttons": None, "ai": False}
+        if cmd == "/time":
+            # v1.1.33: /time works for EVERY bot, DM + group — the
+            # current IST date + time (the same {date} / {time}
+            # shapes as keyword replies, via fill_placeholders).
+            # It runs before the command lookup, so a custom /time
+            # can never shadow it — see RESERVED_COMMANDS.
+            return {"text": fill_placeholders(
+                        "📅 {date}\n🕐 {time} IST", now=now),
                     "buttons": None, "ai": False}
         if cmd == "/joke":
             # v1.1.14: Joke Bot's /joke rotates through the bot's
@@ -7253,6 +7352,9 @@ def manage_kb(bot):
         [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
         # v1.1.28: read-only list of the groups this bot is in.
         [_btn("👥 Groups", f"bgroups:{bot['id']}")],
+        # v1.1.33: read-only list of this bot's own feedbacks
+        # (Owner Panel already shows ALL bots' feedbacks).
+        [_btn("💬 Feedbacks", f"bfeedback:{bot['id']}")],
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
@@ -7646,6 +7748,11 @@ def schedules_kb(bot):
                      f"schedtgt:{bot['id']}:{i}:groups"),
             ])
     rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
+    # (v1.1.33) Clear-all, only when there is something to clear —
+    # the Confirm step lives in the callback handler below.
+    if scheds:
+        rows.append([_btn("🗑️ Saare schedules hatao",
+                          f"schedclear:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -8079,6 +8186,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
         return bot_groups_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+    if screen == "botfeedbacks":
+        # v1.1.33: read-only list of this bot's own feedbacks,
+        # newest first. Back only.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return bot_feedbacks_text(bot), InlineKeyboardMarkup([[_back_btn()]])
     if screen == "botuser":
         # v1.1.23: one user's detail screen — name, id, messages,
         # last seen (IST date), blocked status; the same Block/
@@ -10279,6 +10393,43 @@ def register_master_handlers(app: Client):
                                     f"schedule delete: {sched.get('time')}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.33: clear ALL schedules (Confirm step) -------
+            if data.startswith("schedclear:"):
+                bot_id = data[len("schedclear:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    n = len(bot.get("schedules", []) or [])
+                    if n:
+                        await query.message.edit_text(
+                            f"⚠️ **Saare schedules hatao?**\n\n"
+                            f"{bot['name']} ke {n} schedules delete ho "
+                            "jayenge — ye wapas nahi aayenge.\n\n"
+                            "Pakka hatao?",
+                            reply_markup=InlineKeyboardMarkup([
+                                [_btn("✅ Haan, sab hatao",
+                                      f"schedclearok:{bot['id']}")],
+                                [_btn("❌ Cancel",
+                                      f"sched:{bot['id']}")],
+                            ]),
+                        )
+                    else:
+                        await show_screen(query, store, sess)
+                return
+            if data.startswith("schedclearok:"):
+                bot_id = data[len("schedclearok:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    n = clear_all_bot_schedules(store, bot)
+                    log_event(store, bot["id"],
+                              f"saare schedules hataye ({n})")
+                    await query.message.edit_text(
+                        f"✅ {n} schedules hata diye.",
+                        reply_markup=InlineKeyboardMarkup([
+                            [_btn("⬅️ Schedules",
+                                  f"sched:{bot['id']}")],
+                        ]),
+                    )
+                return
             # -- v1.1.30: duplicate one schedule -----------------
             if data.startswith("scheddup:"):
                 parts = data[len("scheddup:"):].rsplit(":", 1)
@@ -10470,6 +10621,12 @@ def register_master_handlers(app: Client):
             # -- v1.1.28: per-bot groups list ----------------------
             if data.startswith("bgroups:"):
                 nav.push("botgroups", bot_id=data[len("bgroups:"):])
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.33: per-bot feedbacks list -------------------
+            if data.startswith("bfeedback:"):
+                nav.push("botfeedbacks",
+                         bot_id=data[len("bfeedback:"):])
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.13: per-bot users export (text file) -----------
