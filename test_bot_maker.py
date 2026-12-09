@@ -14131,6 +14131,10 @@ class TestV1129(unittest.TestCase):
 
     def test_all_schedules_text_caps_at_30(self):
         # MAX_SCHEDULES_PER_BOT is 3, so 11 bots x 3 = 33 rows.
+        # (v1.1.32) Rows are sorted by time, then bot name — so the
+        # first 30 are all 00:00 + all 01:00 + the first 8 of 02:00
+        # (B0, B1, B10, B2, B3, B4, B5, B6 — display names sort
+        # lexicographically). m9-2 is cut; m10-2 is shown.
         for b in range(11):
             bot = _make_bot(self.store, owner=2000 + b)
             bot["display_name"] = f"B{b}"
@@ -14141,8 +14145,10 @@ class TestV1129(unittest.TestCase):
         text = bm.all_schedules_text(self.store)
         self.assertIn("Total schedules: 33", text)
         self.assertIn("…aur 3 schedules", text)
-        self.assertIn("m9-2", text)
-        self.assertNotIn("m10-0", text)
+        self.assertIn("m10-2", text)
+        self.assertNotIn("m9-2", text)
+        self.assertNotIn("m7-2", text)
+        self.assertLess(text.index("m0-0"), text.index("m0-2"))
 
     def test_panel_kb_has_schedules_button(self):
         cbs = _kb_callbacks(bm.panel_kb(self.store))
@@ -15192,6 +15198,323 @@ class TestV1131Flows(unittest.IsolatedAsyncioTestCase):
                           q.message.edited[-1][0])
             # Nothing cleared — and no confirm screen was pushed.
             self.assertEqual(h.sess()["nav"].current()[0], "keywords")
+
+
+class TestV1132(unittest.TestCase):
+    """v1.1.32: /motivate rotation (Motivation template), schedule
+    list sorted by time, keywords export, custom-commands export,
+    Stats total keyword replies.
+
+    NOTE on the brief: three of the five briefed items already
+    existed in code and were verified, not built — the Motivation
+    template itself (key "motivation", /motivate fixed text), the
+    "Weekend" schedule repeat (key "weekend", picker + loop +
+    next-run), and the About text editor (My Bots -> about: +
+    set_bot_about_text + /about + child_about quick button). The
+    parent brief's backup (1) (Stats top command) also already
+    existed (cmd_counts + top_commands + Stats "Top commands").
+    Replacements, per the brief's backup rule: /motivate rotation
+    (the brief's (a) behaviour, missing from the existing template),
+    schedule list sorted by time (backup (2)), custom-commands
+    export and Stats total keyword replies (new picks, same
+    export/stats patterns). The brief's (d) "AI Hindi only" toggle
+    duplicates the v1.1.7 ai_lang picker (Hindi appends "Reply in
+    Hindi (Devanagari script)." to the built prompt, composing with
+    tone + custom prompt) — a second toggle would be two controls
+    for the same behaviour, so it was NOT built."""
+
+    # Wed 2026-12-09 17:21 IST = 11:51 UTC (cycle 28 run time).
+    NOW_UTC = datetime(2026, 12, 9, 11, 51, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) /motivate rotation ------------------------------------
+    def test_motivation_template_has_lines(self):
+        # No new template — the count stays 25.
+        self.assertEqual(len(bm.TEMPLATES), 25)
+        tpl = bm.TEMPLATES["motivation"]
+        self.assertEqual(tpl["label"], "💪 Motivation Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"motivate", "inspire", "sad", "tired"})
+        self.assertIn("/motivate", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["motivation_lines"]), 5)
+        self.assertEqual(tpl["patch"]["commands"]["/motivate"]["text"],
+                         bm.MOTIVATION_LINES[0])
+
+    def test_apply_motivation_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "motivation"))
+        self.assertEqual(self.bot["motivation_lines"],
+                         bm.MOTIVATION_LINES)
+        self.assertEqual(self.bot["commands"]["/motivate"]["text"],
+                         bm.MOTIVATION_LINES[0])
+        self.assertEqual(
+            self.bot["keywords"]["tired"],
+            "😴 Thak gaye ho? Thoda rest lo, paani piyo — phir dobara shuru karo. Haar mat maano 💪")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_motivation_lines(self):
+        bm.apply_template(self.bot, "motivation")
+        self.assertEqual(len(self.bot["motivation_lines"]), 5)
+        bm.apply_template(self.bot, "tech")
+        self.assertEqual(self.bot["motivation_lines"], [])
+        self.assertEqual(len(self.bot["tech_tips"]), 5)
+
+    def test_motivate_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "motivation")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/motivate", 555)["text"],
+            bm.MOTIVATION_LINES[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/motivate", 555)["text"],
+            bm.MOTIVATION_LINES[1])
+        # Wraps around after the 5th line.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/motivate", 555)["text"],
+            bm.MOTIVATION_LINES[0])
+
+    def test_motivate_falls_through_without_list(self):
+        self.bot["commands"]["/motivate"] = {
+            "text": "Fixed line yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/motivate", 555)
+        self.assertEqual(r["text"], "Fixed line yahan")
+
+    def test_motivate_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("motivation_lines", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["motivation_lines"], [])
+        # A damaged motivation_lines value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["motivation_lines"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["motivation_lines"], [])
+
+    def test_motivate_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "motivation")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["motivation_lines"], bm.MOTIVATION_LINES)
+
+    # -- (b) Schedule list sorted by time --------------------------
+    def _add_three_schedules(self):
+        bm.add_bot_schedule(self.store, self.bot, "18:00", "Shaam")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah")
+        bm.add_bot_schedule(self.store, self.bot, "12:00", "Dopahar")
+        return self.store.get_bot(self.bot["id"])
+
+    def test_sorted_schedule_indices_orders_by_time(self):
+        bot = self._add_three_schedules()
+        self.assertEqual([s["time"] for s in bot["schedules"]],
+                         ["18:00", "09:30", "12:00"])
+        self.assertEqual(bm.sorted_schedule_indices(bot), [1, 2, 0])
+
+    def test_sorted_schedule_indices_invalid_time_last(self):
+        bot = self._add_three_schedules()
+        bot["schedules"][1]["time"] = "xx"
+        # 09:30 gone invalid -> sorts last; the rest keep order.
+        self.assertEqual(bm.sorted_schedule_indices(bot), [2, 0, 1])
+        self.assertEqual(bm.schedule_sort_key({"time": "xx"}), "99:99")
+        self.assertEqual(bm.schedule_sort_key({"time": "09:30"}),
+                         "09:30")
+
+    def test_sorted_schedule_indices_ties_keep_stored_order(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Pehla")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Doosra")
+        bot = self.store.get_bot(self.bot["id"])
+        self.assertEqual(bm.sorted_schedule_indices(bot), [0, 1])
+
+    def test_schedules_kb_buttons_follow_sorted_order(self):
+        bot = self._add_three_schedules()
+        kb = bm.schedules_kb(bot)
+        cbs = _kb_callbacks(kb)
+        # First delete button addresses stored index 1 (09:30),
+        # not stored index 0 (18:00).
+        dels = [c for c in cbs if c.startswith("scheddel:")]
+        self.assertEqual(dels, [
+            f"scheddel:{bot['id']}:1",
+            f"scheddel:{bot['id']}:2",
+            f"scheddel:{bot['id']}:0",
+        ])
+        # Every other per-schedule button uses the same stored index.
+        self.assertIn(f"schedtog:{bot['id']}:1", cbs)
+        self.assertIn(f"schednow:{bot['id']}:2", cbs)
+        self.assertIn(f"scheddup:{bot['id']}:0", cbs)
+
+    def test_all_schedules_text_sorted_by_time(self):
+        self._add_three_schedules()
+        other, err = self.store.create_bot(
+            111, "TOKEN-y", "Second Bot", "secondbot")
+        self.assertIsNone(err)
+        bm.add_bot_schedule(self.store, other, "07:00", "Jaldi")
+        text = bm.all_schedules_text(self.store)
+        self.assertLess(text.index("07:00"), text.index("09:30"))
+        self.assertLess(text.index("09:30"), text.index("12:00"))
+        self.assertLess(text.index("12:00"), text.index("18:00"))
+
+    # -- (e) Keywords export ---------------------------------------
+    def test_keywords_export_text(self):
+        bm.add_bot_keyword(self.store, self.bot, "price", "Plans dekho")
+        bm.add_bot_keyword(self.store, self.bot, "hi", "Hiee! 🙂")
+        # A multi-reply keyword joins its replies with " | ".
+        self.bot["keywords"]["multi"] = ["pehla", "doosra"]
+        body = bm.build_keywords_export_text(self.bot)
+        self.assertEqual(body.split("\n"), [
+            "hi → Hiee! 🙂",
+            "multi → pehla | doosra",
+            "price → Plans dekho",
+        ])
+
+    def test_keywords_export_text_empty(self):
+        self.assertEqual(bm.build_keywords_export_text(self.bot), "")
+        self.bot["keywords"] = "nope"
+        self.assertEqual(bm.build_keywords_export_text(self.bot), "")
+
+    def test_keywords_kb_has_export_button(self):
+        cbs = _kb_callbacks(bm.keywords_kb(self.bot))
+        self.assertIn(f"kwexp:{self.bot['id']}", cbs)
+
+    # -- custom-commands export ------------------------------------
+    def test_custom_commands_export_text(self):
+        self.bot["custom_commands"] = {
+            "/hello": "Hi!", "/bye": "Bye!"}
+        body = bm.build_custom_commands_export_text(self.bot)
+        self.assertEqual(body.split("\n"), [
+            "/bye → Bye!",
+            "/hello → Hi!",
+        ])
+
+    def test_custom_commands_export_text_empty(self):
+        self.assertEqual(
+            bm.build_custom_commands_export_text(self.bot), "")
+        self.bot["custom_commands"] = "nope"
+        self.assertEqual(
+            bm.build_custom_commands_export_text(self.bot), "")
+
+    def test_customcmds_kb_has_export_button(self):
+        cbs = _kb_callbacks(bm.customcmds_kb(self.bot))
+        self.assertIn(f"cmdexp:{self.bot['id']}", cbs)
+
+    # -- Stats total keyword replies -------------------------------
+    def test_keyword_replies_total(self):
+        bm.record_keyword_hit(self.bot, "hi")
+        bm.record_keyword_hit(self.bot, "hi")
+        bm.record_keyword_hit(self.bot, "price")
+        self.assertEqual(bm.keyword_replies_total(self.bot), 3)
+
+    def test_keyword_replies_total_empty_and_damaged(self):
+        self.assertEqual(bm.keyword_replies_total(self.bot), 0)
+        self.bot["keyword_hits"] = "nope"
+        self.assertEqual(bm.keyword_replies_total(self.bot), 0)
+        self.bot["keyword_hits"] = {"hi": 2, "bad": "x", "neg": -1}
+        self.assertEqual(bm.keyword_replies_total(self.bot), 2)
+
+    def test_stats_text_shows_keyword_replies(self):
+        bm.record_keyword_hit(self.bot, "hi")
+        bm.record_keyword_hit(self.bot, "hi")
+        bm.record_keyword_hit(self.bot, "price")
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Keyword replies: 3", text)
+        self.assertIn("Top keyword: hi (×2)", text)
+
+    def test_stats_export_shows_keyword_replies(self):
+        bm.record_keyword_hit(self.bot, "hi")
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Keyword replies: 1", body)
+
+
+class TestV1132Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.32 flows: the keywords + custom-commands export buttons
+    send the .txt document (and stay polite when empty), and the
+    Schedules screen lists earliest time first with buttons that
+    still address the stored schedule."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        self.store.set_bot(self.bot)
+
+    async def test_kwexp_flow_sends_document(self):
+        bm.add_bot_keyword(self.store, self.bot, "hi", "Hiee! 🙂")
+        bm.add_bot_keyword(self.store, self.bot, "price", "Plans dekho")
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("keywords", bot_id=self.bot["id"])
+            q = await h.callback(f"kwexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            body, caption = q.message.documents[0]
+            self.assertEqual(
+                body.getvalue().decode("utf-8").split("\n"), [
+                    "hi → Hiee! 🙂",
+                    "price → Plans dekho",
+                ])
+            self.assertIn("Keywords", caption)
+            self.assertIn("(2 keywords)", caption)
+
+    async def test_kwexp_flow_empty_shows_polite(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("keywords", bot_id=self.bot["id"])
+            q = await h.callback(f"kwexp:{self.bot['id']}")
+            self.assertIn("Pehle se koi keyword nahi hai 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(q.message.documents, [])
+
+    async def test_cmdexp_flow_sends_document(self):
+        self.bot["custom_commands"] = {"/hello": "Hi!"}
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("customcmds", bot_id=self.bot["id"])
+            q = await h.callback(f"cmdexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            body, caption = q.message.documents[0]
+            self.assertEqual(body.getvalue().decode("utf-8"),
+                             "/hello → Hi!")
+            self.assertIn("Custom commands", caption)
+            self.assertIn("(1 commands)", caption)
+
+    async def test_cmdexp_flow_empty_shows_polite(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("customcmds", bot_id=self.bot["id"])
+            q = await h.callback(f"cmdexp:{self.bot['id']}")
+            self.assertIn("Abhi koi custom command nahi hai 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(q.message.documents, [])
+
+    async def test_schedules_screen_sorted_flow(self):
+        bm.add_bot_schedule(self.store, self.bot, "18:00", "Shaam")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah")
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = _FakeQuery(self.OWNER, "noop")
+            await bm.show_screen(q, self.store, h.sess())
+            text, kb = q.message.edited[-1]
+            # Text lists 09:30 before 18:00 even though it was
+            # added second.
+            self.assertLess(text.index("09:30"), text.index("18:00"))
+            # The first delete button addresses stored index 1
+            # (the 09:30 schedule), not stored index 0.
+            cbs = _kb_callbacks(kb)
+            dels = [c for c in cbs if c.startswith("scheddel:")]
+            self.assertEqual(dels, [
+                f"scheddel:{self.bot['id']}:1",
+                f"scheddel:{self.bot['id']}:0",
+            ])
 
 
 if __name__ == "__main__":

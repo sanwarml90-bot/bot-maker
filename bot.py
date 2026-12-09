@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.31"
+VERSION = "1.1.32"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -327,6 +327,18 @@ TECH_TIPS = [
     "💻 Tech tip: Phone slow lag raha hai to pehle storage check karo — bhar gaya storage phone ko bahut slow kar deta hai, purani files delete karo! 📱",
     "💻 Tech tip: Public Wi-Fi pe kabhi banking ya important login mat karo — free Wi-Fi pe tumhara data chori ho sakta hai! ⚠️",
     "💻 Tech tip: Laptop ki battery zyada chalani hai to screen brightness kam rakho aur background me chal rahe heavy apps band karo! 🔋",
+]
+# v1.1.32: fixed motivational lines for the Motivation Bot
+# template — /motivate rotates through these (by message count),
+# like /tech rotates through TECH_TIPS. The template itself has
+# existed since early on, but /motivate was one fixed text; now
+# every /motivate shows the next line.
+MOTIVATION_LINES = [
+    "💪 Yaad rakho: chhote kadam bhi aage badhte hain.\nAaj ek chhota sa kaam poora karo — kal khud pe garv hoga! 🙂",
+    "🔥 Haar tab hoti hai jab tum ruk jate ho — chalte raho, manjil khud paas aa jayegi. Tum me wo baat hai! 💪",
+    "🌟 Sapne bade rakho, mehnat usse badi — jo aaj mushkil lag raha hai, wahi kal tumhari kahani banega! 🙂",
+    "💛 Thak gaye ho? Rukna mat, bas saans lo — ek chhota break lo, phir dobara shuru karo. Tum kar sakte ho! 🌈",
+    "🚀 Aaj ka ek chhota kadam kal ki badi jeet hai — shuruaat kar di, to aadhi jeet already tumhari hai! 🎉",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1370,6 +1382,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["tech_tips"] = [t for t in tips
                             if isinstance(t, str) and t.strip()]
+    # (v1.1.32): fixed motivational-line list for the Motivation
+    # Bot template. A damaged motivation_lines is reset to empty
+    # (only non-empty strings survive) — so pre-v1.1.32 bots
+    # behave like new ones (their fixed /motivate text still
+    # answers, the rotation just has no list to rotate).
+    lines = bot.get("motivation_lines")
+    if not isinstance(lines, list):
+        bot["motivation_lines"] = []
+    else:
+        bot["motivation_lines"] = [ln for ln in lines
+                                   if isinstance(ln, str) and ln.strip()]
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -1841,7 +1864,7 @@ TEMPLATES = {
             "commands": {
                 "/start": {"text": "Namaste dost! 💪 Main tumhara motivation bot hoon — jab bhi low feel karo, /motivate likho!", "buttons": []},
                 "/help": {"text": "Commands:\n/motivate — aaj ki motivation\n/about — bot ke baare me", "buttons": []},
-                "/motivate": {"text": "💪 Yaad rakho: chhote kadam bhi aage badhte hain.\nAaj ek chhota sa kaam poora karo — kal khud pe garv hoga! 🙂", "buttons": []},
+                "/motivate": {"text": MOTIVATION_LINES[0], "buttons": []},
             },
             "keywords": {
                 "motivate": "💪 Chalo, ek chhota kadam aaj hi lete hain — tum kar sakte ho!",
@@ -1849,6 +1872,7 @@ TEMPLATES = {
                 "sad": "💛 Sad feel hona normal hai, dost. Ek gehri saans lo — kal naya din hai, aur tum strong ho 🙂",
                 "tired": "😴 Thak gaye ho? Thoda rest lo, paani piyo — phir dobara shuru karo. Haar mat maano 💪",
             },
+            "motivation_lines": MOTIVATION_LINES,
         },
     },
     "shayari": {
@@ -2282,6 +2306,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /tech never answers on a bot
     # that was re-templated away from Tech Bot.
     bot["tech_tips"] = list(patch.get("tech_tips", []))
+    # v1.1.32: same for the Motivation template's fixed line list
+    # — any other template clears it, so /motivate never rotates
+    # on a bot that was re-templated away from Motivation Bot.
+    bot["motivation_lines"] = list(patch.get("motivation_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3372,6 +3400,9 @@ def build_stats_export_text(bot: dict) -> str:
         f"Is mahine: {monthly_msgs_count(bot)} msgs",
         f"Pichle mahine: {prev_month_msgs(bot)} msgs",
         f"Top keyword: {top_keyword_text(bot)}",
+        # (v1.1.32) Total keyword replies — same value as the Stats
+        # screen (sum of keyword_hits).
+        f"Keyword replies: {keyword_replies_total(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
         # (v1.1.31) New users this week — same value as the Stats
         # screen (sum of the stored 7 days).
@@ -4460,6 +4491,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Sabse active user: {most_active_user_text(bot)}\n"
         # (v1.1.24) Most-hit keyword, "—" when nothing fired yet.
         f"Top keyword: {top_keyword_text(bot)}\n"
+        # (v1.1.32) Total keyword replies — the sum of every
+        # keyword's hits, same value as the stats export file.
+        f"Keyword replies: {keyword_replies_total(bot)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
         f"Users: {len(bot.get('users', []))}\n"
         f"Started: {started}\n"
@@ -4792,6 +4826,49 @@ def bot_users_export_text(bot: dict) -> str:
     return "\n".join(lines)
 
 
+def _export_reply_text(reply) -> str:
+    """One reply as export text (v1.1.32): a plain string as-is,
+    a list of replies joined with " | " (multi-reply keywords),
+    anything else stringified — never crashes the export."""
+    if isinstance(reply, list):
+        parts = [str(r).strip() for r in reply
+                 if isinstance(r, str) and r.strip()]
+        return " | ".join(parts) if parts else str(reply)
+    if isinstance(reply, str):
+        return reply
+    return str(reply)
+
+
+def build_keywords_export_text(bot: dict) -> str:
+    """The bot's keywords as a plain-text file body (v1.1.32):
+    one keyword per line, "keyword → reply" — sorted like the
+    Keywords screen, multi-replies joined with " | ". Empty when
+    the bot has no keywords (the caller shows the polite message
+    instead of sending an empty file)."""
+    kws = bot.get("keywords") or {}
+    if not isinstance(kws, dict):
+        return ""
+    lines = []
+    for word in sorted(kws):
+        lines.append(f"{word} → {_export_reply_text(kws[word])}")
+    return "\n".join(lines)
+
+
+def build_custom_commands_export_text(bot: dict) -> str:
+    """The bot's custom commands as a plain-text file body
+    (v1.1.32): one command per line, "/cmd → reply" — sorted
+    like the Custom commands screen. Empty when the bot has no
+    custom commands (the caller shows the polite message instead
+    of sending an empty file)."""
+    cmds = bot.get("custom_commands") or {}
+    if not isinstance(cmds, dict):
+        return ""
+    lines = []
+    for name in sorted(cmds):
+        lines.append(f"{name} → {_export_reply_text(cmds[name])}")
+    return "\n".join(lines)
+
+
 _SCHEDULE_TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
 
 
@@ -5019,6 +5096,25 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
         text += (f"\n   🎯 {schedule_target_label(sched)}: "
                  f"{n} recipients")
     return text
+
+
+def schedule_sort_key(sched: dict) -> str:
+    """Sort key for one schedule (v1.1.32): its HH:MM, or "99:99"
+    when the time is missing/invalid — so a damaged time sorts
+    last instead of breaking the list. Pure."""
+    return parse_schedule_time((sched or {}).get("time") or "") or "99:99"
+
+
+def sorted_schedule_indices(bot: dict) -> list:
+    """Stored indices of a bot's schedules, earliest time first
+    (v1.1.32): the Schedules screen text AND keyboard share this
+    order, so the list the owner reads matches the buttons below
+    it. Ties keep their stored order (sorted is stable), and the
+    returned indices are STORED indices — every callback still
+    addresses the same schedule it always did. Pure."""
+    scheds = bot.get("schedules", []) or []
+    order = [i for i, s in enumerate(scheds) if isinstance(s, dict)]
+    return sorted(order, key=lambda i: schedule_sort_key(scheds[i]))
 
 
 def set_bot_schedule_repeat(store: Store, bot: dict, index: int,
@@ -5492,6 +5588,10 @@ def all_schedules_text(store: Store) -> str:
         for sched in b.get("schedules", []) or []:
             if isinstance(sched, dict):
                 rows.append((b, sched))
+    # (v1.1.32) Earliest time first (then bot name) — same order
+    # as the per-bot Schedules screen.
+    rows.sort(key=lambda bs: (schedule_sort_key(bs[1]),
+                              bot_display_name(bs[0])))
     lines = [f"⏰ **Saare schedules**\n",
              f"Total schedules: {len(rows)}\n"]
     if not rows:
@@ -6393,6 +6493,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(tips)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/motivate":
+            # v1.1.32: Motivation Bot's /motivate rotates through
+            # the bot's fixed motivational-line list (by message
+            # count — every /motivate is a message, so consecutive
+            # /motivates differ). A bot with no line list falls
+            # through to its /motivate command text.
+            lines = [ln for ln in (bot.get("motivation_lines") or [])
+                     if isinstance(ln, str) and ln.strip()]
+            if lines:
+                idx = bot.get("msg_count", 0) % len(lines)
+                return {"text": lines[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -6614,6 +6726,18 @@ def top_keyword_text(bot: dict) -> str:
     the stats export file (v1.1.24) — "—" when nothing fired yet."""
     top = top_keyword(bot)
     return f"{top[0]} (×{top[1]})" if top else "—"
+
+
+def keyword_replies_total(bot: dict) -> int:
+    """Total keyword replies served by this bot (v1.1.32): the sum
+    of bot["keyword_hits"] — every keyword firing counts once, so
+    it is the total, while top_keyword is only the single busiest
+    one. A missing or damaged keyword_hits reads as 0 — old bots
+    read as 0 too. Pure — no new stored field."""
+    hits = bot.get("keyword_hits") or {}
+    if not isinstance(hits, dict):
+        return 0
+    return sum(n for n in hits.values() if isinstance(n, int) and n > 0)
 
 
 def welcome_buttons(bot: dict) -> list:
@@ -7339,6 +7463,9 @@ def customcmds_kb(bot):
         rows.append([_btn(f"✏️ {name[:25]}", f"cmdedit:{bot['id']}:{i}"),
                      _btn("❌", f"cmddel:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add command", f"cmdadd:{bot['id']}")])
+    # (v1.1.32) Export the custom commands as a .txt file.
+    rows.append([_btn("📤 Commands export karo",
+                      f"cmdexp:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -7383,6 +7510,9 @@ def keywords_kb(bot):
     # (v1.1.31) Clear all keywords at once (confirm screen first).
     rows.append([_btn("🧹 Saare keywords saaf karo",
                       f"kwclear:{bot['id']}")])
+    # (v1.1.32) Export the keywords as a .txt file.
+    rows.append([_btn("📤 Keywords export karo",
+                      f"kwexp:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -7449,9 +7579,14 @@ def schedules_kb(bot):
     callback limit), plus Add. (v1.1.23) Each schedule also gets a
     Pause/Resume toggle button showing its current state.
     (v1.1.24) Each schedule also gets an "Abhi bhejo" button that
-    sends it right now (with a Confirm step)."""
+    sends it right now (with a Confirm step). (v1.1.32) Rows are
+    shown earliest time first (sorted_schedule_indices) — the
+    callback data still carries the STORED index, so every button
+    keeps addressing the same schedule."""
     rows = []
-    for i, sched in enumerate(bot.get("schedules", []) or []):
+    scheds = bot.get("schedules", []) or []
+    for i in sorted_schedule_indices(bot):
+        sched = scheds[i]
         if isinstance(sched, dict):
             rows.append([_btn(
                 f"❌ {sched.get('time', '?')} — "
@@ -7920,7 +8055,10 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         if not scheds:
             text += ("Abhi koi schedule nahi hai. Add karo — bot roz us "
                      "time pe ye message apne users ko bhejega.")
-        for sched in scheds:
+        # (v1.1.32) Earliest time first — same order as the
+        # keyboard below, so each line sits above its buttons.
+        for i in sorted_schedule_indices(bot):
+            sched = scheds[i]
             if isinstance(sched, dict):
                 # (v1.1.23) Each schedule shows its paused/active state.
                 # (v1.1.25) And its repeat (Daily / Weekdays / Weekend).
@@ -10387,6 +10525,71 @@ def register_master_handlers(app: Client):
                     await query.message.edit_text(
                         f"❌ Export nahi ho paya — {exc}",
                         reply_markup=bstats_kb(bot),
+                    )
+                return
+            # -- v1.1.32: per-bot keywords export (text file) --------
+            if data.startswith("kwexp:"):
+                bot_id = data[len("kwexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                kws = bot.get("keywords", {}) or {}
+                if not kws:
+                    await query.message.edit_text(
+                        "Pehle se koi keyword nahi hai 🙂",
+                        reply_markup=keywords_kb(bot),
+                    )
+                    return
+                body = build_keywords_export_text(bot)
+                filename = f"{bot.get('name')}-keywords.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Keywords** "
+                            f"({len(kws)} keywords)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"keywords export bheja ({len(kws)} keywords)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=keywords_kb(bot),
+                    )
+                return
+            # -- v1.1.32: per-bot custom-commands export (text file) -
+            if data.startswith("cmdexp:"):
+                bot_id = data[len("cmdexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                cmds = bot.get("custom_commands", {}) or {}
+                if not cmds:
+                    await query.message.edit_text(
+                        "Abhi koi custom command nahi hai 🙂",
+                        reply_markup=customcmds_kb(bot),
+                    )
+                    return
+                body = build_custom_commands_export_text(bot)
+                filename = f"{bot.get('name')}-commands.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Custom commands** "
+                            f"({len(cmds)} commands)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              "custom commands export bheja "
+                              f"({len(cmds)} commands)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=customcmds_kb(bot),
                     )
                 return
             # -- v1.1.10: per-bot user block/unblock -----------------

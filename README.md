@@ -1,7 +1,57 @@
-# Bot Creater v1.1.31 🤖
+# Bot Creater v1.1.32 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.32 — /motivate rotation, schedule list sorted by time, keywords export, custom-commands export, Stats total keyword replies (2026-12-09)
+
+Cycle 28 of the 30-min improvement loop.
+
+- **💪 /motivate rotation** — Motivation template pehle se tha, lekin
+  uska `/motivate` ek hi fixed text tha. Ab `/motivate` 5 fixed
+  motivational lines me se ek dikhata hai — har /motivate pe agli
+  line (message count se rotate, Movie Bot ke /movie aur Tech Bot ke
+  /tech ki tarah). Naye Motivation Bot ko `motivation_lines` list
+  milti hai; doosra template lagane pe list clear ho jati hai, to
+  /motivate galat bot pe kabhi rotate nahi karta. Purane bots ke
+  liye backfill `[]` hota hai (unka fixed /motivate text waise hi
+  chalta hai); export/import me round-trip karta hai.
+- **⏰ Schedule list time ke hisaab se sorted** — Schedules screen
+  ab sabse pehle time pe dikhata hai (09:30, 12:00, 18:00 — add karne
+  ke order pe nahi). Text list aur uske neeche wale buttons ek hi
+  order share karte hain, aur har button abhi bhi usi schedule ko
+  point karta hai (callback me stored index rehta hai — Pause,
+  Abhi bhejo, Edit, Copy, Repeat, Target sab waise hi kaam karte
+  hain). Galat time wala schedule list me sabse aakhir me aata hai.
+  Owner Panel ka "Saare schedules" overview bhi time, phir bot name
+  se sorted hai.
+- **📤 Keywords export karo** — Keywords screen me naya button:
+  bot ke saare keywords `.txt` file ke roop me bhejta hai — ek line
+  per keyword, `keyword → reply` (alphabetical order, Keywords
+  screen jaisa hi; multi-reply keyword ki replies ` | ` se judi
+  hoti hain). Koi keyword pehle se na ho to polite "Pehle se koi
+  keyword nahi hai 🙂" milta hai aur koi file nahi bhejta.
+- **📤 Commands export karo** — Custom commands screen me naya
+  button: bot ke saare custom commands `.txt` file ke roop me bhejta
+  hai — ek line per command, `/cmd → reply` (alphabetical order).
+  Koi custom command pehle se na ho to polite "Abhi koi custom
+  command nahi hai 🙂" milta hai aur koi file nahi bhejta.
+- **📊 Stats — Total keyword replies** — Stats screen aur stats
+  export file me nayi line: "Keyword replies: N" — `keyword_hits`
+  ka sum (har keyword kitni baar chala). "Top keyword" sirf sabse
+  busy keyword batata tha; ye total batata hai. Koi naya field nahi
+  — purane bots 0 padhte hain.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 me se 3 items
+  pehle se bane hue the — Motivation template (fixed /motivate ke
+  saath), "Weekend" schedule repeat (picker + loop + next-run) aur
+  About text editor (My Bots → About + `/about` + /start About
+  button) — isliye inke duplicate nahi banaye gaye. "AI Hindi only"
+  toggle bhi duplicate nikla: v1.1.7 ka AI language picker pehle se
+  Hindi deta hai jo system prompt me Hindi instruction jodta hai
+  (tone + custom prompt ke saath) — doosra toggle do controls ek hi
+  kaam ke liye ban jata, isliye nahi banaya. Backup list ka "Stats
+  top command" bhi pehle se maujood tha (`cmd_counts` + Stats
+  "Top commands").
 
 ## v1.1.31 — Tech Bot template, schedule repeat "Monthly", Stats new users this week, schedule target picker, per-bot clear-all keywords (2026-12-09)
 
