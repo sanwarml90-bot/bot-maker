@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.44"
+VERSION = "1.1.45"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -93,6 +93,15 @@ MAX_CUSTOM_COMMANDS_PER_BOT = 10
 MAX_CUSTOM_COMMAND_REPLY_LEN = 300
 MAX_AI_FALLBACK_LEN = 300
 MAX_ABOUT_LEN = 300
+# v1.1.45 limits: child-bot /remind — minutes range, reminder text,
+# active reminders per user per bot, and how long an overdue
+# reminder stays before the 60s tick prunes it as expired.
+MAX_REMINDERS_PER_USER = 5
+REMINDER_MIN_MINUTES = 1
+REMINDER_MAX_MINUTES = 1440
+MAX_REMINDER_TEXT_LEN = 300
+REMINDER_EXPIRY_HOURS = 24
+MAX_REMINDERS_PER_BOT = 100
 # v1.1.24 limits: owner broadcast templates kept, max chars each.
 MAX_BROADCAST_TEMPLATES = 3
 MAX_BROADCAST_TEMPLATE_LEN = 500
@@ -494,6 +503,25 @@ NATURE_FACTS = [
     "🌧️ Baarish ki khushboo ka naam hai Petrichor — sookhi mitti par pehli boond girte hi ye mehak uthti hai! 💧",
     "🦋 Titli ke pankhon par rang nahi hota — chhote-chhote kanon se roshni aise murti hai ki rang dikhta hai! ✨",
     "🌊 Samundar duniya ki aadhi se zyada oxygen banata hai — pedon se bhi zyada! 🐠",
+]
+# v1.1.45: fixed fitness tips for the Fitness Bot template —
+# /workout rotates through these (by message count), like /nature
+# rotates through NATURE_FACTS. FITNESS_TIPS[0] is the same tip
+# the welcome text mentions (paani — 8 glass), so the first
+# /workout matches the greeting. NOTE: the Health Bot template
+# (v1.1.26) already covers sehat tips (/workout + keywords sehat
+# / health / exercise / yoga) — this Fitness Bot is NOT a rebuild
+# of it: it covers workouts + diet (new keywords fitness / diet /
+# workout, new /tip command, new FITNESS_TIPS list). /workout is
+# the shared rotating command — it reads health_tips first and
+# falls back to fitness_tips (see route_child_message), so a
+# Fitness bot rotates its own list and a Health bot keeps its own.
+FITNESS_TIPS = [
+    "💪 Fitness tip: Roz 8 glass paani piyo — paani muscles ko fresh rakhta hai aur thakan door karta hai! 🥤",
+    "🏃 Fitness tip: Roz 30 minute tez chalo — dil mazboot hota hai aur wazan bhi control me rehta hai! 👟",
+    "🧘 Fitness tip: Subah 10 minute stretching karo — body flexible rehti hai aur dard kam hota hai! 🤸",
+    "🥗 Fitness tip: Khane me hari sabzi aur daal zaroor rakho — protein se muscles bante hain! 🍲",
+    "😴 Fitness tip: Roz 7–8 ghante ki neend lo — neend me hi muscles recover hote hain! 🛌",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1706,6 +1734,74 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["nature_facts"] = [f for f in nfacts
                                if isinstance(f, str) and f.strip()]
+    # (v1.1.45): fixed fitness-tip list for the Fitness Bot
+    # template — same shape as nature_facts above.
+    ftips = bot.get("fitness_tips")
+    if not isinstance(ftips, list):
+        bot["fitness_tips"] = []
+    else:
+        bot["fitness_tips"] = [t for t in ftips
+                               if isinstance(t, str) and t.strip()]
+    # (v1.1.45): group first-seen dates — bot["group_first_seen"]
+    # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
+    # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
+    # same as per_group_msgs below); a damaged dict is reset to
+    # empty (only negative-int keys with valid dates survive, and
+    # entries older than 30 days are dropped — the map never
+    # grows stale); pre-v1.1.45 bots start empty (their old
+    # groups stay in bot["groups"] only, never dated).
+    gfs = bot.get("group_first_seen")
+    if not isinstance(gfs, dict):
+        bot["group_first_seen"] = {}
+    else:
+        cutoff = (datetime.strptime(today_ist_str(), "%Y-%m-%d").date()
+                  - timedelta(days=30)).isoformat()
+        clean_gfs = {}
+        for gid, d in gfs.items():
+            try:
+                gid_int = int(gid)
+            except (TypeError, ValueError):
+                continue
+            if gid_int < 0 and isinstance(d, str) \
+                    and re.match(r"^\d{4}-\d{2}-\d{2}$", d) \
+                    and d >= cutoff:
+                clean_gfs[str(gid_int)] = d
+        bot["group_first_seen"] = clean_gfs
+    # (v1.1.45): child-bot reminders — bot["reminders"] is a list
+    # of {"user_id": int, "text": str, "due_iso": str (UTC),
+    # "id": str}. A damaged list is reset to empty; damaged
+    # entries are dropped (bad user id, empty text, unparseable
+    # due date, missing id); the list is capped at
+    # MAX_REMINDERS_PER_BOT (oldest first out). Pre-v1.1.45 bots
+    # start empty.
+    rems = bot.get("reminders")
+    if not isinstance(rems, list):
+        bot["reminders"] = []
+    else:
+        clean_rems = []
+        for r in rems:
+            if not isinstance(r, dict):
+                continue
+            if not isinstance(r.get("user_id"), int):
+                continue
+            if not isinstance(r.get("text"), str) \
+                    or not r["text"].strip():
+                continue
+            if not isinstance(r.get("due_iso"), str):
+                continue
+            try:
+                datetime.fromisoformat(r["due_iso"])
+            except ValueError:
+                continue
+            if not isinstance(r.get("id"), str) or not r["id"]:
+                continue
+            clean_rems.append({
+                "user_id": r["user_id"],
+                "text": r["text"][:MAX_REMINDER_TEXT_LEN],
+                "due_iso": r["due_iso"],
+                "id": r["id"],
+            })
+        bot["reminders"] = clean_rems[-MAX_REMINDERS_PER_BOT:]
     # (v1.1.43): per-group message counts — bot["per_group_msgs"]
     # is {"<chat_id>": count} for GROUP messages only (the
     # "Sabse active group" stat). NOTE: bot["group_msgs"] is
@@ -2027,6 +2123,50 @@ BROADCAST_TARGETS = {
     "no_bots": "🆕 Users with no bots",
     "one_bot": "🤖 Ek bot ke users",
 }
+
+
+def owner_broadcast_group_total(store: Store, bot_id: str = None) -> int:
+    """Total tracked groups for an owner broadcast preview
+    (v1.1.45): every child bot's bot["groups"] added up — or just
+    the one picked bot's groups when bot_id is given (the
+    "one_bot" target). The broadcast itself goes to USERS only;
+    the groups total is context (how many group chats this owner's
+    bots are in), never recipients. Pure."""
+    total = 0
+    bots = store.data.get("bots", {}).values()
+    for b in bots:
+        if not isinstance(b, dict):
+            continue
+        if bot_id is not None and b.get("id") != bot_id:
+            continue
+        total += len(bot_group_ids(b))
+    return total
+
+
+def owner_broadcast_preview_text(store: Store, target: str,
+                                 bot_id: str, body: str) -> str:
+    """The Owner Panel broadcast preview (v1.1.45): the exact text
+    plus the target counts — users who will get it AND groups
+    (context only, the broadcast goes to users). One shared
+    builder for all three preview sites (typed text, template
+    use, template save), so they can never drift apart. Pure —
+    the caller still sends it (edit or reply)."""
+    recipients = broadcast_recipients(store, target, bot_id=bot_id)
+    if target == "one_bot":
+        bot = store.get_bot(bot_id) if bot_id else None
+        label = (f"Ek bot ke users ({bot.get('name')} — "
+                 f"{len(recipients)} users)") if bot \
+            else "Ek bot ke users"
+    else:
+        label = BROADCAST_TARGETS.get(target, "All users")
+    groups = owner_broadcast_group_total(store, bot_id=bot_id)
+    return (
+        f"📣 **Broadcast preview** ({label})\n\n"
+        f"{(body or '')[:500]}\n\n"
+        f"👥 Users: {len(recipients)}\n"
+        f"💬 Groups (bots me): {groups}\n\n"
+        "Bhejun?"
+    )
 
 
 # Per-bot broadcast target labels (v1.1.17 "all"/"active",
@@ -2997,6 +3137,66 @@ TEMPLATES = {
             "nature_facts": NATURE_FACTS,
         },
     },
+    # (v1.1.45) Fitness Bot — 37th template, same fixed-reply shape
+    # as the Nature Bot (v1.1.44): AI chat OFF, one fixed /workout
+    # text, a fixed /tip text, /about, fitness keywords. /workout
+    # rotates through the fixed FITNESS_TIPS list by msg_count (the
+    # shared /workout branch falls back to fitness_tips when the
+    # bot has no health_tips — see route_child_message), so
+    # FITNESS_TIPS[0] is the /workout command text AND the tip the
+    # welcome mentions (paani — 8 glass). NOTE: the Health Bot
+    # (v1.1.26) already covers sehat tips — this is NOT a rebuild
+    # of it (new keywords fitness / diet / workout, new /tip
+    # command, new FITNESS_TIPS list).
+    "fitness": {
+        "label": "💪 Fitness Bot",
+        "desc": "Workout aur diet tips",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 💪 Main tumhara Fitness bot hoon — workout, exercise, yoga aur diet — fit rehne ke saare tips yahin milege! Pehli tip: 💪 Fitness tip: Roz 8 glass paani piyo — paani muscles ko fresh rakhta hai aur thakan door karta hai! 🥤 Agli tip chahiye to /workout likho, aur diet tip ke liye /tip likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 💪 Main tumhara Fitness bot hoon — workout, exercise, yoga aur diet — fit rehne ke saare tips yahin milege! Pehli tip: 💪 Fitness tip: Roz 8 glass paani piyo — paani muscles ko fresh rakhta hai aur thakan door karta hai! 🥤 Agli tip chahiye to /workout likho, aur diet tip ke liye /tip likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/workout — fitness tip\n/tip — diet tip\n/about — bot ke baare me\n\nKeywords: exercise, yoga, fitness, diet, workout", "buttons": []},
+                "/workout": {"text": FITNESS_TIPS[0], "buttons": []},
+                "/tip": {"text": "🥗 Diet tip:\n\nHar meal me ek protein cheez rakho — daal, dahi, paneer ya ande. Protein se muscles bante hain aur bhookh bhi der tak nahi lagti 🙂\n\nAur fitness tip chahiye to /workout likho!", "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Fit rehne ke workout aur diet tips yahin milege!", "buttons": []},
+            },
+            "keywords": {
+                "exercise": "💪 Exercise ki tip chahiye? /workout likho — roz ki ek tip milegi!",
+                "yoga": "🧘 Yoga se tan-man dono fit rehte hain — /workout likho, aaj ki tip suno!",
+                "fitness": "💪 Fitness ki baat hai? /workout likho — aaj ki fitness tip milegi!",
+                "diet": "🥗 Diet ki tip chahiye? /tip likho — khane ki sahi tip milegi!",
+                "workout": "🏋️ Workout ki tip chahiye? /workout likho — aaj ki tip milegi!",
+            },
+            "fitness_tips": FITNESS_TIPS,
+        },
+    },
+    # (v1.1.45) Countdown Bot — 38th template, same fixed-reply
+    # shape as the other simple templates: AI chat OFF, one fixed
+    # /countdown text, /about, countdown keywords. NO real date
+    # math — the countdown text is a static example, like the
+    # other templates' fixed texts (the owner edits it for their
+    # own event). /countdown is served from the commands dict,
+    # not a rotating built-in.
+    "countdown": {
+        "label": "⏳ Countdown Bot",
+        "desc": "Event ka countdown",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! ⏳ Main tumhara Countdown bot hoon — kisi bhi event, party ya khaas din ka countdown yahin milega! Pehla countdown: 🎉 Diwali me sirf 10 din baaki hain — taiyaari shuru karo! 🪔 Apne event ka countdown dekhne ke liye /countdown likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! ⏳ Main tumhara Countdown bot hoon — kisi bhi event, party ya khaas din ka countdown yahin milega! Pehla countdown: 🎉 Diwali me sirf 10 din baaki hain — taiyaari shuru karo! 🪔 Apne event ka countdown dekhne ke liye /countdown likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/countdown — event ka countdown\n/about — bot ke baare me\n\nKeywords: countdown, event, party", "buttons": []},
+                "/countdown": {"text": "⏳ Countdown:\n\n🎉 Diwali me sirf 10 din baaki hain!\n\nApne event ka countdown chahiye to 'countdown' likho 🙂", "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Kisi bhi event ka countdown yahin milega!", "buttons": []},
+            },
+            "keywords": {
+                "countdown": "⏳ Countdown dekhna hai? /countdown likho — event ka countdown milega!",
+                "event": "🎉 Event ka countdown chahiye? /countdown likho!",
+                "party": "🎊 Party ka countdown chahiye? /countdown likho — kitne din baaki hain, pata chalega!",
+            },
+        },
+    },
 }
 
 
@@ -3103,6 +3303,13 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /nature never rotates on a bot
     # that was re-templated away from Nature Bot.
     bot["nature_facts"] = list(patch.get("nature_facts", []))
+    # v1.1.45: same for the Fitness template's fixed tip list — any
+    # other template clears it, so /workout never rotates the
+    # fitness list on a bot that was re-templated away from
+    # Fitness Bot. (The /workout branch reads health_tips first,
+    # fitness_tips second — clearing both on re-template keeps a
+    # bot on exactly one list.)
+    bot["fitness_tips"] = list(patch.get("fitness_tips", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3867,6 +4074,10 @@ def help_text(bot: dict) -> str:
     # v1.1.18: /id is a built-in child command for every bot (own
     # Telegram id), so it is listed too.
     cmds.add("/id")
+    # v1.1.45: /remind + /reminders are built-in child commands
+    # for every bot (DM reminders), so they are listed too.
+    cmds.add("/remind")
+    cmds.add("/reminders")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -4309,6 +4520,60 @@ def new_users_week_total(bot: dict) -> int:
     return sum(n for n in hist.values() if isinstance(n, int))
 
 
+def record_group_first_seen(bot: dict, chat_id: int, now=None) -> None:
+    """Stamp the FIRST sighting of a group chat (v1.1.45) in
+    bot["group_first_seen"]: {"<group_id>": "YYYY-MM-DD"} (IST
+    date, string keys like per_group_msgs — JSON-safe). Only the
+    first sighting stamps — a group already in the map keeps its
+    original date. Entries older than 30 days are pruned on
+    every call, so the map never grows stale. Called from the
+    child _route at the same point as record_bot_group — only
+    counted group messages reach there, so quiet-hours /
+    banned-word / blocked / private-mode group messages never
+    stamp it. Pure — the caller saves the bot."""
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        return
+    hist = bot.get("group_first_seen")
+    if not isinstance(hist, dict):
+        hist = bot["group_first_seen"] = {}
+    today = today_ist_str(now)
+    cutoff = (datetime.strptime(today, "%Y-%m-%d").date()
+              - timedelta(days=30)).isoformat()
+    clean = {k: v for k, v in hist.items()
+             if isinstance(v, str)
+             and re.match(r"^\d{4}-\d{2}-\d{2}$", v)
+             and v >= cutoff}
+    key = str(chat_id)
+    if key not in clean:
+        clean[key] = today
+    bot["group_first_seen"] = clean
+
+
+def new_groups_week_total(bot: dict, now=None) -> int:
+    """Groups first seen in the last 7 days (v1.1.45): the count
+    of bot["group_first_seen"] entries whose IST date is today
+    or one of the 6 days before it — the mirror of
+    new_users_week_total, but for groups (a date map, not a
+    count map, so each group counts once). A bot with no history
+    reads as 0. Pure — computed, no new counting anywhere."""
+    hist = bot.get("group_first_seen") or {}
+    if not isinstance(hist, dict):
+        return 0
+    today = datetime.strptime(today_ist_str(now), "%Y-%m-%d").date()
+    n = 0
+    for d in hist.values():
+        if not isinstance(d, str):
+            continue
+        try:
+            seen = datetime.strptime(d, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        delta = (today - seen).days
+        if 0 <= delta < 7:
+            n += 1
+    return n
+
+
 def msgs_last_7d_total(bot: dict) -> int:
     """Messages this bot got in the last 7 stored days (v1.1.33):
     the sum of bot["msg_history"] — the rolling 7-day total, NOT
@@ -4364,6 +4629,9 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.31) New users this week — same value as the Stats
         # screen (sum of the stored 7 days).
         f"Is hafte naye users: {new_users_week_total(bot)}",
+        # (v1.1.45) New groups this week — same value as the Stats
+        # screen (groups first seen in the last 7 days).
+        f"Is hafte naye groups: {new_groups_week_total(bot)}",
         # (v1.1.42) New users this month — same value as the Stats
         # screen (the current month's monthly_new_users count).
         f"Is mahine naye users: {monthly_new_users_count(bot)}",
@@ -5709,6 +5977,10 @@ def record_bot_message(bot: dict, text: str, now=None,
         # message, not a counted command.
         if cmd == "/time":
             return
+        # (v1.1.45) /remind + /reminders are the same kind of
+        # utility — a message, never a counted command.
+        if cmd in ("/remind", "/reminders"):
+            return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
         if isinstance(counts, dict):
@@ -5824,6 +6096,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         # (v1.1.31) New users this week — sum of the stored 7 days.
         f"Is hafte naye users: {new_users_week_total(bot)}\n"
+        # (v1.1.45) New groups this week — groups first seen in
+        # the last 7 days, same value as the stats export.
+        f"Is hafte naye groups: {new_groups_week_total(bot)}\n"
         # (v1.1.42) New users this month — the current month's
         # count from monthly_new_users, same value as the export.
         f"Is mahine naye users: {monthly_new_users_count(bot)}\n"
@@ -6137,6 +6412,9 @@ def clear_bot_groups(store: Store, bot: dict) -> int:
     groups = bot.get("groups", []) or []
     n = len(groups) if isinstance(groups, list) else 0
     bot["groups"] = []
+    # (v1.1.45) The first-seen dates go with the list — the groups
+    # re-track (and re-stamp) on the next counted group message.
+    bot["group_first_seen"] = {}
     store.set_bot(bot)
     return n
 
@@ -6160,6 +6438,11 @@ def remove_bot_group(store: Store, bot: dict, group_id: int) -> bool:
     if not isinstance(groups, list) or group_id not in groups:
         return False
     bot["groups"] = [g for g in groups if g != group_id]
+    # (v1.1.45) The removed group's first-seen date goes too — it
+    # re-stamps if the group is re-tracked later.
+    gfs = bot.get("group_first_seen")
+    if isinstance(gfs, dict):
+        gfs.pop(str(group_id), None)
     store.set_bot(bot)
     return True
 
@@ -7397,6 +7680,253 @@ async def run_daily_report_tick(store: Store, now=None) -> int:
     return sent
 
 
+# --------------------------------------------------------------------------
+# v1.1.45 — child-bot /remind: a user in a DM asks the child bot to
+# remind them later. Reminders live on the bot (bot["reminders"]) and
+# are delivered by the existing 60s loop (run_reminder_tick, called
+# from schedule_loop) — no new thread, no new loop.
+# --------------------------------------------------------------------------
+
+def _as_utc_dt(now=None):
+    """A `now` arg as an aware UTC datetime (v1.1.45): None = right
+    now, a naive datetime reads as UTC, an epoch float reads as
+    UTC. Same convention as run_schedule_tick. Pure."""
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, datetime):
+        return now if now.tzinfo is not None \
+            else now.replace(tzinfo=timezone.utc)
+    return datetime.fromtimestamp(now, timezone.utc)
+
+
+def _reminder_due_dt(rem: dict):
+    """One reminder's due time as an aware UTC datetime, or None
+    when the stored due_iso is missing/damaged (v1.1.45). A naive
+    stored value reads as UTC. Pure."""
+    if not isinstance(rem, dict):
+        return None
+    raw = rem.get("due_iso")
+    if not isinstance(raw, str):
+        return None
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None \
+        else dt.replace(tzinfo=timezone.utc)
+
+
+def parse_remind_text(text: str) -> tuple:
+    """Parse "/remind <minutes> <text>" (v1.1.45): minutes must be
+    an int in REMINDER_MIN_MINUTES–REMINDER_MAX_MINUTES, text
+    1–MAX_REMINDER_TEXT_LEN chars. The @botname mention (if any)
+    is part of the first token, so it never leaks into the
+    reminder. Returns (ok, minutes_or_None, text_or_error) —
+    the same (ok, ...) shape as parse_feedback_text. Pure."""
+    parts = (text or "").strip().split(None, 2)
+    if len(parts) < 3 \
+            or parts[0].split("@")[0].lower() != "/remind":
+        return False, None, (
+            "Usage: /remind <minutes> <text>\n"
+            "Jaise: /remind 30 paani peena")
+    try:
+        minutes = int(parts[1])
+    except ValueError:
+        return False, None, (
+            "Minutes number me likho — jaise /remind 30 paani "
+            "peena 🙂")
+    if minutes < REMINDER_MIN_MINUTES \
+            or minutes > REMINDER_MAX_MINUTES:
+        return False, None, (
+            f"Minutes {REMINDER_MIN_MINUTES}–{REMINDER_MAX_MINUTES} "
+            "ke beech likho 🙂")
+    rtext = parts[2].strip()
+    if not rtext:
+        return False, None, (
+            "Reminder text khaali hai — /remind 30 paani peena 🙂")
+    if len(rtext) > MAX_REMINDER_TEXT_LEN:
+        return False, None, (
+            f"Reminder text bahut lamba hai ({len(rtext)} chars) — "
+            f"max {MAX_REMINDER_TEXT_LEN} chars.")
+    return True, minutes, rtext
+
+
+def prune_bot_reminders(bot: dict, now=None) -> int:
+    """Drop damaged + expired reminders (v1.1.45): an entry is
+    expired when its due time is more than REMINDER_EXPIRY_HOURS
+    in the past — a day-late reminder is useless, and an OFF
+    bot's reminders must not pile up. Damaged entries (bad user
+    id, empty text, unparseable due, missing id) go too. Returns
+    how many were dropped. Pure — the caller saves the bot."""
+    now_dt = _as_utc_dt(now)
+    expiry = now_dt - timedelta(hours=REMINDER_EXPIRY_HOURS)
+    rems = bot.get("reminders") or []
+    if not isinstance(rems, list):
+        bot["reminders"] = []
+        return 0
+    kept = []
+    for r in rems:
+        if not isinstance(r, dict):
+            continue
+        if not isinstance(r.get("user_id"), int):
+            continue
+        if not isinstance(r.get("text"), str) or not r["text"].strip():
+            continue
+        due = _reminder_due_dt(r)
+        if due is None or due < expiry:
+            continue
+        if not isinstance(r.get("id"), str) or not r["id"]:
+            continue
+        kept.append(r)
+    dropped = len(rems) - len(kept)
+    if dropped:
+        bot["reminders"] = kept
+    return dropped
+
+
+def add_bot_reminder(bot: dict, user_id: int, minutes: int,
+                     text: str, now=None) -> tuple:
+    """Add one reminder for a user (v1.1.45): at most
+    MAX_REMINDERS_PER_USER active ones per user per bot — expired
+    ones are pruned first, so a user with 5 stale reminders can
+    still add a new one. Stores {"user_id", "text", "due_iso"
+    (UTC ISO), "id"} on bot["reminders"] (capped at
+    MAX_REMINDERS_PER_BOT overall, oldest first out). Pure — the
+    caller saves the bot (the child _route saves after routing).
+    Returns (ok, message)."""
+    now_dt = _as_utc_dt(now)
+    prune_bot_reminders(bot, now=now_dt)
+    mine = [r for r in (bot.get("reminders") or [])
+            if isinstance(r, dict) and r.get("user_id") == user_id]
+    if len(mine) >= MAX_REMINDERS_PER_USER:
+        return False, (
+            f"Max {MAX_REMINDERS_PER_USER} reminders ek saath — "
+            "pehle koi cancel karo (/reminders)")
+    ids = {r.get("id") for r in (bot.get("reminders") or [])
+           if isinstance(r, dict)}
+    rid = "%08x" % random.getrandbits(32)
+    while rid in ids:
+        rid = "%08x" % random.getrandbits(32)
+    rems = bot.setdefault("reminders", [])
+    rems.append({
+        "user_id": user_id,
+        "text": (text or "").strip()[:MAX_REMINDER_TEXT_LEN],
+        "due_iso": (now_dt + timedelta(minutes=minutes)).isoformat(),
+        "id": rid,
+    })
+    if len(rems) > MAX_REMINDERS_PER_BOT:
+        del rems[:len(rems) - MAX_REMINDERS_PER_BOT]
+    return True, (
+        f"⏰ Reminder set: {(text or '').strip()} — {minutes} min "
+        "baad bhejunga 🙂")
+
+
+def list_user_reminders(bot: dict, user_id: int,
+                        now=None) -> list:
+    """The user's ACTIVE reminders (v1.1.45): due in the future
+    (or due right now — the tick has not fired yet), soonest
+    first. Expired ones are pruned first. Pure — the caller
+    saves the bot when anything was pruned."""
+    now_dt = _as_utc_dt(now)
+    prune_bot_reminders(bot, now=now_dt)
+    mine = [r for r in (bot.get("reminders") or [])
+            if isinstance(r, dict) and r.get("user_id") == user_id
+            and _reminder_due_dt(r) is not None]
+    mine.sort(key=_reminder_due_dt)
+    return mine
+
+
+def reminders_list_text(bot: dict, user_id: int, now=None) -> str:
+    """The /reminders reply text (v1.1.45): each active reminder
+    with minutes left, soonest first; "Koi reminder nahi hai 🙂"
+    when there are none. Pure."""
+    rems = list_user_reminders(bot, user_id, now=now)
+    if not rems:
+        return "Koi reminder nahi hai 🙂"
+    now_dt = _as_utc_dt(now)
+    lines = ["⏰ Tumhare reminders:"]
+    for i, r in enumerate(rems, 1):
+        due = _reminder_due_dt(r)
+        mins = max(0, int((due - now_dt).total_seconds() // 60)) \
+            if due is not None else 0
+        lines.append(f"{i}. {r['text']} — {mins} min me")
+    return "\n".join(lines)
+
+
+def reminders_markup(bot: dict, user_id: int, now=None):
+    """Cancel buttons for /reminders (v1.1.45): one "❌ <text>"
+    button per active reminder, callback "remindcancel:<id>"
+    (well under the 64-byte callback limit). None when there are
+    no active reminders. Pure."""
+    rems = list_user_reminders(bot, user_id, now=now)
+    if not rems:
+        return None
+    rows = [[InlineKeyboardButton(
+        f"❌ {(r.get('text') or '')[:20]}",
+        callback_data=f"remindcancel:{r['id']}")] for r in rems]
+    return InlineKeyboardMarkup(rows)
+
+
+def cancel_bot_reminder(store: Store, bot: dict, user_id: int,
+                        rid: str) -> tuple:
+    """Cancel one reminder (v1.1.45): only the user who set it can
+    cancel it (the callback handler passes query.from_user.id),
+    so one user can never cancel another's reminder. Returns
+    (ok, message). Saves."""
+    rems = bot.get("reminders") or []
+    for r in rems:
+        if isinstance(r, dict) and r.get("id") == rid \
+                and r.get("user_id") == user_id:
+            bot["reminders"] = [x for x in rems if x is not r]
+            store.set_bot(bot)
+            return True, "Reminder hata diya ✅"
+    return False, "Reminder nahi mila 🙂"
+
+
+async def run_reminder_tick(store: Store, now=None) -> int:
+    """One reminder tick (v1.1.45): send every due reminder via
+    the child bot's own client (a DM to the user who set it),
+    then drop it. Runs inside the existing 60s loop — no new
+    thread, no new loop. An OFF bot's reminders never fire (same
+    as schedules); a bot whose client is not running is skipped
+    (not dropped) so the reminder is retried on a later tick. A
+    failed send is also kept, so the next tick retries it.
+    Expired + damaged entries are pruned on every tick, OFF bots
+    included. Returns how many reminders were sent."""
+    now_dt = _as_utc_dt(now)
+    sent = 0
+    for bot in store.data.get("bots", {}).values():
+        if not isinstance(bot, dict):
+            continue
+        changed = prune_bot_reminders(bot, now=now_dt) > 0
+        if not bot.get("on"):
+            if changed:
+                store.set_bot(bot)
+            continue
+        client = CHILD_CLIENTS.get(bot["id"])
+        if client is None:
+            if changed:
+                store.set_bot(bot)
+            continue
+        due = [r for r in (bot.get("reminders") or [])
+               if isinstance(r, dict)
+               and _reminder_due_dt(r) is not None
+               and _reminder_due_dt(r) <= now_dt]
+        for r in due:
+            try:
+                await client.send_message(
+                    r["user_id"], f"⏰ Reminder: {r['text']}")
+            except Exception:
+                continue
+            bot["reminders"] = [x for x in (bot.get("reminders") or [])
+                                if x is not r]
+            changed = True
+            sent += 1
+        if changed:
+            store.set_bot(bot)
+    return sent
+
+
 async def send_schedule_now(client, store: Store, bot: dict,
                             index: int) -> tuple:
     """Send one schedule's message RIGHT NOW (v1.1.24 — "Abhi bhejo"
@@ -7462,6 +7992,12 @@ async def schedule_loop(store: Store, interval: int = 60):
             await run_daily_report_tick(store)
         except Exception as exc:
             log.warning("daily report tick failed: %s", exc)
+        # (v1.1.45) Child-bot reminders ride the same 60s loop —
+        # their own try/except, same as the daily report.
+        try:
+            await run_reminder_tick(store)
+        except Exception as exc:
+            log.warning("reminder tick failed: %s", exc)
         await asyncio.sleep(interval)
 
 
@@ -7484,8 +8020,11 @@ _CUSTOM_CMD_RE = re.compile(r"^/[a-z0-9_]{1,31}$")
 # the default group rules, v1.1.14) is a built-in too — it was
 # already served before custom-command lookup, so reserving it
 # stops an owner adding a custom /rules that silently never fires.
+# (v1.1.45) /remind + /reminders (DM reminders, served for every
+# bot) are built-ins too, for the same reason.
 RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
-                     "/id", "/roll", "/time", "/rules")
+                     "/id", "/roll", "/time", "/rules",
+                     "/remind", "/reminders")
 
 
 def validate_custom_command_name(name: str):
@@ -8814,6 +9353,36 @@ def route_child_message(bot: dict, text: str, user_id: int,
             return {"text": fill_placeholders(
                         "📅 {date}\n🕐 {time} IST", now=now),
                     "buttons": None, "ai": False}
+        if cmd == "/remind":
+            # v1.1.45: /remind <minutes> <text> — DM only, the
+            # reminder fires from the existing 60s loop. In a
+            # group it is refused with a short notice (groups
+            # never get reminders). Never a counted command (see
+            # record_bot_message) — a utility like /id and /time.
+            # The add mutates bot["reminders"]; the child _route
+            # saves the bot after routing, like keyword hits.
+            if is_group:
+                return {"text": "⏰ Reminder sirf DM me set hota "
+                                "hai 🙂 Bot ko DM me /remind likho.",
+                        "buttons": None, "ai": False}
+            ok, minutes, res = parse_remind_text(text)
+            if not ok:
+                return {"text": res, "buttons": None, "ai": False}
+            ok, msg = add_bot_reminder(bot, user_id, minutes, res)
+            return {"text": msg, "buttons": None, "ai": False}
+        if cmd == "/reminders":
+            # v1.1.45: list the user's active reminders with a
+            # cancel button each (the "markup" key carries the
+            # callback keyboard — the child _route prefers it over
+            # the URL buttons). DM only — in a group there is
+            # nothing to list (reminders are DM-only). Never a
+            # counted command, like /remind.
+            if is_group:
+                return {"text": "⏰ Reminders sirf DM me hote hain 🙂",
+                        "buttons": None, "ai": False}
+            return {"text": reminders_list_text(bot, user_id),
+                    "buttons": None, "ai": False,
+                    "markup": reminders_markup(bot, user_id)}
         if cmd == "/joke":
             # v1.1.14: Joke Bot's /joke rotates through the bot's
             # fixed joke list (by message count — every /joke is a
@@ -8900,8 +9469,16 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # /workout is a message, so consecutive /workouts
             # differ). A bot with no tip list falls through to its
             # /workout command text.
+            # (v1.1.45) Fitness Bot shares /workout: a bot with no
+            # health_tips rotates its fitness_tips instead — a
+            # Fitness bot rotates FITNESS_TIPS, a Health bot keeps
+            # HEALTH_TIPS (apply_template clears the other list,
+            # so a bot never has both).
             tips = [t for t in (bot.get("health_tips") or [])
                     if isinstance(t, str) and t.strip()]
+            if not tips:
+                tips = [t for t in (bot.get("fitness_tips") or [])
+                        if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
                 return {"text": tips[idx],
@@ -10775,12 +11352,16 @@ def panel_bot_kb(bot):
 
 
 def broadcast_confirm_kb():
+    """Owner Panel broadcast confirm keyboard (v1.1.45): "Bhejo"
+    sends (bc_send — the sending code is unchanged), "Radd karo"
+    cancels (bc_cancel — sends nothing). The callbacks are the
+    same as before, only the labels changed."""
     return InlineKeyboardMarkup([
-        [_btn("✅ Haan, sabko bhejo", "bc_send")],
+        [_btn("✅ Bhejo", "bc_send")],
         # (v1.1.24) Save this draft as a broadcast template — the
         # preview stays, so the owner can still send it after saving.
         [_btn("📝 Template save karo", "bc_tpl_save")],
-        [_btn("❌ Cancel", "bc_cancel")],
+        [_btn("❌ Radd karo", "bc_cancel")],
     ])
 
 
@@ -11884,10 +12465,30 @@ def _register_child_handlers(client: Client, bot_id: str):
         # (v1.1.18) The /start quick buttons — About / Help /
         # Feedback. The reply text comes from the pure helper, so
         # the routing is unit-testable without the network.
+        # (v1.1.45) The /reminders cancel buttons —
+        # "remindcancel:<id>" — cancel only the tapping user's own
+        # reminder, then refresh the list message in place.
         bot = store.get_bot(bot_id)
         if not bot or not bot.get("on"):
             return
-        reply = child_quick_button_reply(bot, query.data or "")
+        data = query.data or ""
+        if data.startswith("remindcancel:"):
+            rid = data[len("remindcancel:"):]
+            user_id = getattr(getattr(query, "from_user", None),
+                              "id", None)
+            ok, msg = cancel_bot_reminder(store, bot, user_id, rid)
+            try:
+                await query.answer(msg)
+            except Exception:
+                pass
+            try:
+                await query.message.edit_text(
+                    reminders_list_text(bot, user_id),
+                    reply_markup=reminders_markup(bot, user_id))
+            except Exception:
+                pass
+            return
+        reply = child_quick_button_reply(bot, data)
         if reply is None:
             return
         try:
@@ -11968,6 +12569,10 @@ def _register_child_handlers(client: Client, bot_id: str):
             chat_id = getattr(getattr(msg, "chat", None), "id", None)
             if chat_id is not None:
                 record_bot_group(bot, chat_id)
+                # (v1.1.45) First sighting of this group — same
+                # call point as the user equivalent above, so
+                # only counted group messages stamp it.
+                record_group_first_seen(bot, chat_id)
         # v1.1.14: a first sighting today — count it in
         # daily_new_users (returning users are never double-counted:
         # is_new was checked before this upsert, and quiet-hours /
@@ -12122,12 +12727,17 @@ def _register_child_handlers(client: Client, bot_id: str):
             # stored URL buttons (group welcomes stay button-free).
             # (v1.1.20) The owner's welcome buttons go below the
             # quick buttons on a private /start, never replacing them.
-            if routed.get("start") and not _msg_is_group(msg):
-                markup = child_start_markup(
-                    routed.get("buttons"),
-                    welcome_buttons=welcome_buttons(bot))
-            else:
-                markup = markup_from_buttons(routed.get("buttons"))
+            # (v1.1.45) A routed "markup" (callback keyboard, e.g.
+            # /reminders cancel buttons) wins over both — only
+            # /reminders returns one.
+            markup = routed.get("markup")
+            if markup is None:
+                if routed.get("start") and not _msg_is_group(msg):
+                    markup = child_start_markup(
+                        routed.get("buttons"),
+                        welcome_buttons=welcome_buttons(bot))
+                else:
+                    markup = markup_from_buttons(routed.get("buttons"))
             await msg.reply_text(
                 routed["text"],
                 reply_markup=markup,
@@ -12610,8 +13220,6 @@ def register_master_handlers(app: Client):
                         recipients = broadcast_recipients(
                             store, target, bot_id=bot_id)
                         if target == "one_bot":
-                            bot = (store.get_bot(bot_id)
-                                   if bot_id else None)
                             if not recipients:
                                 sess["pending_broadcast"] = None
                                 sess["bc_target"] = "all"
@@ -12621,18 +13229,9 @@ def register_master_handlers(app: Client):
                                     reply_markup=panel_kb(),
                                 )
                                 return
-                            label = (
-                                f"Ek bot ke users "
-                                f"({bot.get('name')} — "
-                                f"{len(recipients)} users)")
-                        else:
-                            label = BROADCAST_TARGETS.get(
-                                target, "All users")
                         await query.message.edit_text(
-                            f"📣 **Broadcast preview** "
-                            f"({label} — "
-                            f"{len(recipients)} users):\n\n"
-                            f"{body[:500]}\n\nBhejun?",
+                            owner_broadcast_preview_text(
+                                store, target, bot_id, body),
                             reply_markup=broadcast_confirm_kb(),
                         )
                 return
@@ -12664,21 +13263,10 @@ def register_master_handlers(app: Client):
                 ok, info = add_broadcast_template(store, body)
                 target = sess.get("bc_target") or "all"
                 bot_id = sess.get("bc_bot_id")
-                recipients = broadcast_recipients(store, target,
-                                                  bot_id=bot_id)
-                if target == "one_bot":
-                    bot = store.get_bot(bot_id) if bot_id else None
-                    label = (f"Ek bot ke users ({bot.get('name')} — "
-                             f"{len(recipients)} users)") if bot \
-                        else "Ek bot ke users"
-                else:
-                    label = BROADCAST_TARGETS.get(target, "All users")
                 await query.message.edit_text(
                     f"{'✅' if ok else '❌'} {info}\n\n"
-                    f"📣 **Broadcast preview** "
-                    f"({label} — "
-                    f"{len(recipients)} users):\n\n"
-                    f"{body[:500]}\n\nBhejun?",
+                    + owner_broadcast_preview_text(
+                        store, target, bot_id, body),
                     reply_markup=broadcast_confirm_kb(),
                 )
                 return
@@ -15616,25 +16204,17 @@ def register_master_handlers(app: Client):
             bot_id = sess.get("bc_bot_id")
             recipients = broadcast_recipients(store, target,
                                               bot_id=bot_id)
-            if target == "one_bot":
+            if target == "one_bot" and not recipients:
                 # (v1.1.23) The picked bot's users — empty means
                 # nothing to send, so stop before the preview.
-                bot = store.get_bot(bot_id) if bot_id else None
-                if not recipients:
-                    sess["pending_broadcast"] = None
-                    sess["bc_target"] = "all"
-                    sess["bc_bot_id"] = None
-                    await msg.reply_text("Koi user nahi hai 🙂")
-                    return
-                label = (f"Ek bot ke users ({bot.get('name')} — "
-                         f"{len(recipients)} users)")
-            else:
-                label = BROADCAST_TARGETS.get(target, 'All users')
+                sess["pending_broadcast"] = None
+                sess["bc_target"] = "all"
+                sess["bc_bot_id"] = None
+                await msg.reply_text("Koi user nahi hai 🙂")
+                return
             await msg.reply_text(
-                f"📣 **Broadcast preview** "
-                f"({label} — "
-                f"{len(recipients)} users):\n\n"
-                f"{text[:500]}\n\nBhejun?",
+                owner_broadcast_preview_text(
+                    store, target, bot_id, text),
                 reply_markup=broadcast_confirm_kb(),
             )
             return

@@ -1,7 +1,75 @@
-# Bot Creater v1.1.44 🤖
+# Bot Creater v1.1.45 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.45 — Fitness Bot template, Countdown Bot template, broadcast preview (users + groups), Stats Is hafte naye groups, child-bot /remind (2026-12-10)
+
+Cycle 41 of the 30-min improvement loop.
+
+- **💪 Fitness Bot template (37th)** — New Bot picker me 37th
+  template: fixed-reply bot, AI chat OFF — Nature Bot (v1.1.44)
+  ki shape pe. Welcome text, `/workout` command jo 5 fixed
+  fitness tips me se rotate karta hai (msg_count se — pehli tip
+  wahi hai jo welcome me likha hai: paani — 8 glass), ek fixed
+  `/tip` command (diet tip), `/about`, aur keywords exercise /
+  yoga / fitness / diet / workout with short Hinglish replies.
+  Kisi aur template pe switch karne se fitness_tips list clear
+  ho jati hai (baaki rotation lists ki tarah). NOTE: Health Bot
+  (v1.1.26) pehle se sehat tips deta hai (`/workout`, keywords
+  sehat / health / exercise / yoga) — use dobara nahi banaya;
+  Fitness Bot uska same-kind addition hai (naye keywords
+  fitness / diet / workout, naya `/tip`, nayi FITNESS_TIPS
+  list). `/workout` shared rotating command hai — pehle
+  health_tips, nahi mile to fitness_tips rotate hoti hai.
+- **⏳ Countdown Bot template (38th)** — New Bot picker me 38th
+  template: fixed-reply bot, AI chat OFF. Welcome text, fixed
+  `/countdown` command (static example text — koi real date math
+  nahi, baaki simple templates ke fixed texts ki tarah; owner
+  apne event ke hisaab se edit karta hai), `/about`, aur
+  keywords countdown / event / party with short Hinglish replies.
+- **📢 Broadcast preview — users + groups totals** — Owner Panel
+  broadcast flow ka preview ab exact text ke saath target counts
+  dikhata hai: "👥 Users: N" (jinhe broadcast jayega) aur
+  "💬 Groups (bots me): M" (bots ke tracked groups — sirf
+  jaankari, broadcast users ko hi jata hai). Teenon preview
+  sites (typed text, template use, template save) ek hi shared
+  builder use karte hain, isliye kabhi drift nahi hoga. Confirm
+  buttons ab "✅ Bhejo" / "❌ Radd karo" hain (callbacks
+  bc_send / bc_cancel same hain — sending code untouched, bina
+  confirm ke kuch nahi bhejta). NOTE: preview + confirm step
+  pehle se tha — is cycle me groups total, shared builder aur
+  naye labels add hue. Child-bot `/broadcast` command abhi bhi
+  bina preview ke turant bhejta hai — wo alag flow hai (child
+  bot, Owner Panel nahi), is cycle me change nahi hua.
+- **📊 Stats — "Is hafte naye groups: N"** — "Is hafte naye
+  users" (v1.1.31) ka mirror, groups ke liye: bot ki
+  `group_first_seen` map (group id → pehli baar dikhne ki IST
+  date) se pichle 7 din me pehli baar dikhe groups gine jate
+  hain. Counted group message pe stamp hota hai (wahi call
+  point jahan users ka first sighting count hota hai) — quiet
+  hours / banned-word / blocked / private-mode messages kabhi
+  stamp nahi karte. Sirf last 30 din ki entries rakhi jati
+  hain. Stats screen + stats export dono me line hai. Group
+  hatane / saare groups saaf karne pe uski first-seen entry bhi
+  jati hai (phir dikhe to nayi date se stamp hota hai).
+  Backfill + export/import round-trip hai.
+- **🔔 Child-bot /remind** — Child bot ki DM me `/remind
+  <minutes> <text>` (jaise `/remind 30 paani peena`) — bot
+  confirm karta hai ("⏰ Reminder set: ... — 30 min baad
+  bhejunga 🙂") aur time aane pe wahi text DM karta hai.
+  Minutes 1–1440 (galat range pe short error), ek user ke max
+  5 active reminders per bot (zyada pe short error). `/reminders`
+  user ke active reminders list karta hai — har ek ke saath
+  "❌" cancel button (sirf jisne set kiya wahi cancel kar sakta
+  hai). Delivery existing 60-second loop se hoti hai (koi naya
+  thread / loop nahi); bot OFF ho to reminders fire nahi karte
+  (schedules jaisa); client na ho ya send fail ho to agle tick
+  pe retry hota hai; 24 ghante se zyada overdue reminders tick
+  pe prune ho jate hain. Sirf DM me — group me short notice
+  milta hai. `/remind` / `/reminders` counted commands nahi
+  hain (`/id`, `/time` jaisi utilities) aur auto `/help` me
+  listed hain. Backfill + export/import round-trip hai.
 
 ## v1.1.44 — Nature Bot template, group goodbye, Stats AI replies line, block Confirm + Blocked users list, broadcast to one group (2026-12-10)
 
