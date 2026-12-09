@@ -9178,5 +9178,672 @@ class TestV1119Flows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(got["users"]), 1)
 
 
+# --------------------------------------------------------------------------
+# v1.1.20
+# --------------------------------------------------------------------------
+
+class TestV1120(unittest.TestCase):
+    """v1.1.20: Stats last-7-days history, keyword hit counts,
+    per-bot welcome buttons, per-bot group anti-flood, per-bot AI
+    key masked status."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Last-7-days message history ------------------------------
+    def test_msg_history_counts_per_day_newest_first(self):
+        d1 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        d2 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hello", now=d2)
+        # 10:00 UTC = 15:30 IST, so both land on their UTC dates.
+        self.assertEqual(self.bot["msg_history"],
+                         {"2026-12-08": 2, "2026-12-09": 1})
+        self.assertEqual(bm.msg_history_lines(self.bot),
+                         [("2026-12-09", 1), ("2026-12-08", 2)])
+
+    def test_msg_history_caps_at_seven_dates(self):
+        base = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+        for i in range(9):
+            bm.record_bot_message(
+                self.bot, "hi", now=base + timedelta(days=i))
+        self.assertEqual(len(self.bot["msg_history"]), 7)
+        # The two oldest dates (Dec 1–2) are dropped.
+        self.assertNotIn("2026-12-01", self.bot["msg_history"])
+        self.assertNotIn("2026-12-02", self.bot["msg_history"])
+        self.assertEqual(self.bot["msg_history"]["2026-12-09"], 1)
+
+    def test_msg_history_never_invented_for_old_bot(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("msg_history", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["msg_history"], {})
+        # A damaged history is reset, never trusted.
+        b["msg_history"] = {"not-a-date": 5, "2026-12-09": "three"}
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["msg_history"], {})
+
+    def test_stats_text_shows_7_day_history(self):
+        d1 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        d2 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hello", now=d2)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Pichle 7 din:", text)
+        self.assertIn("2026-12-09: 1 msgs", text)
+        self.assertIn("2026-12-08: 2 msgs", text)
+        # Newest first.
+        self.assertLess(text.index("2026-12-09"),
+                        text.index("2026-12-08"))
+        # A fresh bot shows no history block at all.
+        fresh = _make_bot(self.store, owner=222)
+        self.assertNotIn("Pichle 7 din:",
+                         bm.bot_detail_stats_text(fresh))
+
+    def test_export_import_roundtrips_msg_history(self):
+        d1 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        self.store.set_bot(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_history"], {"2026-12-08": 2})
+
+    # -- (b) Keyword hit counts ---------------------------------------
+    def test_keyword_hit_increments_on_route(self):
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.assertEqual(bm.keyword_hit_count(self.bot, "hi"), 0)
+        bm.route_child_message(self.bot, "hi there", 555)
+        bm.route_child_message(self.bot, "HI!", 555)
+        self.assertEqual(self.bot["keyword_hits"], {"hi": 2})
+        self.assertEqual(bm.keyword_hit_count(self.bot, "hi"), 2)
+
+    def test_keyword_hit_uses_stored_key_case(self):
+        self.bot["keywords"] = {"Hi": "Hiee! 🙂"}
+        bm.route_child_message(self.bot, "HI there", 555)
+        self.assertEqual(self.bot["keyword_hits"], {"Hi": 1})
+
+    def test_keyword_hit_not_counted_for_non_match(self):
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        bm.route_child_message(self.bot, "hello dost", 555)
+        self.assertEqual(self.bot.get("keyword_hits", {}), {})
+
+    def test_delete_keyword_deletes_hits(self):
+        bm.add_bot_keyword(self.store, self.bot, "price", "Plans dekho")
+        bm.route_child_message(self.bot, "price kya hai", 555)
+        bm.route_child_message(self.bot, "price?", 555)
+        self.assertEqual(self.bot["keyword_hits"], {"price": 2})
+        self.assertTrue(bm.delete_bot_keyword(self.store, self.bot,
+                                              "PRICE"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["keywords"], {})
+        self.assertEqual(got["keyword_hits"], {})
+
+    def test_agent_delete_keyword_deletes_hits(self):
+        self.bot["keywords"] = {"price": "Plans dekho"}
+        bm.record_keyword_hit(self.bot, "price")
+        bm.apply_agent_action(self.store, self.bot["id"],
+                              {"action": "delete_keyword",
+                               "word": "price"})
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["keywords"], {})
+        self.assertEqual(got.get("keyword_hits", {}), {})
+
+    def test_export_import_roundtrips_keyword_hits(self):
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        bm.route_child_message(self.bot, "hi", 555)
+        self.store.set_bot(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["keyword_hits"], {"hi": 1})
+
+    # -- (c) Per-bot welcome buttons ----------------------------------
+    def test_add_welcome_button_validation(self):
+        ok, info = bm.add_welcome_button(
+            self.store, self.bot, "Channel",
+            "https://t.me/xyz")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["welcome_buttons"],
+                         [{"text": "Channel", "url": "https://t.me/xyz"}])
+        # Bad URL scheme.
+        ok, info = bm.add_welcome_button(
+            self.store, self.bot, "Site", "ftp://example.com")
+        self.assertFalse(ok)
+        self.assertIn("http", info)
+        # Text too long / empty.
+        ok, _ = bm.add_welcome_button(
+            self.store, self.bot, "x" * 31, "https://t.me/xyz")
+        self.assertFalse(ok)
+        ok, _ = bm.add_welcome_button(
+            self.store, self.bot, "  ", "https://t.me/xyz")
+        self.assertFalse(ok)
+        # URL too long.
+        ok, _ = bm.add_welcome_button(
+            self.store, self.bot, "Site",
+            "https://example.com/" + "x" * 200)
+        self.assertFalse(ok)
+
+    def test_add_welcome_button_max_two(self):
+        for label in ("One", "Two"):
+            ok, info = bm.add_welcome_button(
+                self.store, self.bot, label, "https://t.me/xyz")
+            self.assertTrue(ok, info)
+        ok, info = bm.add_welcome_button(
+            self.store, self.bot, "Three", "https://t.me/xyz")
+        self.assertFalse(ok)
+        self.assertIn("Max 2", info)
+        self.assertEqual(len(self.bot["welcome_buttons"]), 2)
+
+    def test_delete_welcome_button(self):
+        for label in ("One", "Two"):
+            bm.add_welcome_button(self.store, self.bot, label,
+                                  "https://t.me/xyz")
+        self.assertTrue(bm.delete_welcome_button(
+            self.store, self.bot, 0))
+        self.assertEqual(self.bot["welcome_buttons"],
+                         [{"text": "Two", "url": "https://t.me/xyz"}])
+        self.assertFalse(bm.delete_welcome_button(
+            self.store, self.bot, 5))
+        self.assertFalse(bm.delete_welcome_button(
+            self.store, self.bot, -1))
+
+    def test_welcome_buttons_backfill_and_roundtrip(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("welcome_buttons", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["welcome_buttons"], [])
+        # A damaged entry is dropped, a valid one survives.
+        b["welcome_buttons"] = [
+            {"text": "OK", "url": "https://t.me/xyz"},
+            {"text": "", "url": "https://t.me/bad"},
+            {"text": "Bad", "url": "ftp://example.com"},
+            "not-a-dict",
+        ]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["welcome_buttons"],
+                         [{"text": "OK", "url": "https://t.me/xyz"}])
+        # Round-trip through export/import.
+        bm.add_welcome_button(store, got, "Second",
+                              "https://example.com")
+        raw = bm.export_data_bytes(store)
+        ok, info = bm.import_data_bytes(store, raw)
+        self.assertTrue(ok, info)
+        got = store.get_bot(bot["id"])
+        self.assertEqual(got["welcome_buttons"], [
+            {"text": "OK", "url": "https://t.me/xyz"},
+            {"text": "Second", "url": "https://example.com"},
+        ])
+
+    def test_child_start_markup_welcome_buttons_below_quick(self):
+        kb = bm.child_start_markup(
+            None, welcome_buttons=[
+                {"text": "Channel", "url": "https://t.me/xyz"}])
+        rows = kb.inline_keyboard
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(
+            [b.callback_data for b in rows[0]],
+            ["child_about", "child_help", "child_feedback"])
+        self.assertEqual(rows[1][0].url, "https://t.me/xyz")
+        self.assertEqual(rows[1][0].text, "Channel")
+        # Stored URL buttons stay above the quick row, welcome
+        # buttons stay below it.
+        kb2 = bm.child_start_markup(
+            [[{"text": "Site", "url": "https://example.com"}]],
+            welcome_buttons=[{"text": "Channel",
+                              "url": "https://t.me/xyz"}])
+        rows = kb2.inline_keyboard
+        self.assertEqual(rows[0][0].url, "https://example.com")
+        self.assertEqual(
+            [b.callback_data for b in rows[1]],
+            ["child_about", "child_help", "child_feedback"])
+        self.assertEqual(rows[2][0].url, "https://t.me/xyz")
+        # No welcome buttons = exactly as before (2 rows max with a
+        # stored button, 1 row without).
+        self.assertEqual(
+            len(bm.child_start_markup(None).inline_keyboard), 1)
+        self.assertIsNone(bm.welcome_buttons_markup(self.bot))
+
+    # -- (d) Per-bot group anti-flood ---------------------------------
+    def test_group_flood_defaults_off(self):
+        self.assertEqual(bm.group_flood_label(self.bot), "Off")
+        self.assertTrue(bm.group_flood_allowed(self.bot, 555))
+        self.bot.pop("group_flood", None)
+        self.assertEqual(bm.group_flood_label(self.bot), "Off")
+
+    def test_group_flood_set_and_label(self):
+        ok, info = bm.set_bot_group_flood(self.store, self.bot, "5")
+        self.assertTrue(ok, info)
+        self.assertEqual(bm.group_flood_label(self.bot), "5 / min")
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["group_flood"], "5")
+        ok, _ = bm.set_bot_group_flood(self.store, self.bot, "7")
+        self.assertFalse(ok)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["group_flood"], "5")
+
+    def test_group_flood_allowed_window(self):
+        bm.set_bot_group_flood(self.store, self.bot, "5")
+        base = time.time()
+        for _ in range(5):
+            self.assertTrue(
+                bm.group_flood_allowed(self.bot, 555, now=base))
+        # The 6th message inside 60s is blocked.
+        self.assertFalse(
+            bm.group_flood_allowed(self.bot, 555, now=base + 10))
+        # After the window rolls past, it is allowed again.
+        self.assertTrue(
+            bm.group_flood_allowed(self.bot, 555, now=base + 61))
+        # A different user is not affected by the first user's flood.
+        for _ in range(5):
+            self.assertTrue(
+                bm.group_flood_allowed(self.bot, 777, now=base + 61))
+
+    def test_group_flood_applies_only_to_keyword_and_ai(self):
+        self.bot["ai_chat"] = False
+        self.bot["keywords"] = {}
+        self.assertFalse(bm.group_flood_applies(self.bot, "hello"))
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.assertTrue(bm.group_flood_applies(self.bot, "hi there"))
+        self.assertFalse(bm.group_flood_applies(self.bot, "hello"))
+        # AI chat on = any non-command group message applies.
+        self.bot["keywords"] = {}
+        self.bot["ai_chat"] = True
+        self.assertTrue(bm.group_flood_applies(self.bot, "kuch bhi"))
+        # AI in groups OFF = no AI-chat message to flood-limit.
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        self.assertFalse(bm.group_flood_applies(self.bot, "kuch bhi"))
+
+    def test_group_flood_backfill_and_roundtrip(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("group_flood", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["group_flood"], "off")
+        # A damaged value reads as Off.
+        b["group_flood"] = "99"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["group_flood"], "off")
+        # Round-trip through export/import.
+        bm.set_bot_group_flood(store, got, "10")
+        raw = bm.export_data_bytes(store)
+        ok, info = bm.import_data_bytes(store, raw)
+        self.assertTrue(ok, info)
+        self.assertEqual(store.get_bot(bot["id"])["group_flood"], "10")
+
+    # -- (e) Per-bot AI key masked status -----------------------------
+    def test_ai_key_masked_unset(self):
+        self.assertEqual(
+            bm.bot_ai_key_masked(self.bot),
+            "❌ Key set nahi hai — AI chat band rahega, key add karo")
+
+    def test_ai_key_masked_set_shows_last4_only(self):
+        key = "sk-or-abcdef1234567890"
+        ok, _ = bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                                  key)
+        self.assertTrue(ok)
+        masked = bm.bot_ai_key_masked(self.bot)
+        self.assertEqual(masked, "✅ Key set hai (…7890)")
+        self.assertNotIn(key, masked)
+        self.assertNotIn("abcdef", masked)
+        self.assertNotIn("sk-or-", masked)
+
+    def test_ai_key_masked_wrong_format_reads_unset(self):
+        # A stored key with the wrong format is unusable, so it
+        # reads as not set — same as bot_ai_key_status.
+        self.bot.setdefault("ai_keys", {})["openrouter"] = "badkey"
+        self.assertEqual(
+            bm.bot_ai_key_masked(self.bot),
+            "❌ Key set nahi hai — AI chat band rahega, key add karo")
+
+    def test_manage_keyboard_has_flood_button(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"flood:{self.bot['id']}", cbs)
+        self.assertTrue(any("Group Flood: Off" in t for t in labels))
+        bm.set_bot_group_flood(self.store, self.bot, "10")
+        kb = bm.manage_kb(self.bot)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("Group Flood: 10 / min" in t
+                            for t in labels))
+
+
+class TestV1120ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route/_welcome handlers:
+    group anti-flood blocks the 6th chat message (never counted),
+    commands still work, DMs are never limited; welcome buttons
+    ride on private /start and on the group welcome."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+        bm._GROUP_FLOOD.clear()
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _handlers(self):
+        app = Client("t-child-v1120", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        found = {}
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                found[hh.callback.__name__] = hh.callback
+        self.assertIn("_route", found)
+        self.assertIn("_welcome", found)
+        return found
+
+    class _FakeChildUser:
+        def __init__(self, uid, name, username=None):
+            self.id = uid
+            self.first_name = name
+            self.username = username
+            self.is_bot = False
+
+    class _FakeChat:
+        def __init__(self, ctype):
+            self.type = ctype
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, ctype=None, reply_to=None,
+                     members=None):
+            self.from_user = TestV1120ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = reply_to
+            self.new_chat_members = members
+            self.replied = []  # [(text, reply_markup)]
+            if ctype is not None:
+                self.chat = TestV1120ChildRoute._FakeChat(ctype)
+
+        async def reply_text(self, text, reply_markup=None, **_kw):
+            self.replied.append((text, reply_markup))
+
+    # -- (d) Group anti-flood via the real handler -------------------
+    async def test_group_flood_blocks_6th_message_not_counted(self):
+        bm.set_bot_group_flood(self.store, self.bot, "5")
+        h = await self._handlers()
+        route = h["_route"]
+        for i in range(5):
+            msg = self._FakeChildMsg(555, "Rahul", "hi there",
+                                     ctype="group")
+            await route(None, msg)
+            self.assertEqual([t for t, _ in msg.replied], ["Hiee! 🙂"])
+        # The 6th chat message inside 60s: no reply at all.
+        msg = self._FakeChildMsg(555, "Rahul", "hi again",
+                                 ctype="group")
+        await route(None, msg)
+        self.assertEqual(msg.replied, [])
+        # Never counted: 5 messages, not 6.
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 5)
+        self.assertEqual(got["keyword_hits"], {"hi": 5})
+
+    async def test_group_flood_commands_still_work(self):
+        bm.set_bot_group_flood(self.store, self.bot, "5")
+        h = await self._handlers()
+        route = h["_route"]
+        for _ in range(5):
+            await route(None, self._FakeChildMsg(555, "Rahul", "hi",
+                                                 ctype="group"))
+        msg = self._FakeChildMsg(555, "Rahul", "/help", ctype="group")
+        await route(None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        self.assertIn("/start", msg.replied[0][0])
+        # A command is counted (it is not a flood-limited message).
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 6)
+
+    async def test_group_flood_dm_unaffected(self):
+        bm.set_bot_group_flood(self.store, self.bot, "5")
+        h = await self._handlers()
+        route = h["_route"]
+        # Warm-up DM first (triggers the first-DM greeting once).
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi there"))
+        for _ in range(6):
+            msg = self._FakeChildMsg(555, "Rahul", "hi there")
+            await route(None, msg)
+            self.assertEqual([t for t, _ in msg.replied], ["Hiee! 🙂"])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 7)
+
+    async def test_group_flood_off_allows_everything(self):
+        h = await self._handlers()
+        route = h["_route"]
+        for _ in range(7):
+            msg = self._FakeChildMsg(555, "Rahul", "hi there",
+                                     ctype="group")
+            await route(None, msg)
+            self.assertEqual([t for t, _ in msg.replied], ["Hiee! 🙂"])
+
+    async def test_group_flood_other_user_unaffected(self):
+        bm.set_bot_group_flood(self.store, self.bot, "5")
+        h = await self._handlers()
+        route = h["_route"]
+        for _ in range(5):
+            await route(None, self._FakeChildMsg(555, "Rahul", "hi",
+                                                 ctype="group"))
+        msg = self._FakeChildMsg(777, "Priya", "hi", ctype="group")
+        await route(None, msg)
+        self.assertEqual([t for t, _ in msg.replied], ["Hiee! 🙂"])
+
+    # -- (c) Welcome buttons via the real handlers -------------------
+    async def test_private_start_shows_welcome_buttons_below_quick(self):
+        bm.add_welcome_button(self.store, self.bot, "Channel",
+                              "https://t.me/xyz")
+        h = await self._handlers()
+        route = h["_route"]
+        msg = self._FakeChildMsg(555, "Rahul", "/start")
+        await route(None, msg)
+        # First-DM greeting first, then the /start reply with markup.
+        self.assertEqual(len(msg.replied), 2)
+        text, markup = msg.replied[1]
+        self.assertIn("Namaste! Main Test Bot hoon", text)
+        rows = markup.inline_keyboard
+        self.assertEqual(
+            [b.callback_data for b in rows[0]],
+            ["child_about", "child_help", "child_feedback"])
+        self.assertEqual(rows[1][0].url, "https://t.me/xyz")
+        self.assertEqual(rows[1][0].text, "Channel")
+
+    async def test_group_welcome_carries_buttons(self):
+        bm.add_welcome_button(self.store, self.bot, "Channel",
+                              "https://t.me/xyz")
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        h = await self._handlers()
+        welcome = h["_welcome"]
+        member = self._FakeChildUser(555, "Rahul")
+        msg = self._FakeChildMsg(0, "Bot", "", ctype="group",
+                                 members=[member])
+        await welcome(None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        text, markup = msg.replied[0]
+        self.assertIn("Welcome Rahul", text)
+        self.assertEqual(markup.inline_keyboard[0][0].url,
+                         "https://t.me/xyz")
+
+    async def test_group_welcome_no_buttons_when_none(self):
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        h = await self._handlers()
+        welcome = h["_welcome"]
+        member = self._FakeChildUser(555, "Rahul")
+        msg = self._FakeChildMsg(0, "Bot", "", ctype="group",
+                                 members=[member])
+        await welcome(None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        text, markup = msg.replied[0]
+        self.assertIn("Welcome Rahul", text)
+        self.assertIsNone(markup)
+
+
+class TestV1120Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots → Group Flood picker, Welcome button add/delete,
+    AI Key masked screen, Keywords ×N — driven through the master
+    harness."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+
+    async def test_flood_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"flood:{self.bot['id']}")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Group Flood", text)
+            self.assertIn("Abhi ki limit: Off", text)
+            cbs = _kb_callbacks(kb)
+            self.assertIn("flood_set:5", cbs)
+            self.assertIn("flood_set:10", cbs)
+            q = await h.callback("flood_set:5")
+            text = q.message.edited[-1][0]
+            self.assertIn("Abhi ki limit: 5 / min", text)
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["group_flood"], "5")
+            q = await h.callback("flood_set:10")
+            self.assertIn("Abhi ki limit: 10 / min",
+                          q.message.edited[-1][0])
+            # An unknown value is rejected, the stored value stays.
+            q = await h.callback("flood_set:99")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["group_flood"], "10")
+
+    async def test_welcome_button_add_flow(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"welcome:{self.bot['id']}")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Welcome message", text)
+            self.assertIn(f"wbtnadd:{self.bot['id']}", _kb_callbacks(kb))
+            q = await h.callback(f"wbtnadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "wbtn_add")
+            self.assertIn("text | url", q.message.edited[-1][0])
+            msg = await h.text("Channel join karo | https://t.me/xyz")
+            text, kb = msg.replied[-1]
+            self.assertIn("Button 'Channel join karo' add ho gaya", text)
+            self.assertIn("Channel join karo → https://t.me/xyz", text)
+            self.assertEqual(h.sess()["mode"], "welcome")
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["welcome_buttons"], [
+                {"text": "Channel join karo",
+                 "url": "https://t.me/xyz"}])
+            # Second button works, third is refused (max 2).
+            await h.callback(f"wbtnadd:{self.bot['id']}")
+            await h.text("Site | https://example.com")
+            await h.callback(f"wbtnadd:{self.bot['id']}")
+            msg = await h.text("Third | https://example.com")
+            self.assertIn("Max 2", msg.replied[-1][0])
+            # A bad format stays in add mode.
+            msg = await h.text("no pipe here")
+            self.assertIn("Format: `text | url`", msg.replied[-1][0])
+            self.assertEqual(h.sess()["mode"], "wbtn_add")
+
+    async def test_welcome_button_delete_flow(self):
+        bm.add_welcome_button(self.store, self.bot, "One",
+                              "https://t.me/one")
+        bm.add_welcome_button(self.store, self.bot, "Two",
+                              "https://t.me/two")
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"welcome:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"wbtndel:{self.bot['id']}:0", cbs)
+            self.assertIn(f"wbtndel:{self.bot['id']}:1", cbs)
+            q = await h.callback(f"wbtndel:{self.bot['id']}:0")
+            text = q.message.edited[-1][0]
+            self.assertIn("Two → https://t.me/two", text)
+            self.assertNotIn("One →", text)
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["welcome_buttons"], [
+                {"text": "Two", "url": "https://t.me/two"}])
+
+    async def test_welcome_editor_still_sets_welcome_text(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            await h.callback(f"welcome:{self.bot['id']}")
+            msg = await h.text("Naya welcome dost! 🙂")
+            self.assertIn("Welcome message set ho gaya",
+                          msg.replied[-1][0])
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["welcome"],
+                "Naya welcome dost! 🙂")
+
+    async def test_aikey_screen_shows_masked_key(self):
+        key = "sk-or-abcdef1234567890"
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter", key)
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"aikey:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("✅ Key set hai (…7890)", text)
+            self.assertNotIn(key, text)
+            self.assertNotIn("abcdef", text)
+            self.assertNotIn("sk-or-", text)
+
+    async def test_aikey_screen_shows_not_set(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"aikey:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("❌ Key set nahi hai", text)
+            self.assertIn("AI chat band rahega", text)
+
+    async def test_keywords_screen_shows_hit_counts(self):
+        bm.route_child_message(self.bot, "hi there", 555)
+        bm.route_child_message(self.bot, "hi!", 555)
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"kw:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("`hi` → Hiee! 🙂 (×2)", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

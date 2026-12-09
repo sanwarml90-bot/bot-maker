@@ -1,7 +1,50 @@
-# Bot Creater v1.1.19 🤖
+# Bot Creater v1.1.20 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.20 — Stats 7-din history, keyword hit counts, welcome buttons, group anti-flood, AI key masked status (2026-12-09)
+
+Cycle 16 of the 30-min improvement loop.
+
+- **📊 Stats — Pichle 7 din message history** — Stats screen pe nayi
+  "Pichle 7 din:" list: pichle 7 dates (IST) me har din kitne messages
+  aaye (nayi date pehle). Har counted incoming message apne din ka
+  count `msg_history` me badhata hai (msg_count wale point pe —
+  quiet-hours / banned-word / blocked messages count nahi karte).
+  Sirf aakhri 7 dates rakhi jati hain. Purane bots ke liye backfill
+  `{}` hota hai — history kabhi invent nahi ki jati; export/import
+  me round-trip karta hai (import pe bhi 7 entries pe cap).
+- **📈 Keyword hit counts** — Har keyword ab apna hit count rakhta
+  hai (`keyword_hits`): jab bhi koi keyword match kare, uska count
+  badhta hai. Keywords manager screen pe har keyword ke saath uska
+  count dikhta hai ("×N"). Keyword delete karne pe uska hit count
+  bhi saath me delete ho jata hai. Purane bots ke liye backfill `{}`
+  hota hai; export/import me round-trip karta hai.
+- **🎛️ Per-bot welcome buttons** — My Bots → bot → Welcome editor se
+  ab max 2 welcome buttons add kar sakte ho (`text | url` format —
+  text 1–30 chars, URL http:// ya https:// se shuru, max 200 chars),
+  har button ke saath index delete button. Buttons child bot ke
+  private /start pe About/Help/Feedback quick buttons ke NEECHE
+  dikhte hain (quick buttons replace nahi hote), aur group welcome
+  ON ho to group welcome message pe bhi. Koi button na ho to sab
+  pehle jaisa hi rehta hai. Purane bots ke liye backfill `[]` hota
+  hai; export/import me round-trip karta hai.
+- **🛡️ Per-bot group anti-flood** — My Bots → bot → Group Flood
+  (Off / 5 / min / 10 / min, default Off): ON karne pe group me ek
+  user 60 second me limit se zyada AI-chat ya keyword messages
+  bheje to extra messages ignore ho jate hain — na reply, na AI
+  call, na counting, na user record. Commands (/start, /help,
+  custom commands, /feedback, /id, /rules, /about) hamesha chalte
+  hain; DM pe kabhi nahi lagta. Timestamps sirf memory me rehte
+  hain (restart pe reset). Purane bots ke liye backfill "off" hota
+  hai; export/import me round-trip karta hai.
+- **🔑 Per-bot AI key masked status** — My Bots → bot → AI Key screen
+  pe ab key ki status bina key dikhaye dikhti hai: key set ho to
+  "✅ Key set hai (…XXXX)" (sirf aakhri 4 characters), key na ho to
+  "❌ Key set nahi hai — AI chat band rahega, key add karo". Poori
+  key kahin bhi display ya log nahi hoti; key set/change ka flow
+  pehle jaisa hi hai.
 
 ## v1.1.19 — Poll Bot template, Aakhri message stat, first-DM greeting, AI sirf mention pe, users saaf karo (2026-12-09)
 
@@ -755,7 +798,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**362 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**603 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,

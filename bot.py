@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.19"
+VERSION = "1.1.20"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -126,6 +126,18 @@ AI_DAILY_LIMIT_NOTICE = (
 # v1.1.16: per-bot broadcast history entries kept (same cap as the
 # owner broadcast history, MAX_BROADCAST_HISTORY).
 MAX_BOT_BROADCAST_HISTORY = 5
+# v1.1.20: per-bot group anti-flood — max chat messages per user
+# per 60 seconds in a group. "off" = no limit (default — existing
+# behaviour); "5"/"10" cap AI-chat + keyword messages only.
+GROUP_FLOOD_OPTIONS = {"off": "Off", "5": "5 / min", "10": "10 / min"}
+GROUP_FLOOD_WINDOW_SEC = 60
+# v1.1.20: per-bot welcome buttons (max 2 — shown on private /start
+# below the quick buttons, and on the group welcome) and the 7-day
+# message history kept for the Stats screen.
+MAX_WELCOME_BUTTONS = 2
+MAX_WELCOME_BUTTON_TEXT_LEN = 30
+MAX_WELCOME_BUTTON_URL_LEN = 200
+MAX_MSG_HISTORY_DAYS = 7
 # v1.1.18: Owner Panel activity-feed entries kept (newest first).
 MAX_ACTIVITY_ENTRIES = 20
 # v1.1.18: prompt the child Feedback quick button sends the user —
@@ -908,6 +920,51 @@ def _normalize_bot_fields(bot: dict) -> None:
         bot["first_greeting"] = True
     if not isinstance(bot.get("ai_mention_only"), bool):
         bot["ai_mention_only"] = False
+    # (v1.1.20): 7-day message history, keyword hit counts, welcome
+    # buttons and group anti-flood. Damaged values are reset to
+    # their defaults — old bots behave like new ones. msg_history
+    # is NEVER invented ({}), so a pre-v1.1.20 bot shows no fake
+    # history; an over-long history is trimmed to the last 7 dates
+    # and an over-long welcome-buttons list to the first 2 valid
+    # buttons; an unknown flood value reads as Off.
+    hist = bot.get("msg_history")
+    if not isinstance(hist, dict):
+        bot["msg_history"] = {}
+    else:
+        clean = {d: n for d, n in hist.items()
+                 if isinstance(d, str)
+                 and re.match(r"^\d{4}-\d{2}-\d{2}$", d)
+                 and isinstance(n, int)}
+        if len(clean) > MAX_MSG_HISTORY_DAYS:
+            clean = dict(sorted(clean.items())[-MAX_MSG_HISTORY_DAYS:])
+        bot["msg_history"] = clean
+    hits = bot.get("keyword_hits")
+    if not isinstance(hits, dict):
+        bot["keyword_hits"] = {}
+    else:
+        bot["keyword_hits"] = {
+            k: v for k, v in hits.items()
+            if isinstance(k, str) and isinstance(v, int)
+        }
+    btns = bot.get("welcome_buttons")
+    if not isinstance(btns, list):
+        bot["welcome_buttons"] = []
+    else:
+        bot["welcome_buttons"] = [
+            {"text": str(b.get("text", "")).strip(),
+             "url": str(b.get("url", "")).strip()}
+            for b in btns if isinstance(b, dict)
+            and str(b.get("text", "")).strip()
+            and len(str(b.get("text", "")).strip())
+            <= MAX_WELCOME_BUTTON_TEXT_LEN
+            and (str(b.get("url", "")).strip().startswith("http://")
+                 or str(b.get("url", "")).strip().startswith("https://"))
+            and len(str(b.get("url", "")).strip())
+            <= MAX_WELCOME_BUTTON_URL_LEN
+        ][:MAX_WELCOME_BUTTONS]
+    flood = bot.get("group_flood")
+    bot["group_flood"] = (
+        flood if flood in GROUP_FLOOD_OPTIONS else "off")
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -2077,6 +2134,10 @@ def apply_agent_action(store: Store, bot_id: str, action: dict) -> str:
         word = str(action.get("word", "")).strip().lower()
         if bot["keywords"].pop(word, None) is None:
             raise ValueError(f"keyword '{word}' mila nahi")
+        # (v1.1.20) The hit count for this keyword goes too.
+        hits = bot.get("keyword_hits")
+        if isinstance(hits, dict):
+            hits.pop(word, None)
         store.set_bot(bot)
         return f"keyword '{word}' delete ho gaya"
     raise ValueError(f"unknown action: {kind}")
@@ -2189,11 +2250,13 @@ def markup_from_buttons(buttons):
     ])
 
 
-def child_start_markup(buttons):
+def child_start_markup(buttons, welcome_buttons=None):
     """The child bot's /start keyboard (v1.1.18): the owner's stored
     URL buttons (if any) plus one row of quick buttons — About, Help
     and Feedback — as callback buttons. Private /start only; group
-    welcomes never get buttons."""
+    welcomes never get buttons. (v1.1.20) The owner's welcome
+    buttons go BELOW the quick row, never replacing it — a bot
+    without them behaves exactly as before."""
     rows = []
     base = markup_from_buttons(buttons)
     if base is not None:
@@ -2204,6 +2267,9 @@ def child_start_markup(buttons):
         InlineKeyboardButton("💬 Feedback",
                              callback_data="child_feedback"),
     ])
+    extra = markup_from_buttons(welcome_buttons)
+    if extra is not None:
+        rows += [list(row) for row in extra.inline_keyboard]
     return InlineKeyboardMarkup(rows)
 
 
@@ -3184,6 +3250,11 @@ def record_bot_message(bot: dict, text: str, now=None,
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
     record_last_msg(bot, now=now)
+    # (v1.1.20) Every message also rolls bot["msg_history"]
+    # forward (count for today, IST, last 7 dates kept). Same
+    # point, so quiet-hours / banned-word / blocked messages
+    # never count.
+    record_msg_history(bot, now=now)
     if user_id is not None:
         record_user_msg(bot, user_id)
     stripped = (text or "").strip()
@@ -3269,6 +3340,13 @@ def bot_detail_stats_text(bot: dict) -> str:
     busiest_line = (
         f"Sabse active hour: {bh:02d}:00–{bh:02d}:59\n"
         if bh is not None else "")
+    # (v1.1.20) The last-7-days list appears only once a message
+    # has been counted — a fresh bot shows no lines at all.
+    hist = msg_history_lines(bot)
+    history_block = (
+        "Pichle 7 din:\n"
+        + "\n".join(f"{d}: {n} msgs" for d, n in hist) + "\n"
+        if hist else "")
     text = (
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
@@ -3277,6 +3355,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         f"Aakhri message: {last_msg_text(bot)}\n"
+        f"{history_block}"
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -3338,12 +3417,18 @@ def add_bot_keyword(store: Store, bot: dict, keyword: str,
 
 
 def delete_bot_keyword(store: Store, bot: dict, keyword: str) -> bool:
-    """Delete one keyword (case-insensitive match). Returns False when
-    the keyword is not on this bot."""
+    """Delete one keyword (case-insensitive match). Its hit count
+    goes with it (v1.1.20) — a deleted keyword leaves no stale
+    count behind. Returns False when the keyword is not on this
+    bot."""
     kws = bot.get("keywords") or {}
     for key in list(kws):
         if key.lower() == (keyword or "").strip().lower():
             del kws[key]
+            # (v1.1.20) The hit count for this keyword goes too.
+            hits = bot.get("keyword_hits")
+            if isinstance(hits, dict):
+                hits.pop(key, None)
             store.set_bot(bot)
             return True
     return False
@@ -4304,6 +4389,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
     for word, reply in (bot.get("keywords") or {}).items():
         # Whole-word match, so "hi" does not fire inside "bhi".
         if re.search(r"\b" + re.escape(word.lower()) + r"\b", lowered):
+            # (v1.1.20) Count the hit on the stored keyword, so the
+            # Keywords screen can show how often each keyword fired.
+            record_keyword_hit(bot, word)
             # v1.1.12: "a // b // c" replies — one picked at random.
             return {"text": pick_keyword_reply(reply),
                     "buttons": None, "ai": False}
@@ -4407,6 +4495,228 @@ def clear_bot_users(store: Store, bot: dict) -> int:
 
 
 # --------------------------------------------------------------------------
+# v1.1.20 — Stats last-7-days history, keyword hit counts, per-bot
+# welcome buttons, per-bot group anti-flood, per-bot AI key masked
+# status. Pure helpers (no network) except the store saves. The
+# masked key display shows the last 4 chars ONLY — the full key is
+# never returned, logged or echoed anywhere.
+# --------------------------------------------------------------------------
+
+def record_msg_history(bot: dict, now=None) -> None:
+    """Count one message for today (IST) in bot["msg_history"]:
+    {"YYYY-MM-DD": count}, keeping only the last 7 dates. Same
+    date bumps the count, a new date starts at 1. Pure — the
+    caller saves the bot."""
+    today = today_ist_str(now)
+    hist = bot.get("msg_history")
+    if not isinstance(hist, dict):
+        hist = bot["msg_history"] = {}
+    hist = {d: n for d, n in hist.items()
+            if isinstance(d, str)
+            and re.match(r"^\d{4}-\d{2}-\d{2}$", d)
+            and isinstance(n, int)}
+    hist[today] = hist.get(today, 0) + 1
+    if len(hist) > MAX_MSG_HISTORY_DAYS:
+        hist = dict(sorted(hist.items())[-MAX_MSG_HISTORY_DAYS:])
+    bot["msg_history"] = hist
+
+
+def msg_history_lines(bot: dict) -> list:
+    """The bot's last-7-days message history (v1.1.20): [(date,
+    count)] newest first, only dates with at least one counted
+    message. A bot with no history reads as []."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return []
+    items = [(d, n) for d, n in hist.items()
+             if isinstance(d, str) and isinstance(n, int) and n > 0]
+    items.sort(reverse=True)
+    return items[:MAX_MSG_HISTORY_DAYS]
+
+
+def record_keyword_hit(bot: dict, keyword: str) -> None:
+    """Count one keyword match (v1.1.20): bot["keyword_hits"] is
+    {stored keyword: count}. The caller (route_child_message)
+    passes the keyword exactly as stored, so the count lines up
+    with the Keywords screen. Pure — the caller saves the bot."""
+    hits = bot.setdefault("keyword_hits", {})
+    if not isinstance(hits, dict):
+        hits = bot["keyword_hits"] = {}
+    count = hits.get(keyword)
+    hits[keyword] = (count + 1) if isinstance(count, int) else 1
+
+
+def keyword_hit_count(bot: dict, keyword: str) -> int:
+    """How many times one keyword fired for this bot (v1.1.20).
+    A keyword with no hits reads as 0 — old bots read as 0 too."""
+    hits = bot.get("keyword_hits") or {}
+    if not isinstance(hits, dict):
+        return 0
+    count = hits.get(keyword)
+    return count if isinstance(count, int) else 0
+
+
+def welcome_buttons(bot: dict) -> list:
+    """This bot's welcome buttons (v1.1.20): [{text, url}] — at
+    most 2, text 1–30 chars, url http(s) and ≤ 200 chars. A damaged
+    or over-long entry is dropped, never trusted — old bots read
+    as []."""
+    btns = bot.get("welcome_buttons")
+    if not isinstance(btns, list):
+        return []
+    out = []
+    for b in btns:
+        if not isinstance(b, dict):
+            continue
+        text = str(b.get("text", "")).strip()
+        url = str(b.get("url", "")).strip()
+        if (text and len(text) <= MAX_WELCOME_BUTTON_TEXT_LEN
+                and (url.startswith("http://")
+                     or url.startswith("https://"))
+                and len(url) <= MAX_WELCOME_BUTTON_URL_LEN):
+            out.append({"text": text, "url": url})
+    return out[:MAX_WELCOME_BUTTONS]
+
+
+def add_welcome_button(store: Store, bot: dict, text: str,
+                       url: str) -> tuple:
+    """Add one welcome button (v1.1.20): text 1–30 chars, url must
+    start with http:// or https:// and be ≤ 200 chars, max 2
+    buttons per bot. Returns (ok, message)."""
+    text = (text or "").strip()
+    url = (url or "").strip()
+    if not text:
+        return False, "Button ka text khaali hai."
+    if len(text) > MAX_WELCOME_BUTTON_TEXT_LEN:
+        return False, (
+            f"Button text bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_WELCOME_BUTTON_TEXT_LEN} chars."
+        )
+    if not (url.startswith("http://") or url.startswith("https://")):
+        return False, (
+            "URL http:// ya https:// se shuru hona chahiye — "
+            "jaise: https://t.me/username"
+        )
+    if len(url) > MAX_WELCOME_BUTTON_URL_LEN:
+        return False, (
+            f"URL bahut lambi hai ({len(url)} chars) — "
+            f"max {MAX_WELCOME_BUTTON_URL_LEN} chars."
+        )
+    btns = welcome_buttons(bot)
+    if len(btns) >= MAX_WELCOME_BUTTONS:
+        return False, (
+            f"Max {MAX_WELCOME_BUTTONS} welcome buttons — "
+            "pehle koi delete karo."
+        )
+    btns.append({"text": text, "url": url})
+    bot["welcome_buttons"] = btns
+    store.set_bot(bot)
+    return True, f"Button '{text}' add ho gaya ✅"
+
+
+def delete_welcome_button(store: Store, bot: dict, index: int) -> bool:
+    """Delete one welcome button by index (v1.1.20). Returns False
+    when the index does not exist."""
+    btns = welcome_buttons(bot)
+    try:
+        index = int(index)
+    except (TypeError, ValueError):
+        return False
+    if 0 <= index < len(btns):
+        del btns[index]
+        bot["welcome_buttons"] = btns
+        store.set_bot(bot)
+        return True
+    return False
+
+
+def welcome_buttons_markup(bot: dict):
+    """The bot's welcome buttons as an InlineKeyboardMarkup, or
+    None when it has none — so a bot without buttons behaves
+    exactly as before (v1.1.20)."""
+    return markup_from_buttons(welcome_buttons(bot))
+
+
+def group_flood_label(bot: dict) -> str:
+    """The current group anti-flood choice label (Off by default)."""
+    value = bot.get("group_flood", "off")
+    return GROUP_FLOOD_OPTIONS.get(value, "Off")
+
+
+def set_bot_group_flood(store: Store, bot: dict, value) -> tuple:
+    """Set a child bot's group anti-flood limit (v1.1.20): "off" /
+    "5" / "10" messages per user per 60 seconds in a group.
+    Returns (ok, message)."""
+    value = str(value or "off").strip().lower()
+    if value not in GROUP_FLOOD_OPTIONS:
+        return False, "Ye flood limit nahi hai — Off, 5 ya 10 chuno."
+    bot["group_flood"] = value
+    store.set_bot(bot)
+    return True, (
+        f"Group flood set ho gaya ✅ ({GROUP_FLOOD_OPTIONS[value]})")
+
+
+# Per-(bot, user) flood timestamps: {(bot_id, user_id): [epoch]}.
+# MEMORY ONLY — never persisted to data.json, so a restart resets
+# every window (like the cooldown timestamps).
+_GROUP_FLOOD = {}
+
+
+def group_flood_applies(bot: dict, text: str) -> bool:
+    """True when a non-command group message would get a keyword
+    reply or an AI-chat reply (v1.1.20): the flood limit only
+    applies to those — the AI-off fallback and the default
+    "Samajh nahi aaya" reply are never flood-limited, and neither
+    are commands (the caller checks those separately)."""
+    lowered = (text or "").strip().lower()
+    for word in (bot.get("keywords") or {}):
+        if re.search(r"\b" + re.escape(str(word).lower()) + r"\b",
+                     lowered):
+            return True
+    if not bot.get("ai_chat") or not is_bot_ai_enabled(bot):
+        return False
+    if not is_ai_in_groups_enabled(bot):
+        return False
+    return True
+
+
+def group_flood_allowed(bot: dict, user_id: int, now: float = None) -> bool:
+    """True when this user may send one more group chat message
+    right now (v1.1.20): at most N messages per rolling 60-second
+    window, N = the bot's group_flood ("5"/"10"). "off" (or an
+    unknown value) never limits. An allowed message records its
+    timestamp; a blocked one records nothing. `now` is epoch
+    seconds (tests) or None (= time.time())."""
+    raw = bot.get("group_flood", "off")
+    if raw not in GROUP_FLOOD_OPTIONS or raw == "off":
+        return True
+    limit = int(raw)
+    if now is None:
+        now = time.time()
+    key = (bot.get("id"), int(user_id))
+    stamps = [t for t in _GROUP_FLOOD.get(key, [])
+              if now - t < GROUP_FLOOD_WINDOW_SEC]
+    if len(stamps) >= limit:
+        _GROUP_FLOOD[key] = stamps
+        return False
+    stamps.append(now)
+    _GROUP_FLOOD[key] = stamps
+    return True
+
+
+def bot_ai_key_masked(bot: dict, provider: str = "openrouter") -> str:
+    """Per-bot AI key status for the AI Key screen (v1.1.20): when a
+    usable key is set, only its LAST 4 characters are shown — the
+    full key is never returned, logged or displayed. When no key
+    is set, the screen says so plainly (AI chat stays off)."""
+    key = bot_ai_key(bot, provider)
+    if not key:
+        return ("❌ Key set nahi hai — AI chat band rahega, "
+                "key add karo")
+    return f"✅ Key set hai (…{key[-4:]})"
+
+
+# --------------------------------------------------------------------------
 # Master-bot navigation (pure state machine — Back works on every screen)
 # --------------------------------------------------------------------------
 
@@ -4507,6 +4817,9 @@ def manage_kb(bot):
          _btn(aigroups_toggle, f"aigroups:{bot['id']}")],
         [_btn(mention_toggle, f"aimention:{bot['id']}"),
          _btn(greet_toggle, f"firstgreet:{bot['id']}")],
+        # v1.1.20: group anti-flood picker.
+        [_btn(f"🛡️ Group Flood: {group_flood_label(bot)}",
+              f"flood:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
@@ -4729,6 +5042,19 @@ def cooldown_kb(bot):
     return InlineKeyboardMarkup(rows)
 
 
+def groupflood_kb(bot):
+    """Group anti-flood picker keyboard (v1.1.20): Off / 5 / 10
+    messages per user per 60 seconds, current value marked."""
+    cur = bot.get("group_flood", "off")
+    rows = []
+    for value in GROUP_FLOOD_OPTIONS:
+        mark = "✅ " if value == cur else ""
+        rows.append([_btn(mark + GROUP_FLOOD_OPTIONS[value],
+                          f"flood_set:{value}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
 def keywords_kb(bot):
     """Keywords screen keyboard (v1.1.5): one delete button per pair
     (index-based, so long keywords stay under the 64-byte callback
@@ -4739,6 +5065,44 @@ def keywords_kb(bot):
     rows.append([_btn("➕ Add keyword", f"kwadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
+
+
+def welcome_kb(bot):
+    """Welcome editor keyboard (v1.1.20): one delete button per
+    welcome button (index-based, so long texts stay under the
+    64-byte callback limit), plus Add, plus Back."""
+    rows = []
+    for i, b in enumerate(welcome_buttons(bot)):
+        rows.append([_btn(f"❌ {b['text'][:30]}",
+                          f"wbtndel:{bot['id']}:{i}")])
+    rows.append([_btn("➕ Button add karo", f"wbtnadd:{bot['id']}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def welcome_editor_text(bot):
+    """The Welcome editor message (v1.1.20): current ON/OFF state,
+    the current welcome text, the current welcome buttons, and the
+    prompt to send a new welcome. The "welcome:" callback and the
+    button add/delete flows all render this same text."""
+    state = ("ON ✅ — custom welcome /start pe milega"
+             if is_welcome_enabled(bot)
+             else "OFF ⛔ — /start pe default greeting milega")
+    btns = welcome_buttons(bot)
+    btn_lines = ""
+    if btns:
+        btn_lines = ("\n\nButtons "
+                     f"({len(btns)}/{MAX_WELCOME_BUTTONS}):\n"
+                     + "\n".join(
+                         f"• {b['text']} → {b['url']}" for b in btns))
+    return (
+        f"✏️ **{bot['name']}** — Welcome message\n\n"
+        f"Status: {state}\n\n"
+        f"Abhi ka welcome:\n{bot.get('welcome', '')}"
+        f"{btn_lines}\n\n"
+        f"Naya welcome bhejo (max {MAX_WELCOME_LEN} chars). "
+        "{name} likho to user ka naam aa jayega."
+    )
 
 
 def schedules_kb(bot):
@@ -4947,7 +5311,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "🌡️ AI Creativity, ⏳ Daily AI limit, 🗑️ User hatao, "
             "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
             "🤖 Bot kholo, ✍️ AI Prompt, 🎛️ AI sirf mention pe, "
-            "👋 First greeting, 🧹 Users saaf karo, "
+            "👋 First greeting, 🛡️ Group Flood, 🧹 Users saaf karo, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -4981,6 +5345,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI in groups: {'ON ✅' if is_ai_in_groups_enabled(bot) else 'OFF ⛔'}\n"
                 f"AI sirf mention pe: {'ON ✅' if is_ai_mention_only(bot) else 'OFF ⛔'} | "
                 f"First greeting: {'ON ✅' if is_first_greeting_enabled(bot) else 'OFF ⛔'}\n"
+                f"Group flood: {group_flood_label(bot)}\n"
                 f"Quiet hours: {quiet_hours_label(bot)} (IST)\n"
                 f"AI tone: {ai_tone_label(bot)} | "
                 f"Banned words: {len(bot.get('banned_words') or [])}/"
@@ -5021,7 +5386,9 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         if not kws:
             text += "Abhi koi keyword nahi hai. Add karo — jab user wo word likhega, bot ye reply dega (AI chat se pehle)."
         for word in sorted(kws):
-            text += f"• `{word}` → {kws[word][:80]}\n"
+            # (v1.1.20) Each keyword shows its hit count (×N).
+            text += (f"• `{word}` → {kws[word][:80]} "
+                     f"(×{keyword_hit_count(bot, word)})\n")
         return text, keywords_kb(bot)
     if screen == "botmodel":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -5256,6 +5623,19 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 "AI call nahi hogi. Commands aur keywords pe cooldown "
                 "nahi lagta.",
                 cooldown_kb(bot))
+    if screen == "groupflood":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"🛡️ **{bot_display_name(bot)} — Group Flood**\n\n"
+                f"Abhi ki limit: {group_flood_label(bot)}\n\n"
+                "Group me ek user 60 second me itne se zyada AI-chat "
+                "ya keyword messages bheje to extra messages ignore ho "
+                "jayenge — na reply, na AI call, na counting. Commands "
+                "(/start, /help, custom commands, /feedback, /id, "
+                "/rules, /about) hamesha chalte hain. DM pe kabhi nahi "
+                "lagta. Off = pehle jaisa behaviour.",
+                groupflood_kb(bot))
     if screen == "delete_confirm":
         bot = store.get_bot(kw.get("bot_id", ""))
         name = bot["name"] if bot else "?"
@@ -5604,7 +5984,11 @@ def _register_child_handlers(client: Client, bot_id: str):
                                          member.first_name or "dost")
                 if gw is not None:
                     try:
-                        await msg.reply_text(gw)
+                        # (v1.1.20) The owner's welcome buttons ride
+                        # along on the group welcome (none = as before).
+                        await msg.reply_text(
+                            gw,
+                            reply_markup=welcome_buttons_markup(bot))
                     except Exception:
                         pass
                 continue
@@ -5677,6 +6061,15 @@ def _register_child_handlers(client: Client, bot_id: str):
             except Exception:
                 pass
             return
+        # (v1.1.20) Group anti-flood — a keyword/AI-chat message
+        # over the limit is ignored entirely: no user record, no
+        # counting, no alert, no reply, no AI call. Commands still
+        # work; DMs are never limited.
+        if (_msg_is_group(msg)
+                and not (text or "").strip().startswith("/")
+                and group_flood_applies(bot, text)
+                and not group_flood_allowed(bot, user.id)):
+            return
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
         record_bot_user(bot, user.id, user.first_name or "")
@@ -5744,6 +6137,10 @@ def _register_child_handlers(client: Client, bot_id: str):
                                      is_group=_msg_is_group(msg),
                                      user_name=user.first_name or "",
                                      is_reply_to_bot=is_reply_to_bot)
+        # (v1.1.20) route_child_message may have ticked a keyword
+        # hit count — save it (the pre-route save above ran before
+        # routing, so this is what persists the hit).
+        store.set_bot(bot)
         # (v1.1.19) First-time DM greeting: a brand-new user in a DM
         # gets the bot's welcome text + a /help hint as ONE extra
         # message before the normal reply — never in a group, never
@@ -5804,8 +6201,12 @@ def _register_child_handlers(client: Client, bot_id: str):
             # (v1.1.18) A private /start gets the About/Help/Feedback
             # quick buttons; a group /start keeps only the owner's
             # stored URL buttons (group welcomes stay button-free).
+            # (v1.1.20) The owner's welcome buttons go below the
+            # quick buttons on a private /start, never replacing them.
             if routed.get("start") and not _msg_is_group(msg):
-                markup = child_start_markup(routed.get("buttons"))
+                markup = child_start_markup(
+                    routed.get("buttons"),
+                    welcome_buttons=welcome_buttons(bot))
             else:
                 markup = markup_from_buttons(routed.get("buttons"))
             await msg.reply_text(
@@ -6540,12 +6941,13 @@ def register_master_handlers(app: Client):
                 sess["bot_id"] = bot_id
                 await query.message.edit_text(
                     f"🔑 **{bot['name']}** — AI Key\n\n"
-                    f"Status: {bot_ai_key_status(bot)}\n\n"
+                    f"{bot_ai_key_masked(bot)}\n\n"
                     "Apni **OpenRouter API key** bhejo (free key: "
                     "openrouter.ai/keys).\n"
                     "Ye key SIRF is bot ki AI ke liye use hogi — "
                     "master ki key kabhi is bot me nahi lagti.\n"
-                    "Key save hogi, kabhi dikhayi nahi jayegi.",
+                    "Key save hogi, kabhi poori dikhayi nahi jayegi — "
+                    "sirf aakhri 4 characters dikhte hain.",
                     reply_markup=InlineKeyboardMarkup([
                         [_btn("❌ AI Key hatao",
                               f"aikey_rm:{bot['id']}")],
@@ -6577,19 +6979,58 @@ def register_master_handlers(app: Client):
                     return
                 sess["mode"] = "welcome"
                 sess["bot_id"] = bot_id
-                # v1.1.9: the editor shows the current ON/OFF state —
-                # OFF means /start uses the default greeting.
-                state = ("ON ✅ — custom welcome /start pe milega"
-                         if is_welcome_enabled(bot)
-                         else "OFF ⛔ — /start pe default greeting milega")
+                # (v1.1.20) The editor shows the current welcome
+                # buttons too, with add/delete on the same screen.
                 await query.message.edit_text(
-                    f"✏️ **{bot['name']}** — Welcome message\n\n"
-                    f"Status: {state}\n\n"
-                    f"Abhi ka welcome:\n{bot.get('welcome', '')}\n\n"
-                    f"Naya welcome bhejo (max {MAX_WELCOME_LEN} chars). "
-                    "{name} likho to user ka naam aa jayega.",
+                    welcome_editor_text(bot),
+                    reply_markup=welcome_kb(bot),
+                )
+                return
+            if data.startswith("wbtnadd:"):
+                bot_id = data[len("wbtnadd:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "wbtn_add"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    "🔘 **Welcome button add karo**\n\n"
+                    "Is format me bhejo:\n"
+                    "`text | url`\n\n"
+                    "Jaise: `Channel join karo | https://t.me/xyz`\n"
+                    f"Text 1–{MAX_WELCOME_BUTTON_TEXT_LEN} chars, URL "
+                    "http:// ya https:// se shuru ho "
+                    f"(max {MAX_WELCOME_BUTTON_URL_LEN} chars). "
+                    f"Max {MAX_WELCOME_BUTTONS} buttons per bot — ye "
+                    "buttons private /start pe (quick buttons ke neeche) "
+                    "aur group welcome pe dikhenge.",
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
+                return
+            if data.startswith("wbtndel:"):
+                parts = data[len("wbtndel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        idx = int(parts[1])
+                        btns = welcome_buttons(bot)
+                        if 0 <= idx < len(btns):
+                            log_event(
+                                store, bot["id"],
+                                f"welcome button delete: {btns[idx]['text']}")
+                            delete_welcome_button(store, bot, idx)
+                # Back in the editor (mode "welcome") with the
+                # updated list — the owner can add another button.
+                sess["mode"] = "welcome"
+                bot = store.get_bot(parts[0]) if len(parts) == 2 else None
+                if bot:
+                    sess["bot_id"] = bot["id"]
+                    await query.message.edit_text(
+                        welcome_editor_text(bot),
+                        reply_markup=welcome_kb(bot),
+                    )
+                else:
+                    await show_screen(query, store, sess)
                 return
             if data.startswith("bstats:"):
                 nav.push("botstats", bot_id=data[len("bstats:"):])
@@ -7110,6 +7551,29 @@ def register_master_handlers(app: Client):
                         "AI in groups "
                         + ("ON" if is_ai_in_groups_enabled(bot) else "OFF")
                         + " kiya")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.20: per-bot group anti-flood picker ------------
+            if data.startswith("flood:"):
+                bot_id = data[len("flood:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["bot_id"] = bot_id
+                nav.push("groupflood", bot_id=bot_id)
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("flood_set:"):
+                value = data[len("flood_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_group_flood(store, bot, value)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"Group flood: "
+                                  f"{group_flood_label(bot)}")
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.19: AI only-when-mentioned + first-DM greeting
@@ -7753,6 +8217,39 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}\n\nNaya welcome:\n{text[:400]}",
                 reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "wbtn_add":
+            # v1.1.20: add a welcome button ("text | url").
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if "|" not in text:
+                await msg.reply_text(
+                    "Format: `text | url`\n"
+                    "Jaise: `Channel join karo | https://t.me/xyz`",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            btn_text, btn_url = text.split("|", 1)
+            ok, info = add_welcome_button(store, bot, btn_text, btn_url)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"welcome button add: {btn_text.strip()}")
+            # Back in the editor with the updated list — the owner
+            # can add the second button or type a new welcome.
+            sess["mode"] = "welcome"
+            await msg.reply_text(
+                f"✅ {info}\n\n{welcome_editor_text(bot)}",
+                reply_markup=welcome_kb(bot),
             )
             return
         if mode == "rename":
