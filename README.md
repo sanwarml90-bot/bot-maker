@@ -1,7 +1,36 @@
-# Bot Creater v1.1.8 🤖
+# Bot Creater v1.1.9 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.9 — Top-commands analytics, new-user alert, reset stats, welcome on/off, broadcast history (2026-12-09)
+
+Cycle 5 of the 30-min improvement loop.
+
+- **📊 Per-bot top-commands analytics** — har command jo child bot serve
+  karta hai (`/start`, `/help`, `/about`, custom commands — sab) ab
+  `cmd_counts` me gina jata hai. My Bots → bot → Stats me top 5 commands
+  (command + count) dikhte hain, count ke hisaab se sorted. Purane bots
+  ke liye khaali dict backfill hota hai.
+- **🔔 Per-bot new-user alert** — My Bots → bot → "🔔 New user alert:
+  ON/OFF" toggle (default ON). Jab koi naya user child bot ko pehli baar
+  message karta hai, to master bot owner ko DM bhejta hai: naye user ka
+  naam + id + kaunsa bot. Dusri baar message pe alert nahi, toggle OFF
+  pe nahi, aur bot ke apne owner ke message pe bhi nahi. Alert
+  best-effort hai — send fail ho to bot kaam karta rehta hai.
+- **🧹 Per-bot reset stats** — My Bots → bot → Reset stats → Confirm
+  screen ("Haan, reset karo" / Back). Confirm pe sirf counters zero
+  hote hain (messages, commands, top commands) — users, keywords,
+  commands aur baaki sab waise hi rehte hain. Cancel pe kuch nahi badalta.
+- **🔔 Per-bot welcome on/off toggle** — My Bots → bot → "🔔 Welcome:
+  ON/OFF". OFF ho to child bot ka /start (aur group welcome) owner ke
+  custom welcome ki jagah built-in default greeting deta hai ("Namaste!
+  Main {name} hoon 🙂 /help likho."). Custom text save rehta hai — ON
+  karte hi wapas. Welcome editor screen me abhi ka ON/OFF status dikhta hai.
+- **📜 Owner Panel → Broadcast history** — Owner Panel me naya button:
+  owner ke aakhri 5 broadcasts (newest pehle) — time (IST), target label,
+  sent count. Abhi tak koi broadcast na ho to "Koi broadcast abhi tak
+  nahi hua." Read-only screen hai, sirf Back button.
 
 ## v1.1.8 — Custom commands, AI fallback reply, per-user cooldown, custom /about, All Bots overview (2026-12-09)
 
@@ -119,6 +148,8 @@ entry `/panel` command se ya main menu ke **👑 Owner Panel** button se
   nahi hoti), default system prompt **view/change/reset**.
 - **📣 Broadcast** — message likho → preview + Confirm → sab master-bot
   users ko jata hai, sent count ke saath.
+- **📜 Broadcast history** — owner ke aakhri 5 broadcasts (time in IST,
+  target, sent count), newest pehle. Read-only hai.
 - **📜 Logs** — master-bot ke recent events/errors (last 20).
 - **🛠️ Maintenance** — New Bot creation ON/OFF. Band ho to users ko
   "paused" message milta hai; owner phir bhi bana sakta hai.
@@ -288,7 +319,9 @@ Fix:
 5. **🤖 My Bots** me bot chuno: **On/Off, Edit, ✏️ Welcome, 📊 Stats,
    🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, API Key badlo, 🔑 AI Key, Logs, Delete**. Edit pe AI ko bot ki **poori details
    pehle** milti hain, phir tum bologe "ye change karo" aur AI agent ki
-   tarah edit karegi — ho jaye to **Done** dabao.
+   tarah edit karegi — ho jaye to **Done** dabao. Stats me top 5 commands
+   bhi dikhte hain; Welcome aur New user alert ke ON/OFF toggle aur
+   🧹 Reset stats bhi yahin hain.
 6. Har user **max 3 bots** bana sakta hai. Har screen pe **⬅️ Back** button hai.
 
 ## Child bot kya-kya karta hai (v1)
@@ -297,11 +330,13 @@ Fix:
 - AI chat toggle (ON = anjaan messages ka AI jawab, Hinglish me) —
   **AI ke liye bot owner ki apni OpenRouter key chahiye** (My Bots →
   🔑 AI Key; bina key ke AI OFF rehta hai, master ki key kabhi nahi lagti)
-- Welcome message (DM + naye group members)
+- Welcome message (DM + naye group members) — ON/OFF toggle bhi hai;
+  OFF ho to default greeting milta hai
 - Replies pe inline URL buttons
 - Keyword auto-replies (whole-word match)
 - Owner-only `/broadcast` (child bot ke users ko)
 - Owner-only `/stats` (users, messages)
+- Naya user pehle baar message kare to owner ko alert DM (toggleable)
 - Templates: 🤖 AI Chat Bot, 👋 Welcome Bot, 📁 File Store Bot,
   ❓ Quiz Bot, 🙋 FAQ / Support Bot
 
@@ -341,7 +376,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**227 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**255 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
@@ -390,7 +425,20 @@ message window extend nahi karta, per-user timer, in-memory only; custom
 /about: har bot pe /about, custom text ya default, /help me tabhi jab set
 ho; All Bots overview: read-only summary — naam, status, users, messages,
 owner-only + sirf Back button; export/import: chaaro naye fields
-round-trip, purane bots ke liye backfill defaults).
+round-trip, purane bots ke liye backfill defaults),
+**v1.1.9** (top-commands analytics: har served command `cmd_counts` me
+gina jata hai — /start, /help, /about, custom, mention/case-insensitive —
+Stats screen me top 5; new-user alert: pehli baar message pe owner ko DM
+(naam + id + bot), dusri baar / toggle OFF / bot owner pe nahi, send fail
+kabhi crash nahi karta, child-route end-to-end test hai; reset stats:
+Confirm/Cancel screen, sirf counters zero hote hain, users/keywords
+bache rehte hain, cancel pe kuch nahi badalta; welcome on/off: OFF pe
+/start aur group welcome default greeting dete hain, ON pe custom wapas,
+editor screen me status dikhta hai; broadcast history: owner broadcast
+record hota hai (IST time + target + sent), max 5, newest pehle, khaali
+pe "Koi broadcast abhi tak nahi hua", owner-only + sirf Back; export/
+import: cmd_counts, new_user_alert, welcome_enabled round-trip + purane
+bots ke liye backfill defaults).
 
 ## Notes / limits (v1)
 

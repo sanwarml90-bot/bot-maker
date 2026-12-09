@@ -3586,5 +3586,491 @@ class TestV118Flows(unittest.IsolatedAsyncioTestCase):
                                 for t, _ in q.answered))
 
 
+# --------------------------------------------------------------------------
+# v1.1.9 regression tests — per-bot top-commands analytics, new-user
+# alert, reset stats, welcome on/off, Owner Panel broadcast history.
+# --------------------------------------------------------------------------
+
+class TestV119Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v119_defaults(self):
+        self.assertEqual(self.bot.get("cmd_counts"), {})
+        self.assertTrue(self.bot.get("new_user_alert"))
+        self.assertTrue(self.bot.get("welcome_enabled"))
+
+    def test_record_bot_message_counts_per_command(self):
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_bot_message(self.bot, "/help@testbot")
+        bm.record_bot_message(self.bot, "/PRICE")
+        bm.record_bot_message(self.bot, "hello")
+        bm.record_bot_message(self.bot, "/unknown cmd")
+        self.assertEqual(self.bot["msg_count"], 6)
+        self.assertEqual(self.bot["cmd_count"], 5)
+        self.assertEqual(self.bot["cmd_counts"], {
+            "/start": 2, "/help": 1, "/price": 1, "/unknown": 1})
+
+    def test_top_commands_sorted_and_capped(self):
+        self.bot["cmd_counts"] = {"/a": 2, "/b": 5, "/c": 5, "/d": 1,
+                                  "/e": 3, "/f": 4, "/g": 0}
+        self.assertEqual(bm.top_commands(self.bot),
+                         [("/b", 5), ("/c", 5), ("/f", 4), ("/e", 3),
+                          ("/a", 2)])
+        self.assertEqual(len(bm.top_commands(self.bot, limit=2)), 2)
+        self.assertEqual(bm.top_commands({}), [])
+        self.assertEqual(bm.top_commands({"cmd_counts": "nope"}), [])
+
+    def test_bot_detail_stats_shows_top_commands(self):
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_bot_message(self.bot, "/help")
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Top commands:", text)
+        self.assertIn("/start — 2", text)
+        self.assertIn("/help — 1", text)
+        # No commands yet: the empty line, not a crash.
+        other = _make_bot(self.store, owner=222)
+        self.assertIn("abhi koi nahi",
+                      bm.bot_detail_stats_text(other))
+
+    def test_normalize_backfills_v119_fields(self):
+        old = {"id": "old1", "name": "Old", "token": "T",
+               "cmd_counts": "broken"}
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["cmd_counts"], {})
+        self.assertTrue(old["new_user_alert"])
+        self.assertTrue(old["welcome_enabled"])
+        # Explicit False values are kept, not overwritten.
+        old2 = {"id": "old2", "name": "Old2", "token": "T",
+                "new_user_alert": False, "welcome_enabled": False}
+        bm._normalize_bot_fields(old2)
+        self.assertFalse(old2["new_user_alert"])
+        self.assertFalse(old2["welcome_enabled"])
+
+    def test_export_import_roundtrip_new_fields(self):
+        self.bot["cmd_counts"] = {"/start": 3, "/help": 1}
+        bm.set_new_user_alert(self.store, self.bot, False)
+        bm.set_welcome_enabled(self.store, self.bot, False)
+        bm.record_broadcast_history(
+            self.store, "👥 All users", 2,
+            now=datetime(2026, 12, 9, 0, 21, tzinfo=timezone.utc))
+        raw = bm.export_data_bytes(self.store)
+        store2, _ = _make_store()
+        ok, _info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["cmd_counts"], {"/start": 3, "/help": 1})
+        self.assertFalse(got["new_user_alert"])
+        self.assertFalse(got["welcome_enabled"])
+        self.assertEqual(len(store2.data["broadcast_history"]), 1)
+        self.assertEqual(store2.data["broadcast_history"][0]["sent"], 2)
+        self.assertEqual(
+            store2.data["broadcast_history"][0]["target"], "👥 All users")
+        self.assertIn("05:51 AM IST",
+                      store2.data["broadcast_history"][0]["ts"])
+
+    def test_reset_bot_stats_clears_only_counts(self):
+        self.bot["msg_count"] = 12
+        self.bot["cmd_count"] = 7
+        self.bot["cmd_counts"] = {"/start": 5, "/help": 2}
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.add_bot_keyword(self.store, self.bot, "price", "plans dekho")
+        self.store.set_bot(self.bot)
+        info = bm.reset_bot_stats(self.store, self.bot)
+        self.assertIn("Stats reset kar diye", info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 0)
+        self.assertEqual(got["cmd_count"], 0)
+        self.assertEqual(got["cmd_counts"], {})
+        # Users, keywords and everything else are untouched.
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["keywords"], {"price": "plans dekho"})
+        self.assertTrue(got["welcome_enabled"])
+
+    def test_welcome_toggle_helpers(self):
+        self.assertTrue(bm.is_welcome_enabled(self.bot))
+        self.assertEqual(bm.default_welcome_text(self.bot),
+                         "Namaste! Main Test Bot hoon 🙂 /help likho.")
+        bm.set_welcome_enabled(self.store, self.bot, False)
+        self.assertFalse(bm.is_welcome_enabled(
+            self.store.get_bot(self.bot["id"])))
+        bm.set_welcome_enabled(self.store, self.bot, True)
+        self.assertTrue(bm.is_welcome_enabled(
+            self.store.get_bot(self.bot["id"])))
+
+    def test_new_user_alert_toggle_helpers(self):
+        self.assertTrue(bm.is_new_user_alert_enabled(self.bot))
+        bm.set_new_user_alert(self.store, self.bot, False)
+        self.assertFalse(bm.is_new_user_alert_enabled(
+            self.store.get_bot(self.bot["id"])))
+        bm.set_new_user_alert(self.store, self.bot, True)
+        self.assertTrue(bm.is_new_user_alert_enabled(
+            self.store.get_bot(self.bot["id"])))
+
+    def test_broadcast_history_record_and_cap(self):
+        self.assertIn("Koi broadcast abhi tak nahi",
+                      bm.broadcast_history_text(self.store))
+        for i in range(6):
+            bm.record_broadcast_history(
+                self.store, f"T{i}", i,
+                now=datetime(2026, 12, 9, 0, 10 + i, tzinfo=timezone.utc))
+        history = self.store.data["broadcast_history"]
+        self.assertEqual(len(history), 5)  # capped at 5, oldest dropped
+        self.assertEqual([h["target"] for h in history],
+                         ["T1", "T2", "T3", "T4", "T5"])
+        text = bm.broadcast_history_text(self.store)
+        # Newest first.
+        self.assertLess(text.index("T5"), text.index("T4"))
+        self.assertNotIn("T0", text)
+        self.assertIn("T5", text)
+        self.assertIn("5 users", text)
+        self.assertIn("05:45 AM IST", text)
+
+
+class TestV119Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.set_bot_welcome(self.store, self.bot, "Mera swagat! 🙏")
+        self.bot = self.store.get_bot(self.bot["id"])
+
+    def test_start_uses_custom_welcome_when_on(self):
+        r = bm.route_child_message(self.bot, "/start", 999)
+        self.assertEqual(r["text"], "Mera swagat! 🙏")
+
+    def test_start_uses_default_greeting_when_off(self):
+        bm.set_welcome_enabled(self.store, self.bot, False)
+        bot = self.store.get_bot(self.bot["id"])
+        r = bm.route_child_message(bot, "/start", 999)
+        self.assertEqual(r["text"], bm.default_welcome_text(bot))
+        self.assertNotIn("Mera swagat", r["text"])
+        # Switching back ON restores the custom welcome.
+        bm.set_welcome_enabled(self.store, bot, True)
+        r2 = bm.route_child_message(
+            self.store.get_bot(bot["id"]), "/start", 999)
+        self.assertEqual(r2["text"], "Mera swagat! 🙏")
+
+    def test_welcome_off_does_not_break_other_commands(self):
+        bm.set_welcome_enabled(self.store, self.bot, False)
+        bot = self.store.get_bot(self.bot["id"])
+        r = bm.route_child_message(bot, "/help", 999)
+        self.assertIn("/start", r["text"])
+        r2 = bm.route_child_message(bot, "/about", 999)
+        self.assertEqual(r2["text"], bm.DEFAULT_ABOUT_TEXT)
+
+
+class TestV119NewUserAlert(unittest.IsolatedAsyncioTestCase):
+    """Per-bot new-user alert: the owner gets a DM on a user's FIRST
+    message to a child bot — never on the second, never when OFF,
+    never for the bot's own owner."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def test_alert_sent_on_first_message_only(self):
+        client = _FakeMasterClient()
+        sent = await bm.maybe_send_new_user_alert(
+            client, self.bot, 555, "Rahul", True)
+        self.assertTrue(sent)
+        self.assertEqual(len(client.sent), 1)
+        uid, text = client.sent[0]
+        self.assertEqual(uid, self.OWNER)
+        self.assertIn("Rahul", text)
+        self.assertIn("555", text)
+        self.assertIn("Test Bot", text)
+        # Second message from the same user: no alert.
+        sent2 = await bm.maybe_send_new_user_alert(
+            client, self.bot, 555, "Rahul", False)
+        self.assertFalse(sent2)
+        self.assertEqual(len(client.sent), 1)
+
+    async def test_no_alert_when_toggle_off(self):
+        bm.set_new_user_alert(self.store, self.bot, False)
+        client = _FakeMasterClient()
+        sent = await bm.maybe_send_new_user_alert(
+            client, self.store.get_bot(self.bot["id"]), 555, "Rahul", True)
+        self.assertFalse(sent)
+        self.assertEqual(client.sent, [])
+
+    async def test_no_alert_for_bot_owner(self):
+        client = _FakeMasterClient()
+        sent = await bm.maybe_send_new_user_alert(
+            client, self.bot, 111, "Owner", True)
+        self.assertFalse(sent)
+        self.assertEqual(client.sent, [])
+
+    async def test_send_failure_never_raises(self):
+        client = _FakeMasterClient(fail_uids={self.OWNER})
+        sent = await bm.maybe_send_new_user_alert(
+            client, self.bot, 555, "Rahul", True)
+        self.assertFalse(sent)
+        sent_none = await bm.maybe_send_new_user_alert(
+            None, self.bot, 555, "Rahul", True)
+        self.assertFalse(sent_none)
+
+    async def test_child_route_alerts_first_message(self):
+        """End-to-end through the real child _route handler: a new
+        user's first message alerts the owner, the second does not,
+        and the bot owner's own message does not."""
+        old_store, old_sessions = bm.STORE, bm.SESSIONS
+        old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        client = _FakeMasterClient()
+        bm.MASTER_CLIENT = client
+        try:
+            app = Client("t-child-alert", api_id=123, api_hash="abc",
+                         bot_token="1:abc", in_memory=True)
+            bm._register_child_handlers(app, self.bot["id"])
+            await asyncio.sleep(0.1)
+            route = None
+            for handlers in app.dispatcher.groups.values():
+                for hh in handlers:
+                    if hh.callback.__name__ == "_route":
+                        route = hh.callback
+            self.assertIsNotNone(route)
+
+            class _FakeChildUser:
+                def __init__(self, uid, name):
+                    self.id = uid
+                    self.first_name = name
+                    self.is_bot = False
+
+            class _FakeChildMsg:
+                def __init__(self, uid, name, text):
+                    self.from_user = _FakeChildUser(uid, name)
+                    self.text = text
+                    self.caption = None
+                    self.reply_to_message = None
+                    self.replied = []
+
+                async def reply_text(self, text, **_kw):
+                    self.replied.append(text)
+
+            await route(None, _FakeChildMsg(555, "Rahul", "/start"))
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+            self.assertEqual(got["msg_count"], 1)
+            self.assertEqual(got["cmd_counts"], {"/start": 1})
+            self.assertEqual(len(client.sent), 1)
+            self.assertEqual(client.sent[0][0], self.OWNER)
+            self.assertIn("Rahul", client.sent[0][1])
+            self.assertIn("555", client.sent[0][1])
+            # Second message: user recorded, counts up, no new alert.
+            await route(None, _FakeChildMsg(555, "Rahul", "hello"))
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["msg_count"], 2)
+            self.assertEqual(len(client.sent), 1)
+            # The bot owner's own first message: no alert.
+            await route(None, _FakeChildMsg(111, "Owner", "/start"))
+            self.assertEqual(len(client.sent), 1)
+            # Alert OFF: a brand-new user gets no alert either.
+            bm.set_new_user_alert(
+                self.store, self.store.get_bot(self.bot["id"]), False)
+            await route(None, _FakeChildMsg(888, "Neha", "/start"))
+            self.assertEqual(len(client.sent), 1)
+            self.assertEqual(
+                len(self.store.get_bot(self.bot["id"])["users"]), 3)
+        finally:
+            bm.STORE = old_store
+            bm.SESSIONS = old_sessions
+            bm.MASTER_CLIENT = old_master
+
+
+class TestV119Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Welcome toggle / New user alert / Reset stats, and
+    Owner Panel -> Broadcast history, driven through the master
+    harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def _callback_with_client(self, h, client, data):
+        q = _FakeQuery(h.user_id, data)
+        await h.cbs["_callbacks"](client, q)
+        return q
+
+    def test_manage_keyboard_has_v119_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"welcometoggle:{self.bot['id']}", cbs)
+        self.assertIn(f"newalert:{self.bot['id']}", cbs)
+        self.assertIn(f"resetstats:{self.bot['id']}", cbs)
+        self.assertTrue(any("Welcome: ON" in t for t in labels))
+        self.assertTrue(any("New user alert: ON" in t for t in labels))
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"bstats:{self.bot['id']}", cbs)
+        self.assertIn(f"del:{self.bot['id']}", cbs)
+        # Owner Panel has the history button.
+        panel_cbs = [b.callback_data for row in bm.panel_kb().inline_keyboard
+                     for b in row]
+        self.assertIn("panel_bcast_history", panel_cbs)
+
+    async def test_welcome_toggle_flow(self):
+        bm.set_bot_welcome(self.store, self.bot, "Mera swagat! 🙏")
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"welcome:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "welcome")
+            self.assertIn("ON ✅", q.message.edited[-1][0])
+            self.assertIn("Mera swagat", q.message.edited[-1][0])
+            # Toggle OFF from the manage screen (the welcome screen
+            # does not push nav, so we are still on manage).
+            q2 = await h.callback(f"welcometoggle:{self.bot['id']}")
+            self.assertFalse(bm.is_welcome_enabled(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in q2.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("Welcome: OFF" in t for t in labels))
+            r = bm.route_child_message(
+                self.store.get_bot(self.bot["id"]), "/start", 999)
+            self.assertEqual(r["text"], bm.default_welcome_text(self.bot))
+            # Toggle back ON: custom welcome returns.
+            await h.callback(f"welcometoggle:{self.bot['id']}")
+            self.assertTrue(bm.is_welcome_enabled(
+                self.store.get_bot(self.bot["id"])))
+            r2 = bm.route_child_message(
+                self.store.get_bot(self.bot["id"]), "/start", 999)
+            self.assertEqual(r2["text"], "Mera swagat! 🙏")
+
+    async def test_new_user_alert_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"newalert:{self.bot['id']}")
+            self.assertFalse(bm.is_new_user_alert_enabled(
+                self.store.get_bot(self.bot["id"])))
+            q = await h.callback(f"newalert:{self.bot['id']}")
+            self.assertTrue(bm.is_new_user_alert_enabled(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in q.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("New user alert: ON" in t for t in labels))
+
+    async def test_new_user_alert_toggle_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"newalert:{self.bot['id']}")
+            self.assertTrue(bm.is_new_user_alert_enabled(
+                self.store.get_bot(self.bot["id"])))
+
+    async def test_reset_stats_flow(self):
+        self.bot["msg_count"] = 12
+        self.bot["cmd_count"] = 7
+        self.bot["cmd_counts"] = {"/start": 5, "/help": 2}
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.add_bot_keyword(self.store, self.bot, "price", "plans dekho")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"resetstats:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Stats reset kar dun", text)
+            self.assertIn("Messages: 12", text)
+            self.assertIn("Commands: 7", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"resetstats_yes:{self.bot['id']}", cbs)
+            self.assertIn("back", cbs)
+            q2 = await h.callback(f"resetstats_yes:{self.bot['id']}")
+            self.assertIn("Stats reset kar diye",
+                          q2.message.edited[-1][0])
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["msg_count"], 0)
+            self.assertEqual(got["cmd_count"], 0)
+            self.assertEqual(got["cmd_counts"], {})
+            # Users and keywords survived the reset.
+            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+            self.assertEqual(got["keywords"], {"price": "plans dekho"})
+            # The Stats screen now shows the empty top-commands line.
+            q3 = await h.callback(f"bstats:{self.bot['id']}")
+            self.assertIn("Messages served: 0", q3.message.edited[-1][0])
+            self.assertIn("abhi koi nahi", q3.message.edited[-1][0])
+
+    async def test_reset_stats_cancel_leaves_counts(self):
+        self.bot["msg_count"] = 9
+        self.bot["cmd_count"] = 4
+        self.bot["cmd_counts"] = {"/start": 4}
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"resetstats:{self.bot['id']}")
+            q = await h.callback("back")
+            self.assertIn("Test Bot", q.message.edited[-1][0])
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["msg_count"], 9)
+            self.assertEqual(got["cmd_count"], 4)
+            self.assertEqual(got["cmd_counts"], {"/start": 4})
+
+    async def test_reset_stats_other_user_cannot(self):
+        self.bot["msg_count"] = 9
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"resetstats_yes:{self.bot['id']}")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["msg_count"], 9)
+
+    async def test_broadcast_history_flow(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_bcast_history")
+            self.assertIn("Koi broadcast abhi tak nahi",
+                          q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertEqual(cbs, ["back"])  # read-only: Back only
+            bm.record_broadcast_history(
+                self.store, "👥 All users", 3,
+                now=datetime(2026, 12, 9, 0, 21, tzinfo=timezone.utc))
+            bm.record_broadcast_history(
+                self.store, "🤖 Bot owners only", 1,
+                now=datetime(2026, 12, 9, 0, 30, tzinfo=timezone.utc))
+            q2 = await h.callback("panel_bcast_history")
+            text = q2.message.edited[-1][0]
+            self.assertIn("Broadcast history", text)
+            self.assertIn("👥 All users: 3 users", text)
+            self.assertIn("🤖 Bot owners only: 1 users", text)
+            # Newest first.
+            self.assertLess(text.index("Bot owners only"),
+                            text.index("All users"))
+            self.assertIn("06:00 AM IST", text)
+
+    async def test_broadcast_history_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_bcast_history")
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
+
+    async def test_owner_broadcast_send_records_history(self):
+        self.store.data["users"]["222"] = {"bots": []}
+        self.store.save()
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            await h.callback("panel_broadcast")
+            await h.callback("panel_bc_target:all")
+            self.assertEqual(h.sess()["mode"], "panel_broadcast")
+            msg = await h.text("Hello sabko! 🌞")
+            self.assertTrue(any("Broadcast preview" in t
+                                for t, _ in msg.replied))
+            client = _FakeMasterClient()
+            q = await self._callback_with_client(h, client, "bc_send")
+            self.assertEqual(sorted(u for u, _ in client.sent), [111, 222])
+            self.assertIn("Broadcast ho gaya", q.message.edited[-1][0])
+            history = self.store.data["broadcast_history"]
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["target"], "👥 All users")
+            self.assertEqual(history[0]["sent"], 2)
+            # The history screen shows it.
+            q2 = await h.callback("panel_bcast_history")
+            self.assertIn("👥 All users: 2 users",
+                          q2.message.edited[-1][0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

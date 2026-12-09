@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.8 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.9 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.8"
+VERSION = "1.1.9"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -57,6 +57,9 @@ MAX_CUSTOM_COMMANDS_PER_BOT = 10
 MAX_CUSTOM_COMMAND_REPLY_LEN = 300
 MAX_AI_FALLBACK_LEN = 300
 MAX_ABOUT_LEN = 300
+# v1.1.9 limits: owner broadcast history entries kept.
+MAX_BROADCAST_HISTORY = 5
+MAX_TOP_COMMANDS_SHOWN = 5
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
 COOLDOWN_OPTIONS = (0, 10, 30, 60)
@@ -233,6 +236,9 @@ class Store:
         settings.setdefault("ai_model", "auto")
         settings.setdefault("ai_prompt_default", DEFAULT_AI_PROMPT)
         data.setdefault("master_log", [])
+        # v1.1.9: owner broadcast history (newest last in storage,
+        # shown newest first) — capped at MAX_BROADCAST_HISTORY.
+        data.setdefault("broadcast_history", [])
         for bot in data.get("bots", {}).values():
             if isinstance(bot, dict):
                 _normalize_bot_fields(bot)
@@ -302,6 +308,17 @@ class Store:
             # Custom /about text (v1.1.8): None = the default
             # "Ye bot Bot Creater se bana hai 🤖".
             "about_text": None,
+            # Per-command counts (v1.1.9): {"/start": 3, ...} — every
+            # command the child bot serves is counted here, for the
+            # top-commands section of the per-bot Stats screen.
+            "cmd_counts": {},
+            # New-user alert (v1.1.9): when True, the owner gets a DM
+            # the first time a new user messages this child bot.
+            "new_user_alert": True,
+            # Welcome on/off (v1.1.9): when False, /start (and the
+            # group welcome) use the built-in default greeting instead
+            # of the owner's custom welcome text.
+            "welcome_enabled": True,
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -453,7 +470,8 @@ def _normalize_bot_fields(bot: dict) -> None:
     ai_enabled, display_name and ai_lang too — an unknown ai_lang is
     reset to Hinglish. (v1.1.8): custom_commands, ai_fallback,
     cooldown_sec and about_text too — an unknown cooldown is reset
-    to Off."""
+    to Off. (v1.1.9): cmd_counts, new_user_alert and welcome_enabled
+    too — a non-dict cmd_counts is reset to empty."""
     bot.setdefault("keywords", {})
     bot.setdefault("welcome",
                    f"Namaste! Main {bot.get('name', 'Bot')} hoon 🙂 "
@@ -470,6 +488,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     cooldown = bot.get("cooldown_sec", 0)
     bot["cooldown_sec"] = cooldown if cooldown in COOLDOWN_OPTIONS else 0
     bot.setdefault("about_text", None)
+    # (v1.1.9): per-command counts, new-user alert, welcome toggle.
+    # A damaged cmd_counts (e.g. not a dict after a bad import) is
+    # reset to empty rather than crashing the stats screen.
+    if not isinstance(bot.get("cmd_counts"), dict):
+        bot["cmd_counts"] = {}
+    bot.setdefault("cmd_counts", {})
+    bot.setdefault("new_user_alert", True)
+    bot.setdefault("welcome_enabled", True)
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1661,16 +1687,40 @@ async def send_bot_broadcast(client, bot: dict, body: str) -> int:
 def record_bot_message(bot: dict, text: str) -> None:
     """Count one incoming message for a child bot: every message bumps
     msg_count; a message starting with '/' also bumps cmd_count
-    (commands served). Pure counter — the caller saves the bot."""
+    (commands served). (v1.1.9) The exact command is also counted in
+    bot["cmd_counts"] ({"command": n}) — /start, /help, /about and
+    custom commands all count, with any @botname mention stripped.
+    Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
-    if (text or "").strip().startswith("/"):
+    stripped = (text or "").strip()
+    if stripped.startswith("/"):
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
+        cmd = stripped.split()[0].split("@")[0].lower()
+        counts = bot.setdefault("cmd_counts", {})
+        if isinstance(counts, dict):
+            counts[cmd] = counts.get(cmd, 0) + 1
+
+
+def top_commands(bot: dict, limit: int = MAX_TOP_COMMANDS_SHOWN) -> list:
+    """The bot's most-used commands (v1.1.9): [(command, count)] sorted
+    by count desc, then command asc (so ties are deterministic).
+    Bots created before v1.1.9 have no cmd_counts — they read as []."""
+    counts = bot.get("cmd_counts") or {}
+    if not isinstance(counts, dict):
+        return []
+    ranked = sorted(
+        ((cmd, n) for cmd, n in counts.items()
+         if isinstance(cmd, str) and isinstance(n, int)),
+        key=lambda item: (-item[1], item[0]),
+    )
+    return ranked[:limit]
 
 
 def bot_detail_stats_text(bot: dict) -> str:
     """Per-bot stats for My Bots → Stats (v1.1.5): messages served,
     commands served, started-at in IST, ON/OFF. Bots created before
-    v1.1.5 have no cmd_count — it reads as 0."""
+    v1.1.5 have no cmd_count — it reads as 0. (v1.1.9) The top 5 most
+    used commands are listed too, from bot["cmd_counts"]."""
     from datetime import timedelta
     ist = timezone(timedelta(hours=5, minutes=30))
     started = "?"
@@ -1680,7 +1730,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         started = created.strftime("%d %b %Y, %I:%M %p IST")
     except Exception:
         pass
-    return (
+    text = (
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
@@ -1689,6 +1739,13 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}"
     )
+    top = top_commands(bot)
+    if top:
+        text += "\n\nTop commands:\n" + "\n".join(
+            f"• {cmd} — {n}" for cmd, n in top)
+    else:
+        text += "\n\nTop commands: abhi koi nahi"
+    return text
 
 
 def add_bot_keyword(store: Store, bot: dict, keyword: str,
@@ -2105,6 +2162,127 @@ def all_bots_overview_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------
+# v1.1.9 — per-bot top-commands analytics (see record_bot_message /
+# top_commands above), per-bot new-user alert, per-bot reset stats,
+# per-bot welcome on/off toggle, Owner Panel broadcast history.
+# Pure helpers (no network, except the alert send) so they are easy to
+# test. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def default_welcome_text(bot: dict) -> str:
+    """The built-in default greeting for a child bot — the same text a
+    new bot is created with. Used for /start (and the group welcome)
+    when the owner's custom welcome is switched OFF."""
+    return (f"Namaste! Main {bot.get('name', 'Bot')} hoon 🙂 "
+            "/help likho.")
+
+
+def is_welcome_enabled(bot: dict) -> bool:
+    """True unless the owner switched this bot's custom welcome OFF.
+    Bots created before v1.1.9 have no field — they read as ON."""
+    return bot.get("welcome_enabled", True) is not False
+
+
+def set_welcome_enabled(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's custom welcome on/off and save. OFF means
+    /start and the group welcome use the built-in default greeting;
+    the custom text stays saved and comes back when switched ON."""
+    bot["welcome_enabled"] = bool(on)
+    store.set_bot(bot)
+
+
+def is_new_user_alert_enabled(bot: dict) -> bool:
+    """True unless the owner switched this bot's new-user alert OFF.
+    Bots created before v1.1.9 have no field — they read as ON."""
+    return bot.get("new_user_alert", True) is not False
+
+
+def set_new_user_alert(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's new-user alert on/off and save."""
+    bot["new_user_alert"] = bool(on)
+    store.set_bot(bot)
+
+
+async def maybe_send_new_user_alert(client, bot: dict, user_id: int,
+                                    name: str = "", is_new: bool = False,
+                                    ) -> bool:
+    """DM the OWNER (OWNER_ID) when a user messages a child bot for the
+    FIRST time (v1.1.9): new user's name + id + which bot. The caller
+    passes the client to send from — in production the master bot's
+    client, so the DM comes from the master bot (the owner always
+    talks to it). Returns False (and never raises) when there is
+    nothing to alert about: not a first message, alert switched OFF,
+    or the bot's own owner messaging their own bot. A failed send
+    (e.g. the owner never started the bot that would send it) is also
+    swallowed — the alert is best-effort, never a crash."""
+    if not is_new:
+        return False
+    if not is_new_user_alert_enabled(bot):
+        return False
+    if user_id == bot.get("owner_id"):
+        return False
+    if client is None:
+        return False
+    text = (
+        f"🔔 Naya user — {bot.get('name')} (@{bot.get('username')})\n"
+        f"{(name or '—').strip() or '—'} (`{user_id}`) ne pehli baar "
+        "message kiya."
+    )
+    try:
+        await client.send_message(OWNER_ID, text)
+        return True
+    except Exception:
+        return False
+
+
+def reset_bot_stats(store: Store, bot: dict) -> str:
+    """Reset a child bot's stats only (v1.1.9): msg_count, cmd_count
+    and cmd_counts go back to 0/empty. Users, keywords, commands,
+    schedules and everything else are untouched. Saves and returns
+    the confirmation text."""
+    bot["msg_count"] = 0
+    bot["cmd_count"] = 0
+    bot["cmd_counts"] = {}
+    store.set_bot(bot)
+    return "Stats reset kar diye ✅"
+
+
+def record_broadcast_history(store: Store, target_label: str,
+                             sent: int, now=None) -> None:
+    """Record one owner broadcast (v1.1.9) in
+    data["broadcast_history"]: IST time, target label, sent count.
+    Only the 5 most recent are kept. Pure storage — the caller saves
+    via the store."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    history = store.data.setdefault("broadcast_history", [])
+    history.append({
+        "ts": now.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST"),
+        "target": str(target_label),
+        "sent": int(sent),
+    })
+    del history[:-MAX_BROADCAST_HISTORY]
+    store.save()
+
+
+def broadcast_history_text(store: Store) -> str:
+    """Owner Panel broadcast history (v1.1.9): the last 5 owner
+    broadcasts, newest first — time (IST), target, sent count."""
+    history = store.data.get("broadcast_history", []) or []
+    lines = ["📜 **Broadcast history**\n"]
+    if not history:
+        lines.append("Koi broadcast abhi tak nahi hua.")
+        return "\n".join(lines)
+    for entry in reversed(history):
+        lines.append(
+            f"• {entry.get('ts', '?')} — {entry.get('target', '?')}: "
+            f"{entry.get('sent', 0)} users")
+    return "\n".join(lines)
+
+
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None) -> dict:
     """Route one incoming message for a child bot.
@@ -2123,6 +2301,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # set, else the default line) — not just File Store bots.
             return {"text": bot_about_text(bot),
                     "buttons": None, "ai": False}
+        if cmd == "/start":
+            # v1.1.9: welcome OFF means the built-in default greeting,
+            # not the owner's custom welcome text. Buttons (if any)
+            # still come from the /start command config.
+            cfg = commands.get("/start") or {}
+            if is_welcome_enabled(bot):
+                text = cfg.get("text") or bot.get("welcome", "")
+            else:
+                text = default_welcome_text(bot)
+            return {"text": text,
+                    "buttons": cfg.get("buttons") or None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -2225,6 +2414,12 @@ def manage_kb(bot):
     toggle = "⏸️ Off karo" if bot.get("on") else "▶️ On karo"
     ai_toggle = ("🤖 AI: ON ✅" if is_bot_ai_enabled(bot)
                  else "🤖 AI: OFF ⛔")
+    # v1.1.9: welcome + new-user-alert toggles show their state.
+    welcome_toggle = ("🔔 Welcome: ON ✅" if is_welcome_enabled(bot)
+                      else "🔔 Welcome: OFF ⛔")
+    alert_toggle = ("🔔 New user alert: ON ✅"
+                    if is_new_user_alert_enabled(bot)
+                    else "🔔 New user alert: OFF ⛔")
     return InlineKeyboardMarkup([
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
@@ -2232,7 +2427,8 @@ def manage_kb(bot):
         [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
-        [_btn("👥 Users", f"busers:{bot['id']}")],
+        [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
+        [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
@@ -2383,6 +2579,7 @@ def panel_kb():
         [_btn("📊 Dashboard", "panel_dashboard"), _btn("👥 Users", "panel_users")],
         [_btn("🤖 All Bots", "panel_bots"), _btn("🧠 AI Settings", "panel_ai")],
         [_btn("📣 Broadcast", "panel_broadcast"), _btn("📜 Logs", "panel_logs")],
+        [_btn("📜 Broadcast history", "panel_bcast_history")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_back_btn()],
     ])
@@ -2459,6 +2656,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "**My Bots** me apne bots On/Off, Edit, ✏️ Welcome, 📊 Stats, "
             "🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, "
             "🤖 AI ON/OFF, 🌐 AI Language, 📣 Broadcast, 🏷️ Rename, "
+            "🔔 Welcome ON/OFF, 🔔 New user alert, 🧹 Reset stats, "
             "📝 Commands, 💬 Fallback, ⏱️ Cooldown, ℹ️ About, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
@@ -2608,6 +2806,21 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         name = bot["name"] if bot else "?"
         return (f"🗑️ **{name}** delete kar dun?\nYe wapas nahi aayega.",
                 delete_confirm_kb(kw.get("bot_id", "")))
+    if screen == "resetstats_confirm":
+        # v1.1.9: confirm before wiping a bot's stats — only the
+        # counters go, users/keywords/commands stay untouched.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"🧹 **{bot['name']}** — Stats reset kar dun?\n\n"
+                f"Messages: {bot.get('msg_count', 0)}, Commands: "
+                f"{bot.get('cmd_count', 0)} — ye zero ho jayenge.\n"
+                "Users, keywords aur commands waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🧹 Haan, reset karo",
+                          f"resetstats_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
     # -- Owner Panel screens --------------------------------------------
     if screen == "panel":
         return ("👑 **Owner Panel**\n\nBot Creater ka full control:\n\n"
@@ -2680,6 +2893,10 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # user count, message count. Back button only.
         return (all_bots_overview_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_bcast_history":
+        # v1.1.9: last 5 owner broadcasts, newest first. Back only.
+        return (broadcast_history_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -2748,6 +2965,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
 STORE = None  # lazy: get_store()
 SESSIONS = {}  # user_id -> session dict
 CHILD_CLIENTS = {}  # bot_id -> pyrogram Client
+MASTER_CLIENT = None  # the master bot's client, set in
+# register_master_handlers — child handlers use it to DM the owner
+# (e.g. the v1.1.9 new-user alert), so the DM comes from the master
+# bot, which the owner always talks to. None until the master
+# registers (tests drive child handlers without it — then the child
+# client is used instead).
 
 
 def get_store() -> Store:
@@ -2867,10 +3090,13 @@ def _register_child_handlers(client: Client, bot_id: str):
         for member in msg.new_chat_members or []:
             if member.is_bot:
                 continue
+            # v1.1.9: welcome OFF means the built-in default greeting,
+            # not the owner's custom welcome text.
+            welcome = (bot.get("welcome") if is_welcome_enabled(bot)
+                       else default_welcome_text(bot)) or "Welcome! 🎉"
             try:
                 await msg.reply_text(
-                    bot.get("welcome", "Welcome! 🎉")
-                    .replace("{name}", member.first_name or "dost")
+                    welcome.replace("{name}", member.first_name or "dost")
                 )
             except Exception:
                 pass
@@ -2883,6 +3109,9 @@ def _register_child_handlers(client: Client, bot_id: str):
         user = msg.from_user
         if not user or user.is_bot:
             return
+        # v1.1.9: is this the user's FIRST message to this bot? Check
+        # BEFORE the upsert below — the new-user alert only fires once.
+        is_new = user.id not in bot_user_ids(bot)
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
         record_bot_user(bot, user.id, user.first_name or "")
@@ -2890,6 +3119,12 @@ def _register_child_handlers(client: Client, bot_id: str):
         # v1.1.5: count the message (and the command, if it is one).
         record_bot_message(bot, text)
         store.set_bot(bot)
+        # v1.1.9: first-time user → DM the owner (best-effort, never
+        # blocks the reply). The master bot's client sends it when
+        # available, else this child bot's client.
+        sender = MASTER_CLIENT if MASTER_CLIENT is not None else _c
+        await maybe_send_new_user_alert(
+            sender, bot, user.id, user.first_name or "", is_new)
 
         # Owner-only broadcast: /broadcast <text> (or reply to a message).
         if text.startswith("/broadcast") and user.id == bot.get("owner_id"):
@@ -3077,6 +3312,10 @@ def register_master_handlers(app: Client):
     if getattr(app, "_botmaker_handlers_registered", False):
         return
     app._botmaker_handlers_registered = True
+    global MASTER_CLIENT
+    # v1.1.9: child handlers DM the owner through this client (the
+    # new-user alert), so the DM comes from the master bot.
+    MASTER_CLIENT = app
     store = get_store()
 
     @app.on_message(filters.command("start") & filters.private)
@@ -3373,6 +3612,11 @@ def register_master_handlers(app: Client):
                     store,
                     f"broadcast [{target}]: {sent}/{len(recipients)} "
                     "users ko bheja")
+                # v1.1.9: keep the last 5 owner broadcasts for the
+                # Owner Panel history screen.
+                record_broadcast_history(
+                    store, BROADCAST_TARGETS.get(target, "All users"),
+                    sent)
                 nav.reset()
                 nav.push("panel")
                 await query.message.edit_text(
@@ -3677,8 +3921,14 @@ def register_master_handlers(app: Client):
                     return
                 sess["mode"] = "welcome"
                 sess["bot_id"] = bot_id
+                # v1.1.9: the editor shows the current ON/OFF state —
+                # OFF means /start uses the default greeting.
+                state = ("ON ✅ — custom welcome /start pe milega"
+                         if is_welcome_enabled(bot)
+                         else "OFF ⛔ — /start pe default greeting milega")
                 await query.message.edit_text(
                     f"✏️ **{bot['name']}** — Welcome message\n\n"
+                    f"Status: {state}\n\n"
                     f"Abhi ka welcome:\n{bot.get('welcome', '')}\n\n"
                     f"Naya welcome bhejo (max {MAX_WELCOME_LEN} chars). "
                     "{name} likho to user ka naam aa jayega.",
@@ -3688,6 +3938,50 @@ def register_master_handlers(app: Client):
             if data.startswith("bstats:"):
                 nav.push("botstats", bot_id=data[len("bstats:"):])
                 await show_screen(query, store, sess)
+                return
+            # -- v1.1.9: welcome toggle / new-user alert / reset stats --
+            if data.startswith("welcometoggle:"):
+                bot_id = data[len("welcometoggle:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_welcome_enabled(store, bot,
+                                        not is_welcome_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Welcome " + ("ON" if is_welcome_enabled(bot)
+                                      else "OFF") + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("newalert:"):
+                bot_id = data[len("newalert:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_new_user_alert(
+                        store, bot, not is_new_user_alert_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "New user alert "
+                        + ("ON" if is_new_user_alert_enabled(bot)
+                           else "OFF") + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("resetstats:"):
+                nav.push("resetstats_confirm",
+                         bot_id=data[len("resetstats:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("resetstats_yes:"):
+                bot_id = data[len("resetstats_yes:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    info = reset_bot_stats(store, bot)
+                    log_event(store, bot["id"], "stats reset kiye")
+                    await query.message.edit_text(
+                        f"✅ {info}",
+                        reply_markup=manage_kb(bot),
+                    )
+                else:
+                    await show_screen(query, store, sess)
                 return
             if data.startswith("kw:"):
                 nav.push("keywords", bot_id=data[3:])
@@ -3939,6 +4233,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_bots_overview":
                 nav.push("panel_bots_overview")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_bcast_history":
+                nav.push("panel_bcast_history")
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
