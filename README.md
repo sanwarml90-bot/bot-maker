@@ -1,7 +1,57 @@
-# Bot Creater v1.1.49 🤖
+# Bot Creater v1.1.50 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.50 — Anime Bot template, Stats "Aaj ke commands", Owner Panel "Saare notes", child-bot /poll, child-bot /coin (2026-12-10)
+
+Cycle 47 of the 30-min improvement loop.
+
+- **🎌 Anime Bot template (42nd)** — New Bot picker me 42nd
+  template: fixed-reply bot, AI chat OFF — Job Bot (v1.1.49)
+  ki shape pe. Welcome text, `/anime` command jo 5 fixed anime
+  picks me se rotate karta hai (msg_count se — pehli pick wahi hai
+  jo welcome me likha hai: Death Note), `/about`, aur keywords
+  anime / manga / otaku / naruto with short Hinglish replies. Kisi
+  aur template pe switch karne se anime_lines list clear ho jati hai
+  (baaki rotation lists ki tarah). SUBSTITUTION: briefed Study Bot
+  template pehle se tha (v1.1.13 — "📚 Study Bot", /tip, keywords
+  padhai / study / motivation / exam / timetable), isliye uski
+  jagah Anime Bot banaya — anime / manga pehle kisi template me
+  cover nahi tha.
+- **📊 Stats — "Aaj ke commands"** — Har bot ab `daily_cmds`
+  {date, count} rakhta hai: sirf tabhi badhta hai jab koi command
+  asal me serve hoke reply de (record_bot_message me cmd_count
+  wali jagah — /id, /time, /remind, /stats, /report jaise
+  utilities kabhi count nahi hote, daily_msgs wala rollover).
+  Stats screen, child `/stats` aur stats export — teeno me "Aaj ke
+  commands: N" line hai. Stats reset karne pe ye zero nahi hota
+  (daily buckets apne aap roll karte hain, daily_msgs ki tarah).
+  SUBSTITUTION: briefed "Sabse active user" line pehle se thi
+  (most_active_user_text, v1.1.29).
+- **📝 Owner Panel → "Saare notes"** — Read-only overview: har
+  bot ki saved group notes ek line me (bot naam, note naam, text
+  40 chars tak) — bot ke existing `notes` dict se padha jata hai,
+  koi naya storage nahi. Bot naam + note naam se sorted, max
+  30 rows + "…aur N notes". Koi note na ho to "Abhi koi note
+  nahi hai 🙂". Saare broadcasts (v1.1.49) wala pattern hai —
+  button + screen + dispatch, teeno ke flow tests hain.
+  SUBSTITUTION: briefed "Saare schedules" overview pehle se tha
+  (all_schedules_text, v1.1.29 — Owner Panel me wired).
+- **🗳️ Child-bot /poll** — Group-only: `/poll Sawal | Option1 |
+  Option2` (2–10 options, sawal 300 chars tak, har option 100
+  chars tak) ek ASLI Telegram poll bhejta hai (send_poll).
+  Galat format pe saaf usage error milta hai. Bare `/poll` (koi
+  args nahi) Poll Bot template ki fixed text pe fall through karta
+  hai — template tootta nahi; jiss bot me /poll command hi nahi
+  hai, use usage text milta hai. /poll counted command hai
+  (jaise /pin), menu + /help me listed hai, aur custom /poll
+  banane se reserved hai.
+- **🪙 Child-bot /coin** — Har bot ke liye coin flip: `/coin`
+  likho, "🪙 Heads aaya!" ya "🪙 Tails aaya!" milega — /roll
+  jaisa utility command, DM + group dono me. Menu + /help me
+  listed hai, custom /coin banane se reserved hai. SUBSTITUTION:
+  briefed /id pehle se tha (v1.1.18 — built-in child command).
 
 ## v1.1.49 — Job Bot template, Owner Panel "Saare broadcasts", Stats "Sabse popular command", schedule time edit guards, bot rename (2026-12-10)
 

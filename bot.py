@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.49"
+VERSION = "1.1.50"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -584,6 +584,19 @@ JOB_TIPS = [
     "⏰ Interview ke liye 10 minute pehle pahuncho — late pahunchna pehli galti hoti hai! ⏱️",
     "🤝 Interview ke baad 'Dhanyavaad' bolna mat bhoolo — chhoti si baat, bada asar! ✨",
 ]
+# v1.1.50: Anime Bot's fixed pick list — /anime rotates through
+# ANIME_LINES. ANIME_LINES[0] is the same pick the welcome text
+# mentions (Death Note), so the first /anime matches the greeting.
+# NOTE: no earlier template covers anime / manga / otaku (/anime is
+# a new command, and anime / manga / otaku / naruto are new
+# keywords) — this is NOT a rebuild of anything.
+ANIME_LINES = [
+    "🎌 Anime dekhna shuru karna hai? Death Note se shuru karo — dimag hila dene wala thriller hai! 🧠",
+    "⚔️ Action pasand hai? Demon Slayer dekho — animation itna sundar hai, aankhein nahi hatengi! 🔥",
+    "😂 Comedy chahiye? One Punch Man — Saitama ek mukke me sab khatam! 💪",
+    "🌸 Emotional story? Your Name (Kimi no Na wa) — aankhon me aansu aa jayenge! 💧",
+    "🗡️ Lambi series chahiye? Naruto — 720 episodes ka safar, ninja ki kahani! 🍥",
+]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
 COOLDOWN_OPTIONS = (0, 10, 30, 60)
@@ -960,6 +973,14 @@ class Store:
                 "date": datetime.now(IST).strftime("%Y-%m-%d"),
                 "count": 0,
             },
+            # Commands today (v1.1.50): {"date": YYYY-MM-DD (IST),
+            # "count": N} — same shape and rollover as daily_msgs,
+            # counted only when a command is actually served
+            # (record_daily_cmd, same point as cmd_count).
+            "daily_cmds": {
+                "date": datetime.now(IST).strftime("%Y-%m-%d"),
+                "count": 0,
+            },
             # Messages yesterday (v1.1.18): the previous IST day's
             # count, stored when daily_msgs rolls over (see
             # record_daily_msg) — shown as "Kal: N msgs" on Stats.
@@ -1330,6 +1351,18 @@ def _normalize_bot_fields(bot: dict) -> None:
             or not re.match(r"^\d{4}-\d{2}-\d{2}$", dair["date"])
             or not isinstance(dair.get("count"), int)):
         bot["daily_ai_replies"] = {
+            "date": datetime.now(IST).strftime("%Y-%m-%d"),
+            "count": 0,
+        }
+    # (v1.1.50): Commands today — same shape as daily_msgs. A
+    # damaged daily_cmds (same shape check) is backfilled to today
+    # with count 0, so pre-v1.1.50 bots behave like new ones.
+    dcmd = bot.get("daily_cmds")
+    if (not isinstance(dcmd, dict)
+            or not isinstance(dcmd.get("date"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$", dcmd["date"])
+            or not isinstance(dcmd.get("count"), int)):
+        bot["daily_cmds"] = {
             "date": datetime.now(IST).strftime("%Y-%m-%d"),
             "count": 0,
         }
@@ -1873,6 +1906,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["job_tips"] = [t for t in jtips
                            if isinstance(t, str) and t.strip()]
+    # (v1.1.50): fixed anime-pick list for the Anime Bot template
+    # — same shape as job_tips above.
+    atips = bot.get("anime_lines")
+    if not isinstance(atips, list):
+        bot["anime_lines"] = []
+    else:
+        bot["anime_lines"] = [t for t in atips
+                              if isinstance(t, str) and t.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
     # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
@@ -3431,6 +3472,32 @@ TEMPLATES = {
             "job_tips": JOB_TIPS,
         },
     },
+    # (v1.1.50) Anime Bot — 42nd template, same fixed-reply shape
+    # as the Job Bot (v1.1.49): AI chat OFF, /anime rotates
+    # through the fixed ANIME_LINES list by msg_count (see
+    # route_child_message), so ANIME_LINES[0] is the /anime command
+    # text AND the pick the welcome mentions (Death Note).
+    "anime": {
+        "label": "🎌 Anime Bot",
+        "desc": "Anime recommendations aur picks",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎌 Main tumhara Anime bot hoon — best anime recommendations yahin milenge! Pehli pick: 🎌 Death Note — dimag hila dene wala thriller! 🧠 Agli pick ke liye /anime likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎌 Main tumhara Anime bot hoon — best anime recommendations yahin milenge! Pehli pick: 🎌 Death Note — dimag hila dene wala thriller! 🧠 Agli pick ke liye /anime likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/anime — anime ki pick\n/about — bot ke baare me\n\nKeywords: anime, manga, otaku, naruto", "buttons": []},
+                "/anime": {"text": ANIME_LINES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Anime ki duniya me swagat hai!", "buttons": []},
+            },
+            "keywords": {
+                "anime": "🎌 Anime ki baat hai? /anime likho — ek badhiya pick milega!",
+                "manga": "📖 Manga padhna hai? /anime likho — anime pick milega!",
+                "otaku": "🎌 Otaku dost! /anime likho — aaj ki pick dekho!",
+                "naruto": "🍥 Naruto ki baat hai? /anime likho — aur picks dekho!",
+            },
+            "anime_lines": ANIME_LINES,
+        },
+    },
 }
 
 
@@ -3556,6 +3623,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /job never rotates on a
     # bot that was re-templated away from Job Bot.
     bot["job_tips"] = list(patch.get("job_tips", []))
+    # v1.1.50: same for the Anime template's fixed pick list —
+    # any other template clears it, so /anime never rotates on a
+    # bot that was re-templated away from Anime Bot.
+    bot["anime_lines"] = list(patch.get("anime_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4331,6 +4402,10 @@ def help_text(bot: dict) -> str:
     # v1.1.47: /report is a built-in child command for every bot
     # (report a problem to the owner), so it is listed too.
     cmds.add("/report")
+    # v1.1.50: /coin + /poll are built-in child commands for every
+    # bot, so they are listed too.
+    cmds.add("/coin")
+    cmds.add("/poll")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -4372,6 +4447,10 @@ def stats_text(bot: dict) -> str:
         # command defined in bot["commands"] that actually fired
         # counts (built-ins never count).
         f"Sabse popular command: {top_command_use_text(bot)}\n"
+        # (v1.1.50) Commands served today (IST) — the same
+        # daily_cmds_today the Stats screen and the stats export
+        # show; counted at the exact same point as cmd_count.
+        f"Aaj ke commands: {daily_cmds_today(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
         # (v1.1.46) Today's new users + new groups (IST) — the same
@@ -4946,6 +5025,9 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.49) Most-used custom command — same value as the
         # Stats screen and the child /stats.
         f"Sabse popular command: {top_command_use_text(bot)}",
+        # (v1.1.50) Commands served today (IST) — same value as
+        # the Stats screen and the child /stats.
+        f"Aaj ke commands: {daily_cmds_today(bot)}",
         # (v1.1.32) Total keyword replies — same value as the Stats
         # screen (sum of keyword_hits).
         f"Keyword replies: {keyword_replies_total(bot)}",
@@ -6368,6 +6450,11 @@ def record_bot_message(bot: dict, text: str, now=None,
         counts = bot.setdefault("cmd_counts", {})
         if isinstance(counts, dict):
             counts[cmd] = counts.get(cmd, 0) + 1
+        # (v1.1.50) Count today's commands too — the "Aaj ke
+        # commands" stat, same point as cmd_count above, so it
+        # can never disagree with it. Utilities (/id, /time, ...)
+        # return above and never reach here, like cmd_count.
+        record_daily_cmd(bot, now=now)
 
 
 def record_last_msg(bot: dict, now=None) -> None:
@@ -6586,6 +6673,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         # child /stats and the stats export, "—" when no custom
         # command has fired yet.
         f"Sabse popular command: {top_command_use_text(bot)}\n"
+        # (v1.1.50) Commands served today (IST) — the same value
+        # as the child /stats and the stats export.
+        f"Aaj ke commands: {daily_cmds_today(bot)}\n"
         # (v1.1.32) Total keyword replies — the sum of every
         # keyword's hits, same value as the stats export file.
         f"Keyword replies: {keyword_replies_total(bot)}\n"
@@ -8227,6 +8317,52 @@ def _reminder_due_dt(rem: dict):
         else dt.replace(tzinfo=timezone.utc)
 
 
+POLL_USAGE_TEXT = (
+    "🗳️ Poll banane ke liye:\n"
+    "/poll Sawal | Option1 | Option2\n"
+    "(2–10 options, sawal 300 chars tak, har option 100 chars tak)"
+)
+POLL_GROUP_ONLY_TEXT = "🗳️ Poll sirf group me banta hai 🙂"
+
+
+def parse_poll_text(text: str) -> tuple:
+    """Parse a /poll command (v1.1.50): /poll Sawal | Option1 |
+    Option2 [| ...] — 2–10 options, question ≤300 chars, each
+    option ≤100 chars, nothing empty. The @botname mention (if
+    any) is stripped like parse_remind_text does. Returns (ok,
+    question, options, error): on success error is ""; on
+    failure question is "" and options is []. Pure — no network,
+    no state."""
+    body = (text or "").strip()
+    if body.lower().startswith("/poll"):
+        body = body[len("/poll"):].strip()
+    if body.startswith("@"):
+        # "/poll@BotName Sawal | ..." — drop the mention token.
+        rest = body.split(None, 1)
+        body = rest[1].strip() if len(rest) > 1 else ""
+    parts = [p.strip() for p in body.split("|")]
+    if len(parts) < 3:  # question + at least 2 options
+        return False, "", [], POLL_USAGE_TEXT
+    question, options = parts[0], parts[1:]
+    if not question:
+        return False, "", [], POLL_USAGE_TEXT
+    if len(question) > 300:
+        return False, "", [], (
+            "🗳️ Sawal 300 chars se zyada lamba hai — "
+            "chhota sawal likho 🙂")
+    if len(options) > 10:
+        return False, "", [], (
+            "🗳️ Zyada se zyada 10 options ho sakte hain 🙂")
+    for opt in options:
+        if not opt:
+            return False, "", [], POLL_USAGE_TEXT
+        if len(opt) > 100:
+            return False, "", [], (
+                "🗳️ Har option 100 chars tak ka ho — "
+                "lamba option chhota karo 🙂")
+    return True, question, options, ""
+
+
 def parse_remind_text(text: str) -> tuple:
     """Parse "/remind <minutes> <text>" (v1.1.45): minutes must be
     an int in REMINDER_MIN_MINUTES–REMINDER_MAX_MINUTES, text
@@ -8542,7 +8678,7 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      "/remind", "/reminders",
                      "/afk", "/pin", "/unpin", "/purge",
                      "/savenote", "/note", "/notes", "/delnote",
-                     "/report")
+                     "/report", "/coin", "/poll")
 
 
 def validate_custom_command_name(name: str):
@@ -8880,6 +9016,40 @@ def all_broadcasts_text(store: Store) -> str:
             f"{entry.get('sent', 0)} users")
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} broadcasts")
+    return "\n".join(lines)
+
+
+def all_notes_text(store: Store) -> str:
+    """Owner Panel all-notes overview (v1.1.50): read-only list
+    of every child bot's saved group notes — bot display name,
+    note name, text truncated to 40 chars. Capped at 30 rows with
+    an "…aur N notes" line, same cap pattern as
+    all_schedules_text (v1.1.29). Stored state only — no network
+    calls, no editing from this screen (editing stays in the
+    child bot: /savenote / /delnote). Empty when no note exists
+    anywhere."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        notes = b.get("notes")
+        if not isinstance(notes, dict):
+            continue
+        for name, text in notes.items():
+            if isinstance(name, str):
+                rows.append((b, name, text))
+    rows.sort(key=lambda bnt: (bot_display_name(bnt[0]), bnt[1]))
+    lines = [f"📝 **Saare notes**\n",
+             f"Total notes: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi note nahi hai 🙂")
+        return "\n".join(lines)
+    for b, name, text in rows[:30]:
+        lines.append(
+            f"• {bot_display_name(b)} — `{name}` → "
+            f"{(text or '')[:40]}")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} notes")
     return "\n".join(lines)
 
 
@@ -9536,6 +9706,38 @@ def record_daily_ai_reply(bot: dict, now=None) -> None:
     }
 
 
+def daily_cmds_today(bot: dict, now=None) -> int:
+    """Commands this bot served TODAY (IST) (v1.1.50). A stored
+    count from another date reads as 0 — it rolls forward on the
+    next counted command. Same shape as daily_msgs_today."""
+    daily = bot.get("daily_cmds")
+    if not isinstance(daily, dict):
+        return 0
+    if daily.get("date") != today_ist_str(now):
+        return 0
+    count = daily.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_daily_cmd(bot: dict, now=None) -> None:
+    """Count one served command for today (IST) (v1.1.50): same
+    date bumps the count, a new date resets it to 1 — the same
+    rollover as record_daily_msg, but with no yesterday storage
+    (only today's count is shown). Pure — the caller saves the
+    bot. Not reset by Stats reset (daily buckets roll on their
+    own, like daily_msgs — see reset_bot_stats)."""
+    today = today_ist_str(now)
+    daily = bot.get("daily_cmds")
+    if not isinstance(daily, dict) or daily.get("date") != today:
+        bot["daily_cmds"] = {"date": today, "count": 1}
+        return
+    count = daily.get("count")
+    bot["daily_cmds"] = {
+        "date": today,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
 def record_daily_user_msg(bot: dict, user_id: int, now=None) -> None:
     """Count one message for one user TODAY (IST) (v1.1.37):
     bot["daily_user_msgs"] is {"date": YYYY-MM-DD, "counts":
@@ -9878,6 +10080,10 @@ CHILD_MENU_COMMANDS = (
     # Added to the auto /help listing in v1.1.43 but NOT to this
     # menu — the cycle-43 log left it as an open item, closed here.
     ("/report", "Problem report karo"),
+    # (v1.1.50) /coin — coin flip, DM + group.
+    ("/coin", "Coin uchhalo"),
+    # (v1.1.50) /poll — real Telegram poll, group-only.
+    ("/poll", "Poll banao"),
 )
 
 
@@ -10316,6 +10522,22 @@ async def perform_child_admin_action(client, bot: dict, chat_id,
     return f"🧹 {deleted} {word} delete ho gaye ✅"
 
 
+async def perform_child_poll(client, chat_id, question: str,
+                             options: list) -> str:
+    """Send one real Telegram poll for a child bot (v1.1.50):
+    client.send_poll(chat_id, question, options) — the router
+    already validated the question/options (2–10 options, lengths
+    capped), so this only does the network call. Returns the reply
+    text (always a string). Never raises."""
+    if client is None or chat_id is None:
+        return "Bot abhi ready nahi hai — thodi der baad try karo 🙂"
+    try:
+        await client.send_poll(chat_id, question, options)
+    except Exception as exc:
+        return f"Poll nahi ban paya — {exc} 🙂"
+    return "🗳️ Poll bhej diya! ✅"
+
+
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None, is_group: bool = False,
                         user_name: str = "",
@@ -10363,6 +10585,12 @@ def route_child_message(bot: dict, text: str, user_id: int,
     result for every bot (the Dice Bot template's command); /time
     (v1.1.33) replies with the current IST date + time for every
     bot, DM + group, and is never counted as a command, like /id;
+    (v1.1.50) /coin replies with a random Heads/Tails flip for
+    every bot, like /roll; /poll (group-only) builds a real
+    Telegram poll from "/poll Sawal | Option1 | Option2" — bare
+    /poll falls through to the bot's own /poll command (the Poll
+    Bot template's fixed text), and a bot without one gets the
+    usage text instead;
     /start carries "start": True so the handler can add the
     About/Help/Feedback quick buttons in a private chat.
     (v1.1.19) ai_mention_only: in a group, AI chat replies only
@@ -10455,6 +10683,13 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # It runs before the command lookup, so it always rolls.
             return {"text": f"🎲 Dice gira — {random.randint(1, 6)}!",
                     "buttons": None, "ai": False}
+        if cmd == "/coin":
+            # v1.1.50: /coin — a coin flip for every bot, like
+            # /roll. Runs before the command lookup, so a custom
+            # /coin can never shadow it — see RESERVED_COMMANDS.
+            return {"text": f"🪙 {random.choice(['Heads', 'Tails'])}"
+                            " aaya!",
+                    "buttons": None, "ai": False}
         if cmd == "/time":
             # v1.1.33: /time works for EVERY bot, DM + group — the
             # current IST date + time (the same {date} / {time}
@@ -10464,6 +10699,34 @@ def route_child_message(bot: dict, text: str, user_id: int,
             return {"text": fill_placeholders(
                         "📅 {date}\n🕐 {time} IST", now=now),
                     "buttons": None, "ai": False}
+        if cmd == "/poll":
+            # v1.1.50: /poll Sawal | Option1 | Option2 — a REAL
+            # Telegram poll, group-only. Bare "/poll" (no args)
+            # falls through to the bot's own /poll command (the
+            # Poll Bot template's fixed text) — a bot without one
+            # gets the usage text instead. A /poll WITH args is
+            # handled here and never reaches the template command.
+            # The router only parses; the handler sends the poll
+            # (see perform_child_poll). It IS a counted command
+            # (unlike /id / /time) — a poll that sends counts in
+            # record_bot_message like /pin does.
+            args = text[len(text.split()[0]):].strip()
+            if not args:
+                if "/poll" not in commands:
+                    return {"text": POLL_USAGE_TEXT,
+                            "buttons": None, "ai": False}
+                # Has its own /poll command — fall through to it.
+            elif not is_group:
+                return {"text": POLL_GROUP_ONLY_TEXT,
+                        "buttons": None, "ai": False}
+            else:
+                ok, question, options, err = parse_poll_text(text)
+                if not ok:
+                    return {"text": err, "buttons": None, "ai": False}
+                return {"poll": {"question": question,
+                                 "options": options},
+                        "text": "🗳️ Poll bhej diya! ✅",
+                        "buttons": None, "ai": False}
         if cmd == "/remind":
             # v1.1.45: /remind <minutes> <text> — DM only, the
             # reminder fires from the existing 60s loop. In a
@@ -10914,6 +11177,19 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # with no tip list falls through to its /job
             # command text.
             tips = [t for t in (bot.get("job_tips") or [])
+                    if isinstance(t, str) and t.strip()]
+            if tips:
+                idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
+                return {"text": tips[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/anime":
+            # v1.1.50: Anime Bot's /anime rotates through the bot's
+            # fixed anime-pick list (by message count — every
+            # /anime is a message, so consecutive /animes differ).
+            # A bot with no pick list falls through to its /anime
+            # command text.
+            tips = [t for t in (bot.get("anime_lines") or [])
                     if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
@@ -12500,6 +12776,8 @@ def panel_kb(store=None):
         [_btn("⏰ Saare reminders", "panel_reminders")],
         # v1.1.49: read-only overview of every bot's latest broadcast.
         [_btn("📣 Saare broadcasts", "panel_broadcasts")],
+        # v1.1.50: read-only overview of every child bot's notes.
+        [_btn("📝 Saare notes", "panel_notes")],
         # v1.1.41: read-only overview of every child bot's groups.
         # v1.1.42: read-only overview of every child bot's users.
         [_btn("👥 Saare groups", "panel_groups"),
@@ -13338,6 +13616,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # Back only; broadcasting stays in My Bots -> Broadcast.
         return (all_broadcasts_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_notes":
+        # v1.1.50: read-only overview of every child bot's saved
+        # notes — bot name, note name, text. Back only; editing
+        # stays in the child bot (/savenote / /delnote).
+        return (all_notes_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_groups":
         # v1.1.41: read-only overview of every child bot's tracked
         # groups — bot name + group id. Back only; editing stays
@@ -13994,6 +14278,19 @@ def _register_child_handlers(client: Client, bot_id: str):
                 _c, bot, chat_id, user.id, routed["admin_action"],
                 reply_to_msg_id=reply_to_id,
                 msg_id=getattr(msg, "id", None))
+            try:
+                await msg.reply_text(result)
+            except Exception:
+                pass
+            return
+        # (v1.1.50) Real polls (/poll): the router returned a
+        # "poll" spec — send it now via the child client and reply
+        # with the result. Nothing else runs for these commands.
+        if routed.get("poll") is not None:
+            poll = routed["poll"] or {}
+            result = await perform_child_poll(
+                _c, chat_id, poll.get("question", ""),
+                poll.get("options") or [])
             try:
                 await msg.reply_text(result)
             except Exception:
@@ -17139,6 +17436,13 @@ def register_master_handlers(app: Client):
                 # as panel_reminders above (with its dispatch, so
                 # this button actually opens the screen).
                 nav.push("panel_broadcasts")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_notes":
+                # (v1.1.50) "Saare notes" — same push pattern as
+                # panel_broadcasts above (with its dispatch, so
+                # this button actually opens the screen).
+                nav.push("panel_notes")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_groups":
