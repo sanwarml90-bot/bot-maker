@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.13"
+VERSION = "1.1.14"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -72,6 +72,36 @@ MAX_OWNER_NOTE_LEN = 200
 # v1.1.13 limits: per-bot banned words (My Bots -> Banned words).
 MAX_BANNED_WORDS_PER_BOT = 10
 MAX_BANNED_WORD_LEN = 30
+# v1.1.14 limits: custom /rules text + group welcome text (My Bots
+# -> Rules / Group Welcome), both max 300 chars like /about.
+MAX_RULES_LEN = 300
+MAX_GROUP_WELCOME_LEN = 300
+# v1.1.14: default group rules — the same text the Welcome template
+# has always served for /rules, so existing Welcome bots behave
+# exactly as before while every other bot gains /rules too.
+DEFAULT_RULES_TEXT = (
+    "📜 Group Rules:\n"
+    "1. Respect sabki karo\n"
+    "2. Spam mat karo\n"
+    "3. Link share karne se pehle admin se poocho"
+)
+# v1.1.14: default group welcome (used when Group Welcome is ON but
+# no custom text is set). {name} is replaced by the new member's
+# first name, like the normal welcome text.
+DEFAULT_GROUP_WELCOME_TEXT = (
+    "Welcome {name}! 🎉 Group me swagat hai — "
+    "rules ke liye /rules likho 🙂"
+)
+# v1.1.14: fixed jokes for the Joke Bot template — /joke rotates
+# through these (by message count), so every /joke feels fresh
+# without any AI call.
+JOKES = [
+    "😂 Teacher: Tum late kyun aaye?\nStudent: Sir, aapne hi kaha tha — 'time pe aana seekho', to main time seekhne gaya tha!",
+    "😂 Ek aadmi doctor ke paas gaya: 'Doctor sahab, mujhe bhoolne ki bimari hai.'\nDoctor: 'Kab se hai?'\nAadmi: 'Kya kab se hai?'",
+    "😂 Pati: Aaj khana bahut tasty bana hai!\nPatni: Sach me?\nPati: Haan... aaj tumne banaya hi nahi, bahar se aaya hai!",
+    "😂 Ladka: Papa, exam me fail ho gaya.\nPapa: Koi baat nahi beta, fail hona bhi ek kala hai.\nLadka: To main kalakar hoon!",
+    "😂 Wifi ka password kya hai?\n'12345678'\nArre, ye to bahut easy hai!\nHaan, isiliye to sabko pata hai!",
+]
 # v1.1.13: polite notice a child-bot user gets when their message
 # contains a banned word (whole-word, case-insensitive match).
 BANNED_WORD_NOTICE = "Ye shabd yahan allowed nahi hai 🙂"
@@ -403,6 +433,25 @@ class Store:
                 "date": datetime.now(IST).strftime("%Y-%m-%d"),
                 "count": 0,
             },
+            # New users today (v1.1.14): {"date": YYYY-MM-DD (IST),
+            # "count": N} — counts a user only the FIRST time this
+            # bot sees them (same rollover pattern as daily_msgs).
+            "daily_new_users": {
+                "date": datetime.now(IST).strftime("%Y-%m-%d"),
+                "count": 0,
+            },
+            # Custom /rules text (v1.1.14): None = the default group
+            # rules (DEFAULT_RULES_TEXT). Set from My Bots -> Rules.
+            "rules_text": None,
+            # Group welcome (v1.1.14): OFF by default — when ON, a
+            # new member joining a group gets group_welcome_text
+            # (None = DEFAULT_GROUP_WELCOME_TEXT) instead of the
+            # normal welcome. {name} is the member's first name.
+            "group_welcome_enabled": False,
+            "group_welcome_text": None,
+            # Fixed jokes (v1.1.14): the Joke template's list — /joke
+            # rotates through these. [] for every other bot.
+            "jokes": [],
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -630,6 +679,30 @@ def _normalize_bot_fields(bot: dict) -> None:
             "date": datetime.now(IST).strftime("%Y-%m-%d"),
             "count": 0,
         }
+    # (v1.1.14): custom /rules text, group welcome (toggle + text),
+    # new-users-today and the fixed joke list. A damaged
+    # daily_new_users (same shape as daily_msgs) is backfilled to
+    # today with count 0, so pre-v1.1.14 bots behave like new ones;
+    # a non-list jokes is reset to empty, and only non-empty strings
+    # survive in it.
+    bot.setdefault("rules_text", None)
+    bot.setdefault("group_welcome_enabled", False)
+    bot.setdefault("group_welcome_text", None)
+    new_users = bot.get("daily_new_users")
+    if (not isinstance(new_users, dict)
+            or not isinstance(new_users.get("date"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$", new_users["date"])
+            or not isinstance(new_users.get("count"), int)):
+        bot["daily_new_users"] = {
+            "date": datetime.now(IST).strftime("%Y-%m-%d"),
+            "count": 0,
+        }
+    jokes = bot.get("jokes")
+    if not isinstance(jokes, list):
+        bot["jokes"] = []
+    else:
+        bot["jokes"] = [j for j in jokes
+                        if isinstance(j, str) and j.strip()]
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1025,6 +1098,25 @@ TEMPLATES = {
             },
         },
     },
+    "joke": {
+        "label": "😂 Joke Bot",
+        "desc": "Jokes aur hasi-mazaak wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 😂 Main tumhara joke bot hoon — hasna ho to /joke likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 😂 Main tumhara joke bot hoon — hasna ho to /joke likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/joke — ek naya joke\n\nKeywords: joke, hasna, mazaak", "buttons": []},
+                "/joke": {"text": JOKES[0], "buttons": []},
+            },
+            "keywords": {
+                "joke": "😂 Ek joke suno: /joke likho, hasi aa jayegi!",
+                "hasna": "😂 Hasna sehat ke liye achha hai — /joke likho aur haso!",
+                "mazaak": "😄 Mazaak ka mood hai? /joke likho, ek dum fresh joke milega!",
+            },
+            "jokes": JOKES,
+        },
+    },
 }
 
 
@@ -1039,6 +1131,10 @@ def apply_template(bot: dict, key: str) -> bool:
             bot[field] = patch[field]
     bot["commands"] = {k: dict(v) for k, v in patch.get("commands", {}).items()}
     bot["keywords"] = dict(patch.get("keywords", {}))
+    # v1.1.14: the Joke template ships its fixed joke list — any
+    # other template clears it, so /joke never answers on a bot that
+    # was re-templated away from Joke Bot.
+    bot["jokes"] = list(patch.get("jokes", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -1760,6 +1856,10 @@ def help_text(bot: dict) -> str:
     cmds.add("/feedback")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
+    # v1.1.14: /rules appears when the owner set a custom rules text
+    # (the Welcome template lists it via its commands dict already).
+    if (bot.get("rules_text") or "").strip():
+        cmds.add("/rules")
     lines = [f"{bot.get('name', 'Bot')} — commands:"]
     for cmd in sorted(cmds):
         lines.append(cmd)
@@ -1894,6 +1994,151 @@ def ai_tone_instruction(bot: dict) -> str:
     friendly."""
     tone = (bot.get("ai_tone") or "friendly").strip().lower()
     return AI_TONE_INSTRUCTION.get(tone, "")
+
+
+# --------------------------------------------------------------------------
+# v1.1.14 — custom /rules text, group welcome (toggle + text), Joke Bot
+# template support, per-bot stats export, new-users-today. Pure helpers
+# (no network) so they are easy to test. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def set_bot_rules_text(store: Store, bot: dict, text: str) -> tuple:
+    """Set a bot's custom /rules text (max MAX_RULES_LEN chars).
+    Empty text resets to the default group rules. Same shape as
+    set_bot_about_text. Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        bot["rules_text"] = None
+        store.set_bot(bot)
+        return True, "Rules reset ho gaye ✅ (default rules use honge)"
+    if len(text) > MAX_RULES_LEN:
+        return False, (
+            f"Rules bahut lambe hain ({len(text)} chars) — "
+            f"max {MAX_RULES_LEN} chars."
+        )
+    bot["rules_text"] = text
+    store.set_bot(bot)
+    return True, "Rules set ho gaye ✅"
+
+
+def bot_rules_text(bot: dict) -> str:
+    """The /rules reply for any child bot: the owner's custom text
+    when set, else the default group rules. Matches the text the
+    Welcome template has always served, so its bots behave exactly
+    as before."""
+    return (bot.get("rules_text") or "").strip() or DEFAULT_RULES_TEXT
+
+
+def is_group_welcome_enabled(bot: dict) -> bool:
+    """True when the owner switched this bot's group welcome ON.
+    Bots created before v1.1.14 have no field — they read as OFF."""
+    return bot.get("group_welcome_enabled", False) is True
+
+
+def set_group_welcome_enabled(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's group welcome on/off and save. OFF means
+    a new group member gets the normal welcome (or the default
+    greeting); the custom group text stays saved."""
+    bot["group_welcome_enabled"] = bool(on)
+    store.set_bot(bot)
+
+
+def set_bot_group_welcome_text(store: Store, bot: dict,
+                               text: str) -> tuple:
+    """Set a bot's group welcome text (max MAX_GROUP_WELCOME_LEN
+    chars). Empty text resets to the default group welcome.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        bot["group_welcome_text"] = None
+        store.set_bot(bot)
+        return True, "Group welcome reset ho gaya ✅ (default text use hoga)"
+    if len(text) > MAX_GROUP_WELCOME_LEN:
+        return False, (
+            f"Group welcome bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_GROUP_WELCOME_LEN} chars."
+        )
+    bot["group_welcome_text"] = text
+    store.set_bot(bot)
+    return True, "Group welcome set ho gaya ✅"
+
+
+def group_welcome_text(bot: dict) -> str:
+    """The group welcome text for a child bot: the owner's custom
+    text when set, else the default group welcome. {name} is left
+    in place — the caller replaces it with the member's name."""
+    return ((bot.get("group_welcome_text") or "").strip()
+            or DEFAULT_GROUP_WELCOME_TEXT)
+
+
+def group_welcome_reply(bot: dict, is_group: bool, member_is_bot: bool,
+                        name: str = "", now=None):
+    """The group-welcome reply for one new member, or None when
+    nothing should be sent: group welcome OFF, not a group chat,
+    the joining member is a bot (incl. this bot itself), or quiet
+    hours are active. {name} is replaced by the member's first name.
+    Pure — the caller sends it. Never counts toward msg stats."""
+    if not is_group_welcome_enabled(bot):
+        return None
+    if not is_group or member_is_bot:
+        return None
+    if is_quiet_hours_active(bot, now=now):
+        return None
+    return group_welcome_text(bot).replace("{name}", name or "dost")
+
+
+def daily_new_users_today(bot: dict, now=None) -> int:
+    """New users this bot saw TODAY (IST). A stored count from
+    another date reads as 0 — it rolls forward on the next first
+    sighting. Same shape as daily_msgs_today."""
+    daily = bot.get("daily_new_users")
+    if not isinstance(daily, dict):
+        return 0
+    if daily.get("date") != today_ist_str(now):
+        return 0
+    count = daily.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_daily_new_user(bot: dict, now=None) -> None:
+    """Count one FIRST sighting of a user for today (IST): same date
+    bumps the count, a new date resets it to 1. Only the caller
+    knows it is a first sighting — it passes is_new. Pure — the
+    caller saves the bot."""
+    today = today_ist_str(now)
+    daily = bot.get("daily_new_users")
+    if not isinstance(daily, dict) or daily.get("date") != today:
+        bot["daily_new_users"] = {"date": today, "count": 1}
+        return
+    count = daily.get("count")
+    bot["daily_new_users"] = {
+        "date": today,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def build_stats_export_text(bot: dict) -> str:
+    """The bot's stats as a plain-text file body (v1.1.14): totals
+    (messages, commands, users), messages today, new users today,
+    top 5 commands with counts. Zeros when nothing happened yet —
+    the file is always sent, never an error."""
+    lines = [
+        f"{bot.get('name')} — Stats",
+        "",
+        f"Total messages: {bot.get('msg_count', 0)}",
+        f"Total commands: {bot.get('cmd_count', 0)}",
+        f"Total users: {len(bot.get('users', []))}",
+        f"Messages today: {daily_msgs_today(bot)}",
+        f"New users today: {daily_new_users_today(bot)}",
+        "",
+        "Top commands:",
+    ]
+    top = top_commands(bot)
+    if top:
+        lines += [f"{cmd} — {n}" for cmd, n in top]
+    else:
+        lines.append("abhi koi nahi")
+    return "\n".join(lines)
 
 
 # --------------------------------------------------------------------------
@@ -2188,6 +2433,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
+        f"Aaj naye users: {daily_new_users_today(bot)}\n"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
         f"Users: {len(bot.get('users', []))}\n"
@@ -2983,7 +3229,12 @@ def route_child_message(bot: dict, text: str, user_id: int,
     (v1.1.13) banned words: a non-command message containing a banned
     word (whole-word, case-insensitive) gets one polite notice and no
     keyword/command/AI processing — commands are never affected, and
-    the child handler skips counting/user record/alert for it too."""
+    the child handler skips counting/user record/alert for it too.
+    (v1.1.14) /rules works for every bot (custom text when set, else
+    the default group rules — the Welcome template's /rules text);
+    /joke rotates through the bot's fixed joke list by message count
+    (a bot without a joke list falls through to its /joke command
+    text, then to custom commands)."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -2996,6 +3247,13 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # v1.1.8: /about works for EVERY bot (custom text when
             # set, else the default line) — not just File Store bots.
             return {"text": bot_about_text(bot),
+                    "buttons": None, "ai": False}
+        if cmd == "/rules":
+            # v1.1.14: /rules works for EVERY bot (custom text when
+            # set, else the default group rules) — the Welcome
+            # template's /rules text IS the default, so its bots
+            # behave exactly as before.
+            return {"text": bot_rules_text(bot),
                     "buttons": None, "ai": False}
         if cmd == "/feedback":
             # v1.1.10: /feedback <text> — any user, works even when
@@ -3019,6 +3277,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 text = default_welcome_text(bot)
             return {"text": text,
                     "buttons": cfg.get("buttons") or None, "ai": False}
+        if cmd == "/joke":
+            # v1.1.14: Joke Bot's /joke rotates through the bot's
+            # fixed joke list (by message count — every /joke is a
+            # message, so consecutive /jokes differ). A bot with no
+            # joke list falls through to its /joke command text.
+            jokes = [j for j in (bot.get("jokes") or [])
+                     if isinstance(j, str) and j.strip()]
+            if jokes:
+                idx = bot.get("msg_count", 0) % len(jokes)
+                return {"text": jokes[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -3147,6 +3416,10 @@ def manage_kb(bot):
     aigroups_toggle = ("👥 AI in Groups: ON ✅"
                        if is_ai_in_groups_enabled(bot)
                        else "👥 AI in Groups: OFF ⛔")
+    # v1.1.14: group welcome toggle shows its state.
+    gwelcome_toggle = ("👋 Group Welcome: ON ✅"
+                       if is_group_welcome_enabled(bot)
+                       else "👋 Group Welcome: OFF ⛔")
     rows = [
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
@@ -3166,6 +3439,10 @@ def manage_kb(bot):
         # v1.1.13: AI tone picker + banned-words manager.
         [_btn(f"🎭 AI Tone: {ai_tone_label(bot)}", f"aitone:{bot['id']}"),
          _btn("🚫 Banned words", f"banned:{bot['id']}")],
+        # v1.1.14: group welcome toggle + text editor, rules editor.
+        [_btn(gwelcome_toggle, f"gwelcome:{bot['id']}"),
+         _btn("👋 Group welcome text", f"gwtext:{bot['id']}")],
+        [_btn("📜 Rules", f"rules:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
@@ -3201,6 +3478,15 @@ def bot_users_kb(bot):
     rows.append([_btn("📤 Users export karo", f"buserexp:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
+
+
+def bstats_kb(bot):
+    """Stats screen keyboard (v1.1.14): export the bot's stats as a
+    text file, plus Back."""
+    return InlineKeyboardMarkup([
+        [_btn("📊 Stats export karo", f"bstatsexp:{bot['id']}")],
+        [_back_btn()],
+    ])
 
 
 def botuser_kb(bot, user_id):
@@ -3503,6 +3789,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "📝 Help text, 🔄 Restart, ✂️ AI Length, "
             "👥 AI in Groups, 🌙 Quiet Hours, 📝 Note, "
             "🎭 AI Tone, 🚫 Banned words, 📤 Users export, "
+            "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
             "🤖 Bot kholo, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
@@ -3539,6 +3826,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI tone: {ai_tone_label(bot)} | "
                 f"Banned words: {len(bot.get('banned_words') or [])}/"
                 f"{MAX_BANNED_WORDS_PER_BOT}\n"
+                f"Group welcome: {'ON ✅' if is_group_welcome_enabled(bot) else 'OFF ⛔'} | "
+                f"Rules: {'Set ✅' if (bot.get('rules_text') or '').strip() else 'Default'}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Help text: {help_state}\n"
                 f"Custom commands: {len(bot.get('custom_commands') or {})}/"
@@ -3559,7 +3848,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        return bot_detail_stats_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+        return bot_detail_stats_text(bot), bstats_kb(bot)
     if screen == "keywords":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -4053,6 +4342,21 @@ def _register_child_handlers(client: Client, bot_id: str):
         for member in msg.new_chat_members or []:
             if member.is_bot:
                 continue
+            # v1.1.14: group welcome ON owns group joins — the member
+            # gets the group-welcome text (never in a private chat,
+            # never during quiet hours, never counted in msg stats —
+            # this handler never counts anything). While it is ON
+            # there is NO fallback to the normal welcome: quiet hours
+            # (or a private chat) means no greeting at all.
+            if is_group_welcome_enabled(bot):
+                gw = group_welcome_reply(bot, _msg_is_group(msg), False,
+                                         member.first_name or "dost")
+                if gw is not None:
+                    try:
+                        await msg.reply_text(gw)
+                    except Exception:
+                        pass
+                continue
             # v1.1.9: welcome OFF means the built-in default greeting,
             # not the owner's custom welcome text.
             welcome = (bot.get("welcome") if is_welcome_enabled(bot)
@@ -4105,6 +4409,12 @@ def _register_child_handlers(client: Client, bot_id: str):
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
         record_bot_user(bot, user.id, user.first_name or "")
+        # v1.1.14: a first sighting today — count it in
+        # daily_new_users (returning users are never double-counted:
+        # is_new was checked before this upsert, and quiet-hours /
+        # banned-word messages return before reaching here).
+        if is_new:
+            record_daily_new_user(bot)
         # v1.1.5: count the message (and the command, if it is one).
         record_bot_message(bot, text)
         store.set_bot(bot)
@@ -5144,6 +5454,29 @@ def register_master_handlers(app: Client):
                         reply_markup=bot_users_kb(bot),
                     )
                 return
+            # -- v1.1.14: per-bot stats export (text file) -----------
+            if data.startswith("bstatsexp:"):
+                bot_id = data[len("bstatsexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                # Never an error when nothing happened yet — the file
+                # goes out with zeros (no "no users" early return).
+                body = build_stats_export_text(bot)
+                filename = f"{bot.get('name')}-stats.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=f"📊 **{bot.get('name')} — Stats**",
+                    )
+                    log_event(store, bot["id"], "stats export bheja")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=bstats_kb(bot),
+                    )
+                return
             # -- v1.1.10: per-bot user block/unblock -----------------
             if data.startswith("buser:"):
                 parts = data[len("buser:"):].rsplit(":", 1)
@@ -5476,6 +5809,90 @@ def register_master_handlers(app: Client):
                 if bot and bot["owner_id"] == user_id:
                     set_bot_help_text(store, bot, "")
                     log_event(store, bot["id"], "help text reset (default)")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.14: custom /rules text editor ------------------
+            if data.startswith("rules:"):
+                bot_id = data[len("rules:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "rules"
+                sess["bot_id"] = bot_id
+                current = bot_rules_text(bot)
+                custom = bool((bot.get("rules_text") or "").strip())
+                await query.message.edit_text(
+                    f"📜 **{bot['name']}** — Rules text\n\n"
+                    f"Abhi ke /rules ({'custom' if custom else 'default'}):\n"
+                    f"{current}\n\n"
+                    f"Naye rules bhejo (max {MAX_RULES_LEN} chars). "
+                    "Ye /rules pe har user ko milenge.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("↩️ Default wapas lao",
+                              f"rules_reset:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("rules_reset:"):
+                bot_id = data[len("rules_reset:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_rules_text(store, bot, "")
+                    log_event(store, bot["id"], "rules reset (default)")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.14: group welcome toggle + text editor ---------
+            if data.startswith("gwelcome:"):
+                bot_id = data[len("gwelcome:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_group_welcome_enabled(
+                        store, bot, not is_group_welcome_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Group welcome "
+                        + ("ON" if is_group_welcome_enabled(bot)
+                           else "OFF") + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("gwtext:"):
+                bot_id = data[len("gwtext:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "gwtext"
+                sess["bot_id"] = bot_id
+                current = group_welcome_text(bot)
+                custom = bool((bot.get("group_welcome_text") or "").strip())
+                await query.message.edit_text(
+                    f"👋 **{bot['name']}** — Group welcome text\n\n"
+                    f"Abhi ka group welcome "
+                    f"({'custom' if custom else 'default'}):\n"
+                    f"{current}\n\n"
+                    f"Naya group welcome bhejo "
+                    f"(max {MAX_GROUP_WELCOME_LEN} chars). "
+                    "{name} likho to naye member ka naam aa jayega. "
+                    "Ye sirf group me naye member ke join pe bhejta "
+                    "hai — Group Welcome ON hona chahiye.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("↩️ Default wapas lao",
+                              f"gwtext_reset:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("gwtext_reset:"):
+                bot_id = data[len("gwtext_reset:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_group_welcome_text(store, bot, "")
+                    log_event(store, bot["id"],
+                              "group welcome reset (default)")
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
                 await show_screen(query, store, sess)
@@ -6108,6 +6525,53 @@ def register_master_handlers(app: Client):
             sess["bot_id"] = None
             await msg.reply_text(
                 f"✅ {info}\n\nNaya /help:\n{help_text(bot)}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "rules":
+            # v1.1.14: custom /rules text for one bot.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_rules_text(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "rules text badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaye /rules:\n{bot_rules_text(bot)}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "gwtext":
+            # v1.1.14: group welcome text for one bot.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_group_welcome_text(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "group welcome text badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaya group welcome:\n"
+                f"{group_welcome_text(bot)}",
                 reply_markup=manage_kb(bot),
             )
             return

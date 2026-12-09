@@ -1,7 +1,46 @@
-# Bot Creater v1.1.13 🤖
+# Bot Creater v1.1.14 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.14 — Joke Bot template, custom /rules, group welcome, stats export, new users today (2026-12-09)
+
+Cycle 10 of the 30-min improvement loop.
+
+- **😂 New template: Joke Bot** — New Bot picker me nauvaan
+  template. Hasi-mazaak wala welcome, keywords (`joke`, `hasna`,
+  `mazaak` — har ek pe chhoti Hinglish joke reply) aur `/joke`
+  command jo fixed joke list me se rotate karke ek naya joke deta
+  hai (message count se rotate — lagatar `/joke` pe alag joke).
+  AI chat OFF rehta hai — ye template Motivation/Shayari/Study
+  template ki tarah fixed replies se chalta hai.
+- **📜 Custom /rules text editor** — My Bots → bot → Rules: apne
+  group rules likho (max 300 chars; khaali/Reset = default rules).
+  Child bot pe `/rules` ab HAR bot ke liye kaam karta hai (custom
+  text jab set ho, warna default rules). Default rules wahi text hai
+  jo Welcome template hamesha se `/rules` pe deta tha, isliye
+  Welcome bots ka behaviour bilkul same rehta hai. Custom rules set
+  ho to `/help` me `/rules` dikhta hai.
+- **👋 Group welcome message** — My Bots → bot → Group Welcome
+  toggle (default OFF) + text editor (max 300 chars, `{name}` =
+  naye member ka first name). ON ho to group me naya member join
+  karte hi bot group-welcome text bhejta hai — normal welcome ki
+  jagah, ek hi greeting. Private chat me kabhi nahi bhejta, bot ke
+  khud join karne pe nahi bhejta, quiet hours me nahi bhejta, aur
+  msg stats me count nahi hota. Custom text na ho to default group
+  welcome use hota hai.
+- **📊 Per-bot stats export** — My Bots → bot → Stats screen pe
+  naya "📊 Stats export karo" button: bot owner ko master bot se
+  ek text file bhejta hai (`<botname>-stats.txt`) — totals
+  (messages, commands, users), aaj ke messages, aaj ke naye users
+  aur top 5 commands with counts. Abhi kuch nahi hua ho to bhi
+  file zeros ke saath bhejti hai — kabhi error nahi.
+- **📅 Stats — new users today** — Stats screen pe nayi line
+  "Aaj naye users: N". Bot pehli baar dikhne wale user ko hi
+  count karta hai (returning users double-count nahi hote), IST
+  date badalte hi count reset ho jata hai (messages-today wala
+  pattern). Purane bots ke liye aaj ki date + 0 backfill hota hai;
+  export/import me `daily_new_users` round-trip karta hai.
 
 ## v1.1.13 — Study Bot template, per-bot AI tone, banned-words filter, users export, bot open link (2026-12-09)
 

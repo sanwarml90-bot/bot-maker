@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.13. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.14. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -6238,6 +6238,600 @@ class TestV1113Flows(unittest.IsolatedAsyncioTestCase):
         self.store.set_bot(self.bot)
         async with _MasterHarness(self.store, user_id=999) as h:
             q = await h.callback(f"buserexp:{self.bot['id']}")
+            self.assertEqual(q.message.documents, [])
+            self.assertEqual(q.message.edited, [])
+
+
+# --------------------------------------------------------------------------
+# v1.1.14 — Joke Bot template, custom /rules, group welcome, stats
+# export, new users today.
+# --------------------------------------------------------------------------
+
+class TestV1114Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1114_defaults(self):
+        self.assertIsNone(self.bot.get("rules_text"))
+        self.assertEqual(self.bot.get("group_welcome_enabled"), False)
+        self.assertIsNone(self.bot.get("group_welcome_text"))
+        self.assertEqual(self.bot.get("jokes"), [])
+        daily = self.bot.get("daily_new_users")
+        self.assertEqual(daily["date"], bm.today_ist_str())
+        self.assertEqual(daily["count"], 0)
+
+    def test_joke_template_in_picker_and_builds(self):
+        self.assertIn("joke", bm.TEMPLATES)
+        self.assertIn("😂", bm.TEMPLATES["joke"]["label"])
+        ok = bm.apply_template(self.bot, "joke")
+        self.assertTrue(ok)
+        self.assertIn("joke", self.bot["welcome"].lower())
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("/joke", self.bot["commands"])
+        self.assertEqual(
+            set(self.bot["keywords"]), {"joke", "hasna", "mazaak"})
+        self.assertEqual(self.bot["jokes"], list(bm.JOKES))
+        self.assertGreaterEqual(len(bm.JOKES), 3)
+        # Re-templating away clears the joke list and the command.
+        bm.apply_template(self.bot, "study")
+        self.assertEqual(self.bot["jokes"], [])
+        self.assertNotIn("/joke", self.bot["commands"])
+
+    def test_default_rules_match_welcome_template(self):
+        bm.apply_template(self.bot, "welcome")
+        tpl_rules = self.bot["commands"]["/rules"]["text"]
+        self.assertEqual(tpl_rules, bm.DEFAULT_RULES_TEXT)
+        self.assertEqual(bm.bot_rules_text(self.bot), tpl_rules)
+
+    def test_set_rules_text_valid_too_long_and_reset(self):
+        ok, msg = bm.set_bot_rules_text(self.store, self.bot,
+                                        "1. Be nice 🙂")
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.store.get_bot(self.bot["id"])["rules_text"],
+                         "1. Be nice 🙂")
+        ok, msg = bm.set_bot_rules_text(self.store, self.bot,
+                                        "x" * (bm.MAX_RULES_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn("lambe", msg)
+        self.assertEqual(self.store.get_bot(self.bot["id"])["rules_text"],
+                         "1. Be nice 🙂")
+        ok, msg = bm.set_bot_rules_text(self.store, self.bot, "")
+        self.assertTrue(ok, msg)
+        self.assertIsNone(self.store.get_bot(self.bot["id"])["rules_text"])
+        self.assertEqual(bm.bot_rules_text(self.bot),
+                         bm.DEFAULT_RULES_TEXT)
+
+    def test_group_welcome_toggle_and_text(self):
+        self.assertFalse(bm.is_group_welcome_enabled(self.bot))
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        self.assertTrue(
+            self.store.get_bot(self.bot["id"])["group_welcome_enabled"])
+        ok, msg = bm.set_bot_group_welcome_text(
+            self.store, self.bot, "Welcome {name}! 🎉")
+        self.assertTrue(ok, msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["group_welcome_text"],
+            "Welcome {name}! 🎉")
+        ok, msg = bm.set_bot_group_welcome_text(
+            self.store, self.bot, "x" * (bm.MAX_GROUP_WELCOME_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn("lamba", msg)
+        ok, _ = bm.set_bot_group_welcome_text(self.store, self.bot, "")
+        self.assertTrue(ok)
+        self.assertIsNone(
+            self.store.get_bot(self.bot["id"])["group_welcome_text"])
+        self.assertEqual(bm.group_welcome_text(self.bot),
+                         bm.DEFAULT_GROUP_WELCOME_TEXT)
+        self.assertIn("{name}", bm.group_welcome_text(self.bot))
+        bm.set_group_welcome_enabled(self.store, self.bot, False)
+        self.assertFalse(bm.is_group_welcome_enabled(
+            self.store.get_bot(self.bot["id"])))
+
+    def test_group_welcome_reply_branches(self):
+        # OFF by default → nothing, even in a group.
+        self.assertIsNone(
+            bm.group_welcome_reply(self.bot, True, False, "Rahul"))
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        # Private chat → nothing.
+        self.assertIsNone(
+            bm.group_welcome_reply(self.bot, False, False, "Rahul"))
+        # The joining member is a bot → nothing.
+        self.assertIsNone(
+            bm.group_welcome_reply(self.bot, True, True, "SomeBot"))
+        # Group + human → default text with the name in.
+        text = bm.group_welcome_reply(self.bot, True, False, "Rahul")
+        self.assertIn("Rahul", text)
+        self.assertNotIn("{name}", text)
+        # Custom text wins over the default.
+        bm.set_bot_group_welcome_text(self.store, self.bot,
+                                      "Hi {name}, welcome! 🎉")
+        self.assertEqual(
+            bm.group_welcome_reply(self.bot, True, False, "Amit"),
+            "Hi Amit, welcome! 🎉")
+        # Quiet hours → nothing (22-08 window, 23:00 IST).
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        night = datetime(2026, 12, 9, 23, 0, tzinfo=bm.IST)
+        self.assertIsNone(
+            bm.group_welcome_reply(self.bot, True, False, "Rahul",
+                                   now=night))
+        # Same bot outside the window → the welcome comes back.
+        day = datetime(2026, 12, 9, 12, 0, tzinfo=bm.IST)
+        self.assertIn("Amit", bm.group_welcome_reply(
+            self.bot, True, False, "Amit", now=day))
+
+    def test_daily_new_users_today_and_record(self):
+        self.assertEqual(bm.daily_new_users_today(self.bot), 0)
+        bm.record_daily_new_user(self.bot)
+        self.assertEqual(bm.daily_new_users_today(self.bot), 1)
+        bm.record_daily_new_user(self.bot)
+        self.assertEqual(bm.daily_new_users_today(self.bot), 2)
+        # Yesterday's count reads as 0 and rolls forward on record.
+        self.bot["daily_new_users"] = {"date": "2026-01-01", "count": 7}
+        self.assertEqual(bm.daily_new_users_today(self.bot), 0)
+        bm.record_daily_new_user(self.bot)
+        self.assertEqual(bm.daily_new_users_today(self.bot), 1)
+        self.assertEqual(self.bot["daily_new_users"]["date"],
+                         bm.today_ist_str())
+        # Damaged values read as 0, never crash.
+        self.bot["daily_new_users"] = {"date": "nope", "count": "x"}
+        self.assertEqual(bm.daily_new_users_today(self.bot), 0)
+        self.bot.pop("daily_new_users", None)
+        self.assertEqual(bm.daily_new_users_today(self.bot), 0)
+
+    def test_build_stats_export_text_empty_and_full(self):
+        text = bm.build_stats_export_text(self.bot)
+        self.assertIn("Total messages: 0", text)
+        self.assertIn("Total commands: 0", text)
+        self.assertIn("Total users: 0", text)
+        self.assertIn("Messages today: 0", text)
+        self.assertIn("New users today: 0", text)
+        self.assertIn("abhi koi nahi", text)
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_bot_message(self.bot, "/help")
+        bm.record_bot_message(self.bot, "hi")
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_daily_new_user(self.bot)
+        self.store.set_bot(self.bot)
+        text = bm.build_stats_export_text(self.bot)
+        self.assertIn("Total messages: 3", text)
+        self.assertIn("Total commands: 2", text)
+        self.assertIn("Total users: 1", text)
+        self.assertIn("Messages today: 3", text)
+        self.assertIn("New users today: 1", text)
+        self.assertIn("/start — 1", text)
+        self.assertIn("/help — 1", text)
+
+    def test_normalize_backfills_v1114_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        for field in ("rules_text", "group_welcome_enabled",
+                      "group_welcome_text", "daily_new_users", "jokes"):
+            b.pop(field, None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertIsNone(got["rules_text"])
+        self.assertFalse(got["group_welcome_enabled"])
+        self.assertIsNone(got["group_welcome_text"])
+        self.assertEqual(got["daily_new_users"]["count"], 0)
+        self.assertEqual(got["daily_new_users"]["date"],
+                         bm.today_ist_str())
+        self.assertEqual(got["jokes"], [])
+        # Damaged values are reset, not trusted.
+        self.bot["daily_new_users"] = {"date": "bad", "count": "x"}
+        self.bot["jokes"] = "not-a-list"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["daily_new_users"]["count"], 0)
+        self.assertEqual(self.bot["daily_new_users"]["date"],
+                         bm.today_ist_str())
+        self.assertEqual(self.bot["jokes"], [])
+        self.bot["jokes"] = ["ok joke", 123, "  ", ""]
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["jokes"], ["ok joke"])
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.apply_template(self.bot, "joke")
+        bm.set_bot_rules_text(self.store, self.bot, "1. Be nice 🙂")
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        bm.set_bot_group_welcome_text(self.store, self.bot,
+                                      "Hi {name}! 🎉")
+        bm.record_daily_new_user(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["rules_text"], "1. Be nice 🙂")
+        self.assertTrue(exp_bot["group_welcome_enabled"])
+        self.assertEqual(exp_bot["group_welcome_text"], "Hi {name}! 🎉")
+        self.assertEqual(exp_bot["daily_new_users"]["count"], 1)
+        self.assertEqual(exp_bot["jokes"], list(bm.JOKES))
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["rules_text"], "1. Be nice 🙂")
+        self.assertTrue(got["group_welcome_enabled"])
+        self.assertEqual(got["group_welcome_text"], "Hi {name}! 🎉")
+        self.assertEqual(got["daily_new_users"]["count"], 1)
+        self.assertEqual(got["jokes"], list(bm.JOKES))
+
+
+class TestV1114Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = False
+        self.store.set_bot(self.bot)
+
+    def test_rules_default_and_custom(self):
+        routed = bm.route_child_message(self.bot, "/rules", 555)
+        self.assertEqual(routed["text"], bm.DEFAULT_RULES_TEXT)
+        self.assertFalse(routed["ai"])
+        bm.set_bot_rules_text(self.store, self.bot, "1. Be nice 🙂")
+        routed = bm.route_child_message(self.bot, "/rules", 555)
+        self.assertEqual(routed["text"], "1. Be nice 🙂")
+        # /rules with an @mention still works.
+        routed = bm.route_child_message(self.bot, "/rules@testbot", 555)
+        self.assertEqual(routed["text"], "1. Be nice 🙂")
+
+    def test_rules_on_welcome_template_unchanged(self):
+        bm.apply_template(self.bot, "welcome")
+        routed = bm.route_child_message(self.bot, "/rules", 555)
+        self.assertEqual(
+            routed["text"], self.bot["commands"]["/rules"]["text"])
+        self.assertEqual(routed["text"], bm.DEFAULT_RULES_TEXT)
+
+    def test_joke_rotates_by_message_count(self):
+        bm.apply_template(self.bot, "joke")
+        n = len(bm.JOKES)
+        for count in range(n + 1):
+            self.bot["msg_count"] = count
+            routed = bm.route_child_message(self.bot, "/joke", 555)
+            self.assertEqual(routed["text"], bm.JOKES[count % n])
+            self.assertFalse(routed["ai"])
+
+    def test_joke_falls_back_without_joke_list(self):
+        # A bot with a /joke command but no jokes list still answers.
+        self.bot["commands"]["/joke"] = {"text": "Fixed joke 🙂",
+                                         "buttons": []}
+        routed = bm.route_child_message(self.bot, "/joke", 555)
+        self.assertEqual(routed["text"], "Fixed joke 🙂")
+        # An owner-added custom /joke works on a bot without jokes.
+        self.bot["custom_commands"] = {"/joke": "Custom joke 😄"}
+        del self.bot["commands"]["/joke"]
+        routed = bm.route_child_message(self.bot, "/joke", 555)
+        self.assertEqual(routed["text"], "Custom joke 😄")
+
+    def test_help_lists_rules_when_custom(self):
+        self.assertNotIn("/rules", bm.help_text(self.bot))
+        bm.set_bot_rules_text(self.store, self.bot, "1. Be nice 🙂")
+        self.assertIn("/rules", bm.help_text(self.bot))
+
+
+class TestV1114ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route/_welcome handlers:
+    new users today count once, group welcome replaces the normal
+    welcome only in groups, and quiet hours silence it."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _handlers(self):
+        app = Client("t-child-v1114", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        found = {}
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                found[hh.callback.__name__] = hh.callback
+        self.assertIn("_route", found)
+        self.assertIn("_welcome", found)
+        return found
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text):
+            self.from_user = TestV1114ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    class _FakeChat:
+        def __init__(self, ctype):
+            self.type = ctype
+
+    class _FakeMember:
+        def __init__(self, uid, name, is_bot=False):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = is_bot
+
+    class _FakeJoinMsg:
+        def __init__(self, members, ctype="group"):
+            self.new_chat_members = members
+            self.chat = TestV1114ChildRoute._FakeChat(ctype)
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_new_users_today_counts_first_sighting_once(self):
+        h = await self._handlers()
+        route = h["_route"]
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi there"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["daily_new_users"]["count"], 1)
+        # Same user again — no double count.
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi again"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["daily_new_users"]["count"], 1)
+        self.assertEqual(got["msg_count"], 2)
+        # Another new user → 2.
+        await route(None, self._FakeChildMsg(777, "Amit", "hi there"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["daily_new_users"]["count"], 2)
+
+    async def test_new_users_today_rolls_over_new_date(self):
+        h = await self._handlers()
+        route = h["_route"]
+        # Yesterday: 5 new users, then a returning user messages today.
+        self.bot["daily_new_users"] = {"date": "2026-01-01", "count": 5}
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi there"))
+        got = self.store.get_bot(self.bot["id"])
+        # Returning user does not reset or bump the counter.
+        self.assertEqual(got["daily_new_users"],
+                         {"date": "2026-01-01", "count": 5})
+        self.assertEqual(bm.daily_new_users_today(got), 0)
+        # A genuinely new user today starts the count at 1.
+        await route(None, self._FakeChildMsg(777, "Amit", "hi there"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["daily_new_users"]["count"], 1)
+        self.assertEqual(got["daily_new_users"]["date"],
+                         bm.today_ist_str())
+
+    async def test_group_welcome_off_sends_normal_welcome(self):
+        h = await self._handlers()
+        msg = self._FakeJoinMsg(
+            [self._FakeMember(555, "Rahul")], ctype="group")
+        await h["_welcome"](None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        self.assertIn("Namaste! Main Test Bot hoon", msg.replied[0])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 0)
+
+    async def test_group_welcome_on_sends_group_text_in_group(self):
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        bm.set_bot_group_welcome_text(self.store, self.bot,
+                                      "Hi {name}, welcome to the group! 🎉")
+        h = await self._handlers()
+        msg = self._FakeJoinMsg(
+            [self._FakeMember(555, "Rahul")], ctype="group")
+        await h["_welcome"](None, msg)
+        self.assertEqual(msg.replied,
+                         ["Hi Rahul, welcome to the group! 🎉"])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 0)
+
+    async def test_group_welcome_on_skips_private_chat(self):
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        h = await self._handlers()
+        msg = self._FakeJoinMsg(
+            [self._FakeMember(555, "Rahul")], ctype="private")
+        await h["_welcome"](None, msg)
+        self.assertEqual(msg.replied, [])
+
+    async def test_group_welcome_on_skips_during_quiet_hours(self):
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        h = await self._handlers()
+        old = bm.is_quiet_hours_active
+        bm.is_quiet_hours_active = lambda bot, now=None: True
+        try:
+            msg = self._FakeJoinMsg(
+                [self._FakeMember(555, "Rahul")], ctype="group")
+            await h["_welcome"](None, msg)
+        finally:
+            bm.is_quiet_hours_active = old
+        self.assertEqual(msg.replied, [])
+
+    async def test_group_welcome_skips_bot_joining(self):
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        h = await self._handlers()
+        msg = self._FakeJoinMsg(
+            [self._FakeMember(999, "SomeBot", is_bot=True)], ctype="group")
+        await h["_welcome"](None, msg)
+        self.assertEqual(msg.replied, [])
+
+
+class TestV1114Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Rules editor, Group Welcome toggle/text, Stats
+    export, driven through the master harness."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v1114_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"rules:{self.bot['id']}", cbs)
+        self.assertIn(f"gwelcome:{self.bot['id']}", cbs)
+        self.assertIn(f"gwtext:{self.bot['id']}", cbs)
+        self.assertTrue(any("Group Welcome: OFF" in t for t in labels))
+        self.assertTrue(any("Rules" in t for t in labels))
+        # Stats screen has the export button.
+        cbs2 = [b.callback_data for row in
+                bm.bstats_kb(self.bot).inline_keyboard for b in row]
+        self.assertIn(f"bstatsexp:{self.bot['id']}", cbs2)
+        self.assertIn("back", cbs2)
+        # New template is in the picker.
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:joke", tpl_cbs)
+        # Nothing old was lost.
+        self.assertIn(f"about:{self.bot['id']}", cbs)
+        self.assertIn(f"quiet:{self.bot['id']}", cbs)
+
+    def test_manage_screen_shows_group_welcome_and_rules_state(self):
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Group welcome: OFF", text)
+        self.assertIn("Rules: Default", text)
+        bm.set_group_welcome_enabled(self.store, self.bot, True)
+        bm.set_bot_rules_text(self.store, self.bot, "1. Be nice 🙂")
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Group welcome: ON", text)
+        self.assertIn("Rules: Set", text)
+
+    def test_stats_screen_shows_new_users_today(self):
+        nav = bm.NavStack()
+        nav.push("botstats", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Aaj naye users: 0", text)
+        bm.record_daily_new_user(self.bot)
+        self.store.set_bot(self.bot)
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Aaj naye users: 1", text)
+
+    async def test_rules_flow_set_and_reset(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"rules:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "rules")
+            self.assertIn("Rules", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"rules_reset:{self.bot['id']}", cbs)
+            msg = await h.text("1. Be nice 🙂\n2. No spam")
+            self.assertTrue(any("set ho gaye" in t for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["rules_text"],
+                "1. Be nice 🙂\n2. No spam")
+            self.assertEqual(h.sess()["mode"], "idle")
+            # Reset via the button.
+            await h.callback(f"rules:{self.bot['id']}")
+            await h.callback(f"rules_reset:{self.bot['id']}")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["rules_text"])
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_rules_too_long_rejected_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"rules:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "rules")
+            msg = await h.text("x" * (bm.MAX_RULES_LEN + 1))
+            self.assertTrue(any("bahut lambe" in t for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "rules")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["rules_text"])
+
+    async def test_rules_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"rules:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_group_welcome_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"gwelcome:{self.bot['id']}")
+            self.assertTrue(
+                self.store.get_bot(self.bot["id"])["group_welcome_enabled"])
+            self.assertIn("Group welcome: ON", q.message.edited[-1][0])
+            await h.callback(f"gwelcome:{self.bot['id']}")
+            self.assertFalse(
+                self.store.get_bot(self.bot["id"])["group_welcome_enabled"])
+
+    async def test_group_welcome_text_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"gwtext:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "gwtext")
+            self.assertIn("Group welcome", q.message.edited[-1][0])
+            msg = await h.text("Welcome {name}! 🎉")
+            self.assertTrue(any("set ho gaya" in t for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["group_welcome_text"],
+                "Welcome {name}! 🎉")
+            self.assertEqual(h.sess()["mode"], "idle")
+            await h.callback(f"gwtext:{self.bot['id']}")
+            await h.callback(f"gwtext_reset:{self.bot['id']}")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["group_welcome_text"])
+
+    async def test_group_welcome_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"gwelcome:{self.bot['id']}")
+            self.assertFalse(
+                self.store.get_bot(self.bot["id"])["group_welcome_enabled"])
+            await h.callback(f"gwtext:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_stats_export_flow(self):
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_bot_message(self.bot, "hi")
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_daily_new_user(self.bot)
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botstats", bot_id=self.bot["id"])
+            q = await h.callback(f"bstatsexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            doc, caption = q.message.documents[0]
+            body = doc.read().decode("utf-8")
+            self.assertIn("Total messages: 2", body)
+            self.assertIn("Total commands: 1", body)
+            self.assertIn("Total users: 1", body)
+            self.assertIn("Messages today: 2", body)
+            self.assertIn("New users today: 1", body)
+            self.assertIn("/start — 1", body)
+            self.assertIn("Stats", caption)
+
+    async def test_stats_export_empty_still_sends_file(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botstats", bot_id=self.bot["id"])
+            q = await h.callback(f"bstatsexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            doc, caption = q.message.documents[0]
+            body = doc.read().decode("utf-8")
+            self.assertIn("Total messages: 0", body)
+            self.assertIn("abhi koi nahi", body)
+
+    async def test_stats_export_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"bstatsexp:{self.bot['id']}")
             self.assertEqual(q.message.documents, [])
             self.assertEqual(q.message.edited, [])
 
