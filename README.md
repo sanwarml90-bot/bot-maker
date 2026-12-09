@@ -1,7 +1,53 @@
-# Bot Creater v1.1.47 🤖
+# Bot Creater v1.1.48 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.48 — Car Bot template, schedule "Agli baar skip karo", groups export, Stats "Aaj AI replies", /report menu sync (2026-12-10)
+
+Cycle 44 of the 30-min improvement loop.
+
+- **🚗 Car Bot template (40th)** — New Bot picker me 40th
+  template: fixed-reply bot, AI chat OFF — Love Bot (v1.1.47)
+  ki shape pe. Welcome text, `/car` command jo 5 fixed car
+  tips me se rotate karta hai (msg_count se — pehli tip wahi hai
+  jo welcome me likha hai: seat belt lagao), `/about`, aur keywords
+  gaadi / car / bike / petrol with short Hinglish replies. Kisi
+  aur template pe switch karne se car_tips list clear ho jati hai
+  (baaki rotation lists ki tarah). Koi pehle ka template gaadi /
+  driving cover nahi karta — ye dobara nahi banaya.
+- **⏰ Schedule "Agli baar skip karo"** — Schedules screen pe har
+  schedule ke liye naya toggle button: ek baar set karne se 60s loop
+  us schedule ki agli due firing skip kar deta hai — kuch nahi
+  bhejta, sent_count nahi badhta, aur flag clear ho jata hai, to
+  uske baad wali firing normal bhejti hai. Schedule list me "⏭️
+  Agli baar skip" badge dikhta hai. Dobara tap karne se skip cancel
+  ho jata hai. "Abhi bhejo" (manual send) flag ko ignore karta hai
+  aur clear bhi nahi karta — loop hi ek baar ka skip consume karta
+  hai. Schedule duplicate karne pe skip_next copy nahi hota (copy
+  False se shuru hoti hai). Purane schedules ke liye skip_next
+  False backfill hota hai.
+- **📤 Per-bot groups export** — My Bots → Groups screen pe naya
+  "📤 Groups export karo" button: `<botname>-groups.txt` bhejta
+  hai, ek line per group, id ke hisaab se sorted. Groups ka koi
+  stored naam nahi hota (isliye lines "— — id" hain — users export
+  wala "—" fallback). Groups na hon to polite message, koi file
+  nahi. Users export (v1.1.13) wala pattern hai.
+- **📊 Stats — "Aaj AI replies"** — Child bot ki aaj ki AI replies
+  (IST) ab alag se gini jati hain: `daily_ai_replies`
+  {date, count}, daily_msgs wali rollover ke saath. Sirf tabhi
+  count hoti hai jab child AI-chat reply asal me bheja jaye —
+  wahi point jahan all-time `ai_replies` count hoti hai (keywords,
+  commands, AI-off fallback, AI errors aur no-key paths kabhi count
+  nahi hote). Stats screen, child `/stats` aur stats export — teeno
+  me "Aaj AI replies: N" line hai. Stats reset karne pe ye bhi 0 ho
+  jata hai (ai_replies ki tarah). Export/import round-trip hota hai.
+- **🔔 /report Telegram menu sync me** — Cycle 43 ka khula item band:
+  `/report` auto `/help` listing me v1.1.43 se tha, par child bot ke
+  Telegram menu (menu sync) me nahi tha. Ab `CHILD_MENU_COMMANDS`
+  me hai ("Problem report karo"), to menu sync karne pe /report menu
+  me dikhta hai. Koi template nahi badla; two-phase New Bot flow,
+  Edit flow, auto-backup/export/import sab pehle jaise hain.
 
 ## v1.1.47 — Love Bot template, /stats gaps fix, child-bot /report, group notes export, Owner Panel Saare reminders (2026-12-10)
 

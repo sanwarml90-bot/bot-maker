@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.47"
+VERSION = "1.1.48"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -552,6 +552,20 @@ LOVE_LINES = [
     "💞 Pyaar me jeet haar nahi hoti — bas dil ki baat hoti hai! ✨",
     "💘 Aaj ka din pyaar bhara ho — kisi ko muskura do! 😊",
 ]
+# v1.1.48: fixed car tips for the Car Bot template —
+# /car rotates through these (by message count), like /love
+# rotates through LOVE_LINES. CAR_TIPS[0] is the same tip the
+# welcome text mentions (seat belt), so the first /car matches
+# the greeting. NOTE: no earlier template covers cars / driving
+# (/car is a new command, and gaadi / car / bike / petrol are
+# new keywords) — this is NOT a rebuild of anything.
+CAR_TIPS = [
+    "🚗 Gaadi ka pehla niyam: Seat belt hamesha lagao — chhoti si aadat, badi suraksha! 🛡️",
+    "⛽ Petrol bachana hai? Halke accelerator se chalao — tez-tez brake se petrol zyada kharch hota hai! 💰",
+    "🛠️ Gaadi ki servicing time pe karwao — engine lamba chalega aur kharcha kam aayega! 🔧",
+    "🛞 Tyre ka hawa (pressure) har hafte check karo — sahi pressure se mileage badhta hai! 📈",
+    "🌧️ Baarish me gaadi dheere chalao — geeli sadak pe brake zyada doori leti hai! ⚠️",
+]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
 COOLDOWN_OPTIONS = (0, 10, 30, 60)
@@ -913,6 +927,15 @@ class Store:
                 "date": datetime.now(IST).strftime("%Y-%m-%d"),
                 "count": 0,
             },
+            # AI replies today (v1.1.48): {"date": YYYY-MM-DD (IST),
+            # "count": N} — same shape and rollover as daily_msgs,
+            # counted only when a child AI-chat reply is actually
+            # sent (record_daily_ai_reply, same point as
+            # record_ai_reply_count).
+            "daily_ai_replies": {
+                "date": datetime.now(IST).strftime("%Y-%m-%d"),
+                "count": 0,
+            },
             # Messages yesterday (v1.1.18): the previous IST day's
             # count, stored when daily_msgs rolls over (see
             # record_daily_msg) — shown as "Kal: N msgs" on Stats.
@@ -1262,6 +1285,19 @@ def _normalize_bot_fields(bot: dict) -> None:
             "date": datetime.now(IST).strftime("%Y-%m-%d"),
             "count": 0,
         }
+    # (v1.1.48): AI replies today — same shape as daily_msgs.
+    # A damaged daily_ai_replies (same shape check) is backfilled
+    # to today with count 0, so pre-v1.1.48 bots behave like new
+    # ones.
+    dair = bot.get("daily_ai_replies")
+    if (not isinstance(dair, dict)
+            or not isinstance(dair.get("date"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$", dair["date"])
+            or not isinstance(dair.get("count"), int)):
+        bot["daily_ai_replies"] = {
+            "date": datetime.now(IST).strftime("%Y-%m-%d"),
+            "count": 0,
+        }
     # (v1.1.18): messages yesterday — a damaged value (not an int)
     # is reset to 0, so pre-v1.1.18 bots behave like new ones.
     if not isinstance(bot.get("prev_day_msgs"), int):
@@ -1563,6 +1599,13 @@ def _normalize_bot_fields(bot: dict) -> None:
                 and not (isinstance(sched.get("last_sent_at"), str)
                          and sched["last_sent_at"].strip()):
             sched["last_sent_at"] = None
+    # (v1.1.48): a schedule whose skip_next is not a bool reads
+    # as False — pre-v1.1.48 schedules never skip a firing, so
+    # they keep sending exactly as before.
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict) \
+                and not isinstance(sched.get("skip_next"), bool):
+            sched["skip_next"] = False
     # (v1.1.24): fixed story list, messages this month and last
     # month's count. A damaged stories list is reset to empty (only
     # non-empty strings survive); a damaged monthly_msgs (same shape
@@ -1779,6 +1822,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["love_lines"] = [ln for ln in llines
                              if isinstance(ln, str) and ln.strip()]
+    # (v1.1.48): fixed car-tip list for the Car Bot template —
+    # same shape as love_lines above.
+    ctips = bot.get("car_tips")
+    if not isinstance(ctips, list):
+        bot["car_tips"] = []
+    else:
+        bot["car_tips"] = [t for t in ctips
+                           if isinstance(t, str) and t.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
     # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
@@ -3285,6 +3336,32 @@ TEMPLATES = {
             "love_lines": LOVE_LINES,
         },
     },
+    # (v1.1.48) Car Bot — 40th template, same fixed-reply shape
+    # as the Love Bot (v1.1.47): AI chat OFF, /car rotates
+    # through the fixed CAR_TIPS list by msg_count (see
+    # route_child_message), so CAR_TIPS[0] is the /car command
+    # text AND the tip the welcome mentions (seat belt).
+    "car": {
+        "label": "🚗 Car Bot",
+        "desc": "Gaadi ke tips aur facts",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🚗 Main tumhara Car bot hoon — gaadi, bike aur safar ke tips yahin milenge! Pehla tip: 🚗 Gaadi ka pehla niyam: Seat belt hamesha lagao — chhoti si aadat, badi suraksha! 🛡️ Agla tip ke liye /car likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🚗 Main tumhara Car bot hoon — gaadi, bike aur safar ke tips yahin milenge! Pehla tip: 🚗 Gaadi ka pehla niyam: Seat belt hamesha lagao — chhoti si aadat, badi suraksha! 🛡️ Agla tip ke liye /car likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/car — gaadi ka tip\n/about — bot ke baare me\n\nKeywords: gaadi, car, bike, petrol", "buttons": []},
+                "/car": {"text": CAR_TIPS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Gaadi ke tips yahin milenge!", "buttons": []},
+            },
+            "keywords": {
+                "gaadi": "🚗 Gaadi ki baat hai? /car likho — ek kaam ka tip milega!",
+                "car": "🚗 Car ki baat hai? /car likho — ek kaam ka tip milega!",
+                "bike": "🏍️ Bike ki baat hai? /car likho — gaadi-bike ke tips milenge!",
+                "petrol": "⛽ Petrol ki baat hai? /car likho — petrol bachane ka tip milega!",
+            },
+            "car_tips": CAR_TIPS,
+        },
+    },
 }
 
 
@@ -3402,6 +3479,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # list — any other template clears it, so /love never rotates
     # on a bot that was re-templated away from Love Bot.
     bot["love_lines"] = list(patch.get("love_lines", []))
+    # v1.1.48: same for the Car template's fixed car-tip list —
+    # any other template clears it, so /car never rotates on a
+    # bot that was re-templated away from Car Bot.
+    bot["car_tips"] = list(patch.get("car_tips", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4209,6 +4290,10 @@ def stats_text(bot: dict) -> str:
         # reply actually sent (record_ai_reply_count) — keywords,
         # commands, fallbacks and AI errors never count.
         f"AI replies: {ai_replies_total(bot)}\n"
+        # (v1.1.48) AI replies today (IST) — the same
+        # daily_ai_replies_today the Stats screen shows; counted
+        # at the exact same point as ai_replies above.
+        f"Aaj AI replies: {daily_ai_replies_today(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
         # (v1.1.46) Today's new users + new groups (IST) — the same
@@ -4725,6 +4810,9 @@ def build_stats_export_text(bot: dict) -> str:
         f"DM: {dm_msgs_total(bot)} • Group: {group_msgs_total(bot)}",
         f"Total commands: {bot.get('cmd_count', 0)}",
         f"AI replies: {ai_replies_total(bot)}",
+        # (v1.1.48) AI replies today (IST) — same value as the
+        # Stats screen and the child /stats.
+        f"Aaj AI replies: {daily_ai_replies_today(bot)}",
         f"AI errors: {ai_errors_total(bot)}",
         # (v1.1.29) AI success rate + most active user — same
         # values as the Stats screen.
@@ -6311,6 +6399,10 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"{busy_day_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
+        # (v1.1.48) AI replies today (IST) — the same value as the
+        # stats export and the child /stats, counted only when a
+        # child AI-chat reply is actually sent.
+        f"Aaj AI replies: {daily_ai_replies_today(bot)}\n"
         f"AI errors: {ai_errors_total(bot)}\n"
         # (v1.1.29) AI success rate + most active user — computed,
         # "—" when there is nothing to count yet.
@@ -6721,6 +6813,9 @@ def bot_groups_kb(bot):
         for gid in reversed(bot_group_ids(bot)):
             rows.append([_btn(f"🗑️ {gid} hatao",
                               f"grpdel:{bot['id']}:{gid}")])
+    # v1.1.48: export the bot's group list as a text file —
+    # mirrors the users export (v1.1.13).
+    rows.append([_btn("📤 Groups export karo", f"bgrpexp:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -6894,6 +6989,17 @@ def bot_users_export_text(bot: dict) -> str:
     return "\n".join(lines)
 
 
+def bot_groups_export_text(bot: dict) -> str:
+    """The bot's known groups as a plain-text file body (v1.1.48):
+    one group per line, "— — id" — groups have no stored name
+    (see most_active_group_text), so the id is shown, sorted by
+    id. Capped at MAX_BOT_USERS (the groups list is already
+    capped at that size on record). Mirrors bot_users_export_text
+    (v1.1.13)."""
+    return "\n".join(
+        f"— — {gid}" for gid in sorted(bot_group_ids(bot)))
+
+
 def _export_reply_text(reply) -> str:
     """One reply as export text (v1.1.32): a plain string as-is,
     a list of replies joined with " | " (multi-reply keywords),
@@ -7026,11 +7132,14 @@ def add_bot_schedule(store: Store, bot: dict, time_str: str,
     # (start_date None — it sends from today, as before).
     # v1.1.40: a new schedule has no end date either
     # (end_date None — it sends until the owner stops it).
+    # v1.1.48: a new schedule never skips (skip_next False —
+    # the owner sets "Agli baar skip karo" from the Schedules
+    # screen when they want one firing skipped).
     scheds.append({"id": sched_id, "time": when, "text": text,
                    "last_sent": "", "enabled": True, "repeat": "daily",
                    "target": "all", "sent_count": 0,
                    "last_sent_at": None, "start_date": None,
-                   "end_date": None})
+                   "end_date": None, "skip_next": False})
     store.set_bot(bot)
     return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
 
@@ -7066,7 +7175,10 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
     schedule. (v1.1.37) sent_count is NOT copied either — the copy
     starts at 0, like a new schedule. (v1.1.38) last_sent_at is
     NOT copied either — the copy starts at None ("Aakhri: kabhi
-    nahi"), like a new schedule. (v1.1.39) start_date IS copied
+    nahi"), like a new schedule. (v1.1.48) skip_next is NOT copied
+    either — the copy starts at False, like a new schedule, so a
+    one-time skip on the original never silently skips the copy.
+    (v1.1.39) start_date IS copied
     — a copy of a future-dated schedule should start on the same
     date, not silently from today (the owner can clear it from
     the Schedules screen). (v1.1.40) end_date IS copied too — a
@@ -7103,7 +7215,8 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
                    "repeat": repeat, "target": target,
                    "sent_count": 0, "last_sent_at": None,
                    "start_date": schedule_start_date(sched),
-                   "end_date": schedule_end_date(sched)})
+                   "end_date": schedule_end_date(sched),
+                   "skip_next": False})
     store.set_bot(bot)
     return True, (
         f"Schedule copy ho gaya ✅ — {when} (IST) ka duplicate "
@@ -7165,6 +7278,30 @@ def toggle_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
             f"Schedule resume ho gaya ✅ — roz {when} (IST) pe bhejega.")
     return True, (
         f"Schedule pause ho gaya ⏸️ — {when} (IST) pe nahi bhejega.")
+
+
+def toggle_skip_next(store: Store, bot: dict, index: int) -> tuple:
+    """Flip one schedule's skip_next flag by index (v1.1.48): when
+    set, the 60s loop skips the schedule's NEXT due firing — it
+    sends nothing, does not count it, and clears the flag, so the
+    firing after that sends normally. A manual "Abhi bhejo" never
+    touches the flag. Returns (ok, message)."""
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    skip = sched.get("skip_next") is True
+    sched["skip_next"] = not skip
+    store.set_bot(bot)
+    when = sched.get("time", "?")
+    if sched["skip_next"]:
+        return True, (
+            f"Agli baar skip set ho gaya ⏭️ — {when} (IST) pe ek "
+            "baar nahi bhejega, uske baad phir normal.")
+    return True, (
+        f"Skip hata diya ✅ — {when} (IST) pe phir normal bhejega.")
 
 
 def schedule_repeat_label(sched: dict) -> str:
@@ -7441,7 +7578,9 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
     added too when a start date is set — otherwise nothing.
     (v1.1.40) An "Aakhiri tareekh: <date>" line is added too when
     an end date is set — otherwise nothing (labelled in full so
-    it never collides with the "Aakhri:" last-sent line)."""
+    it never collides with the "Aakhri:" last-sent line).
+    (v1.1.48) A "⏭️ Agli baar skip" badge line is added too when
+    skip_next is set — otherwise nothing."""
     text = (f"• `{(sched or {}).get('time')}` — "
             f"{((sched or {}).get('text') or '')[:80]} "
             f"({schedule_state_label(sched)} · "
@@ -7449,6 +7588,10 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
             f"×{schedule_sent_count(sched)} baar\n"
             f"   {schedule_next_run_text(sched, now=now)}\n"
             f"   {schedule_last_sent_text(sched)}")
+    # (v1.1.48) The skip badge — the owner sees at a glance that
+    # the next firing will be skipped once, then send normally.
+    if (sched or {}).get("skip_next") is True:
+        text += "\n   ⏭️ Agli baar skip"
     start_text = schedule_start_date_text(sched)
     if start_text:
         text += f"\n   Shuru: {start_text}"
@@ -7723,6 +7866,18 @@ async def run_schedule_tick(store: Store, now=None) -> int:
     today = now.astimezone(IST).strftime("%Y-%m-%d")
     sent = 0
     for bot, sched in due_schedules(store, now):
+        # (v1.1.48) "Agli baar skip karo": the owner asked to skip
+        # this firing — clear the flag, mark it sent for today so
+        # it does not fire again today, send NOTHING and do not
+        # count it (sent_count and last_sent_at untouched — nothing
+        # was sent). The next due firing sends normally.
+        if sched.get("skip_next") is True:
+            sched["skip_next"] = False
+            mark_schedule_sent(store, bot, sched["id"], today)
+            log_event(store, bot["id"],
+                      f"schedule skip kiya ({sched['time']}) — "
+                      "agli baar skip")
+            continue
         client = CHILD_CLIENTS.get(bot["id"])
         if client is None:
             continue
@@ -8847,7 +9002,9 @@ async def maybe_send_new_user_alert(client, bot: dict, user_id: int,
 def reset_bot_stats(store: Store, bot: dict) -> str:
     """Reset a child bot's stats only (v1.1.9): msg_count, cmd_count
     and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
-    count goes back to 0 too. (v1.1.25) The AI-errors count goes
+    count goes back to 0 too. (v1.1.48) Today's AI replies go back
+    to 0 too — same as ai_replies, so "Aaj AI replies" reads 0
+    after a reset. (v1.1.25) The AI-errors count goes
     back to 0 too. (v1.1.26) The DM/group split goes back to 0 too.
     (v1.1.28) The hour buckets go back to all zeros too — and
     since the v1.1.27 hour_msgs buckets were MERGED into
@@ -8867,6 +9024,13 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["cmd_count"] = 0
     bot["cmd_counts"] = {}
     bot["ai_replies"] = 0
+    # (v1.1.48) Today's AI replies go back to 0 too — mirrors
+    # ai_replies above: a reset zeroes today's AI count, so the
+    # "Aaj AI replies" line reads 0 right after.
+    bot["daily_ai_replies"] = {
+        "date": datetime.now(IST).strftime("%Y-%m-%d"),
+        "count": 0,
+    }
     bot["ai_errors"] = 0
     bot["dm_msgs"] = 0
     bot["group_msgs"] = 0
@@ -9123,6 +9287,36 @@ def record_daily_msg(bot: dict, now=None) -> None:
         return
     count = daily.get("count")
     bot["daily_msgs"] = {
+        "date": today,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def daily_ai_replies_today(bot: dict, now=None) -> int:
+    """AI-chat replies this bot sent TODAY (IST) (v1.1.48). A stored
+    count from another date reads as 0 — it rolls forward on the
+    next counted AI reply. Same shape as daily_msgs_today."""
+    daily = bot.get("daily_ai_replies")
+    if not isinstance(daily, dict):
+        return 0
+    if daily.get("date") != today_ist_str(now):
+        return 0
+    count = daily.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_daily_ai_reply(bot: dict, now=None) -> None:
+    """Count one AI-chat reply for today (IST) (v1.1.48): same date
+    bumps the count, a new date resets it to 1 — the same rollover
+    as record_daily_msg, but with no yesterday storage (only
+    today's count is shown). Pure — the caller saves the bot."""
+    today = today_ist_str(now)
+    daily = bot.get("daily_ai_replies")
+    if not isinstance(daily, dict) or daily.get("date") != today:
+        bot["daily_ai_replies"] = {"date": today, "count": 1}
+        return
+    count = daily.get("count")
+    bot["daily_ai_replies"] = {
         "date": today,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
@@ -9466,6 +9660,10 @@ CHILD_MENU_COMMANDS = (
     ("/id", "Apni ID dekho"),
     # (v1.1.33) /time — current IST date + time, DM + group.
     ("/time", "Aaj ki date aur time"),
+    # (v1.1.48) /report — report a problem to the bot owner.
+    # Added to the auto /help listing in v1.1.43 but NOT to this
+    # menu — the cycle-43 log left it as an open item, closed here.
+    ("/report", "Problem report karo"),
 )
 
 
@@ -9481,7 +9679,7 @@ def _menu_command_description(text: str) -> str:
 
 def build_child_menu_commands(bot: dict) -> list:
     """The full commands-menu list for one child bot (v1.1.26):
-    the 6 base commands first, then the bot's template commands
+    the base commands first, then the bot's template commands
     (bot["commands"]) and owner-added custom commands — each once,
     base names never duplicated or overwritten. Returns a list of
     (command, description) pairs, in menu order."""
@@ -9505,7 +9703,7 @@ def build_child_menu_commands(bot: dict) -> list:
 async def sync_child_commands_menu(client, store: Store,
                                    bot: dict) -> tuple:
     """Push this bot's commands menu to Telegram via its OWN live
-    client (v1.1.26): setMyCommands with the 6 base commands plus
+    client (v1.1.26): setMyCommands with the base commands plus
     its template + custom commands. Returns (ok, message): the real
     Telegram error when the call fails. Best-effort — it never
     raises, and it never touches the bot's config, stats or keys.
@@ -10457,6 +10655,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
                 return {"text": lines[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/car":
+            # v1.1.48: Car Bot's /car rotates through the bot's
+            # fixed car-tip list (by message count — every /car
+            # is a message, so consecutive /cars differ). A bot
+            # with no tip list falls through to its /car
+            # command text.
+            tips = [t for t in (bot.get("car_tips") or [])
+                    if isinstance(t, str) and t.strip()]
+            if tips:
+                idx = bot.get("msg_count", 0) % len(tips)
+                return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -11815,7 +12025,10 @@ def schedules_kb(bot):
     callback limit), plus Add. (v1.1.23) Each schedule also gets a
     Pause/Resume toggle button showing its current state.
     (v1.1.24) Each schedule also gets an "Abhi bhejo" button that
-    sends it right now (with a Confirm step). (v1.1.32) Rows are
+    sends it right now (with a Confirm step). (v1.1.48) Each
+    schedule also gets an "Agli baar skip karo" toggle button —
+    the next due firing is skipped once, then it sends normally.
+    (v1.1.32) Rows are
     shown earliest time first (sorted_schedule_indices) — the
     callback data still carries the STORED index, so every button
     keeps addressing the same schedule."""
@@ -11836,6 +12049,14 @@ def schedules_kb(bot):
             rows.append([_btn(
                 "📤 Abhi bhejo — " + str(sched.get("time", "?")),
                 f"schednow:{bot['id']}:{i}")])
+            # (v1.1.48) Skip the next firing once — shows the set
+            # state; tapping again cancels it (toggle).
+            skip_set = sched.get("skip_next") is True
+            rows.append([_btn(
+                ("⏭️ Skip set hai — " if skip_set
+                 else "⏭️ Agli baar skip karo — ")
+                + str(sched.get("time", "?")),
+                f"schedskip:{bot['id']}:{i}")])
             # (v1.1.25) Edit the message text, and pick the repeat:
             # Daily / Weekdays / Weekend / Monthly (current one
             # marked ✅). (v1.1.34) Yearly joins the picker — fires
@@ -13603,6 +13824,10 @@ def _register_child_handlers(client: Client, bot_id: str):
                 # keyword / command / fallback reply or an AI error
                 # never counts (those paths never reach here).
                 record_ai_reply_count(bot)
+                # (v1.1.48) Count today's AI reply too — the exact
+                # same point, so the "Aaj AI replies" stat can
+                # never disagree with the all-time count.
+                record_daily_ai_reply(bot)
                 store.set_bot(bot)
             else:
                 # v1.1.8: AI call failed — the owner's custom fallback
@@ -15022,6 +15247,19 @@ def register_master_handlers(app: Client):
                                       f"schedule toggle: {info}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.48: skip-next toggle for one schedule --------
+            if data.startswith("schedskip:"):
+                parts = data[len("schedskip:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        ok, info = toggle_skip_next(
+                            store, bot, int(parts[1]))
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"schedule skip toggle: {info}")
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.25: schedule repeat picker -----------------
             if data.startswith("schedrep:"):
                 parts = data[len("schedrep:"):].rsplit(":", 2)
@@ -15308,6 +15546,38 @@ def register_master_handlers(app: Client):
                     await query.message.edit_text(
                         f"❌ Export nahi ho paya — {exc}",
                         reply_markup=bot_users_kb(bot),
+                    )
+                return
+            # -- v1.1.48: per-bot groups export (text file) ---------
+            if data.startswith("bgrpexp:"):
+                bot_id = data[len("bgrpexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                groups = bot_group_ids(bot)
+                if not groups:
+                    await query.message.edit_text(
+                        "Abhi koi group nahi hai 🙂",
+                        reply_markup=bot_groups_kb(bot),
+                    )
+                    return
+                body = bot_groups_export_text(bot)
+                filename = f"{bot.get('name')}-groups.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Groups** "
+                            f"({len(groups)} groups)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"groups export bheja ({len(groups)} groups)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=bot_groups_kb(bot),
                     )
                 return
             # -- v1.1.36: per-bot settings export (text file) ------

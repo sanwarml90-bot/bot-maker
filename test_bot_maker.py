@@ -8433,7 +8433,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8741,7 +8741,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9899,7 +9899,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10336,7 +10336,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10766,7 +10766,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11375,7 +11375,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11800,7 +11800,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12355,7 +12355,7 @@ class TestV1126(unittest.TestCase):
 
     # -- (a) Health Bot template -------------------------------------
     def test_health_template_is_20th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["health"]
         self.assertEqual(tpl["label"], "🏋️ Health Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12440,12 +12440,16 @@ class TestV1126(unittest.TestCase):
         menu = bm.build_child_menu_commands(self.bot)
         self.assertEqual([c for c, _ in menu],
                          ["/start", "/help", "/about", "/feedback",
-                          "/rules", "/id", "/time"])
+                          "/rules", "/id", "/time", "/report"])
         descs = dict(menu)
         self.assertEqual(descs["/start"], "Bot start karo")
         self.assertEqual(descs["/id"], "Apni ID dekho")
         # (v1.1.33) /time is the 7th base menu command.
         self.assertEqual(descs["/time"], "Aaj ki date aur time")
+        # (v1.1.48) /report is the 8th base menu command — it was
+        # in the auto /help listing since v1.1.43, the menu sync
+        # only catches up now (cycle-43 open item, closed here).
+        self.assertEqual(descs["/report"], "Problem report karo")
 
     def test_build_child_menu_commands_adds_template_and_custom(self):
         bm.apply_template(self.bot, "health")
@@ -12453,9 +12457,9 @@ class TestV1126(unittest.TestCase):
                                   "/mera", "Mera custom jawab")
         menu = bm.build_child_menu_commands(self.bot)
         cmds = [c for c, _ in menu]
-        self.assertEqual(cmds[:7],
+        self.assertEqual(cmds[:8],
                          ["/start", "/help", "/about", "/feedback",
-                          "/rules", "/id", "/time"])
+                          "/rules", "/id", "/time", "/report"])
         self.assertIn("/workout", cmds)
         self.assertIn("/mera", cmds)
         # Base commands are never duplicated by the template.
@@ -12736,9 +12740,9 @@ class TestV1126Flows(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(ok, info)
         self.assertIn("Menu sync ho gaya", info)
         cmds = [c.command for c in fake.commands]
-        self.assertEqual(cmds[:6],
+        self.assertEqual(cmds[:8],
                          ["/start", "/help", "/about", "/feedback",
-                          "/rules", "/id"])
+                          "/rules", "/id", "/time", "/report"])
         self.assertIn("/mera", cmds)
         self.assertIn("commands menu sync kiya",
                       [e["event"] for e in self._bot()["log"]])
@@ -12923,7 +12927,7 @@ class TestV1127(unittest.TestCase):
 
     # -- (a) Birthday Bot template -----------------------------------
     def test_birthday_template_is_21st(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["birthday"]
         self.assertEqual(tpl["label"], "🎂 Birthday Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13627,7 +13631,7 @@ class TestV1128(unittest.TestCase):
 
     # -- (a) Travel Bot template -----------------------------------
     def test_travel_template_is_22nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["travel"]
         self.assertEqual(tpl["label"], "✈️ Travel Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13792,9 +13796,12 @@ class TestV1128(unittest.TestCase):
         # (v1.1.40) The clear-all button shows when groups exist
         # (Back only when the list is empty). (v1.1.41) Each group
         # also gets its own Hatao button, after clear-all.
+        # (v1.1.48) The Groups export button is always there too,
+        # before Back — mirroring the users export (v1.1.13).
         self.assertEqual(_kb_callbacks(kb),
                          [f"grpclear:{self.bot['id']}",
                           f"grpdel:{self.bot['id']}:-100123",
+                          f"bgrpexp:{self.bot['id']}",
                           "back"])
 
     # -- (e) Owner Panel Bots health check --------------------------
@@ -13936,7 +13943,7 @@ class TestV1129(unittest.TestCase):
 
     # -- (a) Cricket Bot template ----------------------------------
     def test_cricket_template_is_23rd(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["cricket"]
         self.assertEqual(tpl["label"], "🏏 Cricket Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14322,14 +14329,14 @@ class TestV1130(unittest.TestCase):
 
     # -- (a) Movie Bot template ----------------------------------
     def test_movie_template_is_24th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         # "nature" is last now (v1.1.44), "pet" second-last,
         # "festival" third-last, "english" fourth-last,
         # "sports" fifth-last, "bhakti" sixth-last, "weather"
         # seventh-last, "shopping" eighth-last, "horoscope"
         # ninth-last, "finance" tenth-last — movie sits just
         # before tech.
-        self.assertEqual(list(bm.TEMPLATES)[-16], "movie")
+        self.assertEqual(list(bm.TEMPLATES)[-17], "movie")
         tpl = bm.TEMPLATES["movie"]
         self.assertEqual(tpl["label"], "🎬 Movie Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14723,10 +14730,10 @@ class TestV1131(unittest.TestCase):
 
     # -- (a) Tech Bot template -----------------------------------
     def test_tech_template_is_25th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         # "nature" is last now (v1.1.44) — tech sits just before
         # finance.
-        self.assertEqual(list(bm.TEMPLATES)[-15], "tech")
+        self.assertEqual(list(bm.TEMPLATES)[-16], "tech")
         tpl = bm.TEMPLATES["tech"]
         self.assertEqual(tpl["label"], "💻 Tech Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15277,7 +15284,7 @@ class TestV1132(unittest.TestCase):
     # -- (a) /motivate rotation ------------------------------------
     def test_motivation_template_has_lines(self):
         # (v1.1.41) GK Bot added — the count is now 33.
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         tpl = bm.TEMPLATES["motivation"]
         self.assertEqual(tpl["label"], "💪 Motivation Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15587,10 +15594,10 @@ class TestV1133(unittest.TestCase):
 
     # -- (a) Finance Bot template ----------------------------------
     def test_finance_template_is_26th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         # "nature" is last now (v1.1.44) — finance sits just
         # before horoscope.
-        self.assertEqual(list(bm.TEMPLATES)[-14], "finance")
+        self.assertEqual(list(bm.TEMPLATES)[-15], "finance")
         tpl = bm.TEMPLATES["finance"]
         self.assertEqual(tpl["label"], "💰 Finance Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15628,7 +15635,7 @@ class TestV1133(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:finance", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         39)
+                         40)
 
     # -- (b) Stats pichle 7 din total -------------------------------
     def test_msgs_last_7d_total_sums_history(self):
@@ -16349,8 +16356,8 @@ class TestV1135(unittest.TestCase):
 
     # -- (c) Horoscope Bot template (27th) -------------------------
     def test_horoscope_template_is_27th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-13], "horoscope")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-14], "horoscope")
         tpl = bm.TEMPLATES["horoscope"]
         self.assertEqual(tpl["label"], "🔮 Horoscope Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -16391,7 +16398,7 @@ class TestV1135(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:horoscope", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         39)
+                         40)
 
     # -- (d) Stats quietest day ------------------------------------
     def test_quietest_msg_day_lowest_with_ties_earliest(self):
@@ -16575,8 +16582,8 @@ class TestV1136(unittest.TestCase):
 
     # -- (a) Shopping Bot template (28th) ---------------------------
     def test_shopping_template_is_28th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-12], "shopping")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-13], "shopping")
         tpl = bm.TEMPLATES["shopping"]
         self.assertEqual(tpl["label"], "🛍️ Shopping Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -16640,7 +16647,7 @@ class TestV1136(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:shopping", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         39)
+                         40)
 
     def test_offers_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17043,8 +17050,8 @@ class TestV1137(unittest.TestCase):
 
     # -- (a) Weather Bot template (29th) ---------------------------
     def test_weather_template_is_29th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-11], "weather")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-12], "weather")
         tpl = bm.TEMPLATES["weather"]
         self.assertEqual(tpl["label"], "🌤️ Weather Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -17112,7 +17119,7 @@ class TestV1137(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:weather", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         39)
+                         40)
 
     def test_weather_tips_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17589,8 +17596,8 @@ class TestV1138(unittest.TestCase):
 
     # -- (a') Bhakti Bot template (30th) ---------------------------
     def test_bhakti_template_is_30th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-10], "bhakti")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-11], "bhakti")
         tpl = bm.TEMPLATES["bhakti"]
         self.assertEqual(tpl["label"], "🙏 Bhakti Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -17660,7 +17667,7 @@ class TestV1138(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:bhakti", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         39)
+                         40)
 
     def test_bhajan_lines_sanitize_backfill(self):
         old = dict(self.bot)
@@ -18078,8 +18085,8 @@ class TestV1139(unittest.TestCase):
 
     # -- (a) Sports Bot template (31st) ---------------------------
     def test_sports_template_is_31st(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-9], "sports")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-10], "sports")
         tpl = bm.TEMPLATES["sports"]
         self.assertEqual(tpl["label"], "⚽ Sports Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -18595,8 +18602,8 @@ class TestV1140(unittest.TestCase):
 
     # -- (a) English Bot template (32nd) ---------------------------
     def test_english_template_is_32nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-8], "english")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-9], "english")
         tpl = bm.TEMPLATES["english"]
         self.assertEqual(tpl["label"], "🇬🇧 English Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -18621,7 +18628,7 @@ class TestV1140(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:english", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_english_template(self):
         self.assertTrue(bm.apply_template(self.bot, "english"))
@@ -18908,8 +18915,10 @@ class TestV1140(unittest.TestCase):
         self.assertEqual(self.bot["groups"], [])
 
     def test_groups_kb_shows_clear_only_when_groups(self):
+        # (v1.1.48) The export button is always there (Back +
+        # export when empty); clear-all only when groups exist.
         self.assertEqual(_kb_callbacks(bm.bot_groups_kb(self.bot)),
-                         ["back"])
+                         [f"bgrpexp:{self.bot['id']}", "back"])
         bm.record_bot_group(self.bot, -100)
         self.assertIn(f"grpclear:{self.bot['id']}",
                       _kb_callbacks(bm.bot_groups_kb(self.bot)))
@@ -19155,12 +19164,12 @@ class TestV1141(unittest.TestCase):
 
     # -- (a) GK Bot template (33rd) --------------------------------
     def test_gk_template_is_33rd(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
+        self.assertEqual(len(bm.TEMPLATES), 40)
         # GK is still the 33rd template — but no longer the last:
         # v1.1.42 added Festival as the 34th, v1.1.43 Pet as the
         # 35th, v1.1.44 Nature as the 36th.
         self.assertEqual(list(bm.TEMPLATES)[32], "gk")
-        self.assertEqual(list(bm.TEMPLATES)[-6], "festival")
+        self.assertEqual(list(bm.TEMPLATES)[-7], "festival")
         tpl = bm.TEMPLATES["gk"]
         self.assertEqual(tpl["label"], "🧠 GK Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -19184,7 +19193,7 @@ class TestV1141(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:gk", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_gk_template(self):
         self.assertTrue(bm.apply_template(self.bot, "gk"))
@@ -19760,8 +19769,8 @@ class TestV1142(unittest.TestCase):
 
     # -- (a) Festival Bot template (34th) --------------------------
     def test_festival_template_is_34th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-6], "festival")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-7], "festival")
         tpl = bm.TEMPLATES["festival"]
         self.assertEqual(tpl["label"], "🎉 Festival Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -19786,7 +19795,7 @@ class TestV1142(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:festival", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_festival_template(self):
         self.assertTrue(bm.apply_template(self.bot, "festival"))
@@ -20180,11 +20189,11 @@ class TestV1143(unittest.TestCase):
 
     # -- (a) Pet Bot template (35th) -------------------------------
     def test_pet_template_is_35th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-5], "pet")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-6], "pet")
         # Festival is still the 34th template, pet is the 35th,
         # nature is the 36th.
-        self.assertEqual(list(bm.TEMPLATES)[-6], "festival")
+        self.assertEqual(list(bm.TEMPLATES)[-7], "festival")
         tpl = bm.TEMPLATES["pet"]
         self.assertEqual(tpl["label"], "🐾 Pet Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -20207,7 +20216,7 @@ class TestV1143(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:pet", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_pet_template(self):
         self.assertTrue(bm.apply_template(self.bot, "pet"))
@@ -20709,10 +20718,10 @@ class TestV1144(unittest.TestCase):
 
     # -- (a) Nature Bot template (36th, substitute) -----------------
     def test_nature_template_is_36th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-4], "nature")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-5], "nature")
         # Pet is still the 35th template, nature is the 36th.
-        self.assertEqual(list(bm.TEMPLATES)[-5], "pet")
+        self.assertEqual(list(bm.TEMPLATES)[-6], "pet")
         tpl = bm.TEMPLATES["nature"]
         self.assertEqual(tpl["label"], "🌿 Nature Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -20736,7 +20745,7 @@ class TestV1144(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:nature", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_nature_template(self):
         self.assertTrue(bm.apply_template(self.bot, "nature"))
@@ -21438,9 +21447,9 @@ class TestV1145(unittest.TestCase):
 
     # -- (a) Fitness Bot template (37th) --------------------------
     def test_fitness_template_is_37th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-3], "fitness")
-        self.assertEqual(list(bm.TEMPLATES)[-2], "countdown")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-4], "fitness")
+        self.assertEqual(list(bm.TEMPLATES)[-3], "countdown")
         tpl = bm.TEMPLATES["fitness"]
         self.assertEqual(tpl["label"], "💪 Fitness Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -21465,7 +21474,7 @@ class TestV1145(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:fitness", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_fitness_template(self):
         self.assertTrue(bm.apply_template(self.bot, "fitness"))
@@ -21547,8 +21556,8 @@ class TestV1145(unittest.TestCase):
 
     # -- (b) Countdown Bot template (38th) -------------------------
     def test_countdown_template_is_38th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-2], "countdown")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-3], "countdown")
         tpl = bm.TEMPLATES["countdown"]
         self.assertEqual(tpl["label"], "⏳ Countdown Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -21564,7 +21573,7 @@ class TestV1145(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:countdown", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_countdown_template(self):
         self.assertTrue(bm.apply_template(self.bot, "countdown"))
@@ -22905,8 +22914,8 @@ class TestV1147(unittest.TestCase):
 
     # -- (a) Love Bot template (39th) --------------------------------
     def test_love_template_is_39th(self):
-        self.assertEqual(len(bm.TEMPLATES), 39)
-        self.assertEqual(list(bm.TEMPLATES)[-1], "love")
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-2], "love")
         tpl = bm.TEMPLATES["love"]
         self.assertEqual(tpl["label"], "❤️ Love Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -22922,7 +22931,7 @@ class TestV1147(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:love", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 39)
+                              if c.startswith("tpl:")]), 40)
 
     def test_apply_love_template(self):
         self.assertTrue(bm.apply_template(self.bot, "love"))
@@ -23312,6 +23321,402 @@ class TestV1147Flows(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Abhi koi note nahi hai 🙂",
                           q.message.edited[-1][0])
             self.assertEqual(q.message.documents, [])
+
+
+# --------------------------------------------------------------------------
+# v1.1.48 tests: 🚗 Car Bot template (40th), ⏰ schedule "Agli baar
+# skip karo", 📤 per-bot groups export, 📊 Stats "Aaj AI replies",
+# 🔔 /report in the Telegram menu sync (cycle-43 open item).
+#
+# NOTES on the brief (duplicate check, standing rule):
+# - (c) Groups have NO stored name anywhere (most_active_group_text
+#   says so) — the export lines are "— — id", sorted by id, the
+#   same "—" fallback the users export uses for legacy int entries.
+#   That deviation is pinned below, not hidden.
+# - (b) A skip marks last_sent (the date guard) but NOT
+#   last_sent_at/sent_count — nothing was sent, so "Aakhri:" must
+#   not claim a send happened. Pinned below.
+# --------------------------------------------------------------------------
+
+
+class TestV1148(unittest.TestCase):
+    """v1.1.48 pure tests: Car template, schedule skip, groups
+    export builders, daily AI replies, /report menu entry."""
+
+    # Fixed "now": Wed 2026-12-09 09:30 IST (04:00 UTC).
+    NOW_UTC = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+    NEXT_UTC = datetime(2026, 12, 10, 4, 0, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Car Bot template (40th) ---------------------------------
+    def test_car_template_is_40th(self):
+        self.assertEqual(len(bm.TEMPLATES), 40)
+        self.assertEqual(list(bm.TEMPLATES)[-1], "car")
+        # Love is still the 39th — car appended last, nothing moved.
+        self.assertEqual(list(bm.TEMPLATES)[-2], "love")
+        tpl = bm.TEMPLATES["car"]
+        self.assertEqual(tpl["label"], "🚗 Car Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"gaadi", "car", "bike", "petrol"})
+        self.assertEqual(
+            set(tpl["patch"]["commands"]),
+            {"/start", "/help", "/car", "/about"})
+        self.assertIn("/car", tpl["patch"]["welcome"])
+        self.assertIn("Seat belt", tpl["patch"]["welcome"])
+
+    def test_car_template_in_picker(self):
+        cbs = _kb_callbacks(bm.newbot_kb())
+        self.assertIn("tpl:car", cbs)
+        self.assertEqual(len([c for c in cbs
+                              if c.startswith("tpl:")]), 40)
+
+    def test_apply_car_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "car"))
+        self.assertIn("car", self.bot["welcome"].lower())
+        self.assertIn("Seat belt",
+                      self.bot["commands"]["/car"]["text"])
+        self.assertEqual(
+            self.bot["keywords"]["petrol"],
+            "⛽ Petrol ki baat hai? /car likho — petrol bachane ka tip milega!")
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertEqual(self.bot["car_tips"], bm.CAR_TIPS)
+        r = bm.route_child_message(self.bot, "gaadi chahiye", 999)
+        self.assertIn("/car", r["text"])
+        # Re-templating replaces the commands and clears the list
+        # (no /car on the Love Bot).
+        bm.apply_template(self.bot, "love")
+        self.assertNotIn("/car", self.bot["commands"])
+        self.assertEqual(self.bot["car_tips"], [])
+
+    def test_car_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "car")
+        self.bot["msg_count"] = 0
+        r = bm.route_child_message(self.bot, "/car", 999)
+        self.assertEqual(r["text"], bm.CAR_TIPS[0])
+        self.bot["msg_count"] = 1
+        r = bm.route_child_message(self.bot, "/car", 999)
+        self.assertEqual(r["text"], bm.CAR_TIPS[1])
+        self.bot["msg_count"] = 5
+        r = bm.route_child_message(self.bot, "/car", 999)
+        self.assertEqual(r["text"], bm.CAR_TIPS[0])
+        # No tip list → the fixed /car command text answers.
+        self.bot["car_tips"] = []
+        r = bm.route_child_message(self.bot, "/car", 999)
+        self.assertIn("Seat belt", r["text"])
+
+    def test_car_tips_sanitize_backfill(self):
+        old = dict(self.bot)
+        old["car_tips"] = "not a list"
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["car_tips"], [])
+        old["car_tips"] = ["  ", "ok", 7, None, "fine  "]
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["car_tips"], ["ok", "fine  "])
+        # A pre-v1.1.48 bot has no key at all — backfilled to [].
+        old2 = dict(self.bot)
+        old2.pop("car_tips", None)
+        bm._normalize_bot_fields(old2)
+        self.assertEqual(old2["car_tips"], [])
+
+    # -- (b) Schedule "Agli baar skip karo" -------------------------
+    def test_skip_next_default_and_backfill(self):
+        ok, _ = bm.add_bot_schedule(self.store, self.bot,
+                                    "09:30", "Good morning!")
+        self.assertTrue(ok)
+        sched = self.bot["schedules"][0]
+        self.assertIs(sched["skip_next"], False)
+        # A pre-v1.1.48 schedule has no key — backfilled to False.
+        old = dict(self.bot)
+        old["schedules"] = [dict(sched)]
+        old["schedules"][0].pop("skip_next", None)
+        bm._normalize_bot_fields(old)
+        self.assertIs(old["schedules"][0]["skip_next"], False)
+        # A damaged value reads as False; a real True survives.
+        old["schedules"][0]["skip_next"] = "yes"
+        bm._normalize_bot_fields(old)
+        self.assertIs(old["schedules"][0]["skip_next"], False)
+        old["schedules"][0]["skip_next"] = True
+        bm._normalize_bot_fields(old)
+        self.assertIs(old["schedules"][0]["skip_next"], True)
+
+    def test_toggle_skip_next(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "hi")
+        ok, info = bm.toggle_skip_next(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertIn("skip", info.lower())
+        self.assertIs(self.bot["schedules"][0]["skip_next"], True)
+        ok, info = bm.toggle_skip_next(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertIs(self.bot["schedules"][0]["skip_next"], False)
+        # Bad index: polite failure, nothing changes.
+        ok, info = bm.toggle_skip_next(self.store, self.bot, 5)
+        self.assertFalse(ok)
+        self.assertIn("Schedule nahi mila", info)
+
+    def test_schedule_line_shows_skip_badge(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "hi")
+        sched = self.bot["schedules"][0]
+        self.assertNotIn("Agli baar skip",
+                         bm.schedule_line_text(sched))
+        sched["skip_next"] = True
+        self.assertIn("⏭️ Agli baar skip",
+                      bm.schedule_line_text(sched))
+
+    def test_duplicate_schedule_does_not_copy_skip_next(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "hi")
+        bm.toggle_skip_next(self.store, self.bot, 0)
+        self.assertIs(self.bot["schedules"][0]["skip_next"], True)
+        ok, _ = bm.duplicate_bot_schedule(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(len(self.bot["schedules"]), 2)
+        # The copy starts unskipped; the original keeps its skip.
+        self.assertIs(self.bot["schedules"][1]["skip_next"], False)
+        self.assertIs(self.bot["schedules"][0]["skip_next"], True)
+
+    def test_schedules_kb_has_skip_button(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "hi")
+        cbs = _kb_callbacks(bm.schedules_kb(self.bot))
+        self.assertIn(f"schedskip:{self.bot['id']}:0", cbs)
+        labels = [b.text for row in bm.schedules_kb(self.bot).inline_keyboard
+                  for b in row]
+        self.assertTrue(any("Agli baar skip karo" in t for t in labels))
+        # Set state shows on the button itself.
+        bm.toggle_skip_next(self.store, self.bot, 0)
+        labels = [b.text for row in bm.schedules_kb(self.bot).inline_keyboard
+                  for b in row]
+        self.assertTrue(any("Skip set hai" in t for t in labels))
+
+    # -- (c) Per-bot groups export -----------------------------------
+    def test_groups_export_text_sorted_by_id(self):
+        # Groups have no stored name — lines are "— — id",
+        # sorted by id (the deviation the brief's "name — id"
+        # cannot meet without a name store).
+        bm.record_bot_group(self.bot, -100)
+        bm.record_bot_group(self.bot, -300)
+        bm.record_bot_group(self.bot, -200)
+        self.store.set_bot(self.bot)
+        self.assertEqual(bm.bot_groups_export_text(self.bot),
+                         "— — -300\n— — -200\n— — -100")
+
+    def test_groups_export_text_empty(self):
+        self.assertEqual(bm.bot_groups_export_text(self.bot), "")
+
+    def test_groups_kb_has_export_button(self):
+        cbs = _kb_callbacks(bm.bot_groups_kb(self.bot))
+        self.assertIn(f"bgrpexp:{self.bot['id']}", cbs)
+        self.assertIn("back", cbs)
+
+    # -- (d) Stats "Aaj AI replies" ----------------------------------
+    def test_daily_ai_replies_count_and_rollover(self):
+        bm.record_daily_ai_reply(self.bot, now=self.NOW_UTC)
+        bm.record_daily_ai_reply(self.bot, now=self.NOW_UTC)
+        self.assertEqual(
+            bm.daily_ai_replies_today(self.bot, now=self.NOW_UTC), 2)
+        # A stored count from another date reads as 0.
+        self.assertEqual(
+            bm.daily_ai_replies_today(self.bot, now=self.NEXT_UTC), 0)
+        # Next day: rolls to 1, never carries yesterday's count.
+        bm.record_daily_ai_reply(self.bot, now=self.NEXT_UTC)
+        self.assertEqual(
+            bm.daily_ai_replies_today(self.bot, now=self.NEXT_UTC), 1)
+        self.assertEqual(
+            bm.daily_ai_replies_today(self.bot, now=self.NOW_UTC), 0)
+
+    def test_daily_ai_replies_backfill(self):
+        old = dict(self.bot)
+        old.pop("daily_ai_replies", None)
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["daily_ai_replies"]["count"], 0)
+        self.assertEqual(old["daily_ai_replies"]["date"],
+                         bm.today_ist_str())
+        old["daily_ai_replies"] = {"date": "not-a-date", "count": "x"}
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["daily_ai_replies"]["count"], 0)
+
+    def test_stats_show_daily_ai_replies(self):
+        self.bot["ai_replies"] = 9
+        self.bot["daily_ai_replies"] = {
+            "date": bm.today_ist_str(), "count": 4}
+        self.assertIn("Aaj AI replies: 4",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("Aaj AI replies: 4", bm.stats_text(self.bot))
+        self.assertIn("Aaj AI replies: 4",
+                      bm.build_stats_export_text(self.bot))
+        # All-time count is untouched by the new line.
+        self.assertIn("AI replies: 9",
+                      bm.bot_detail_stats_text(self.bot))
+
+    def test_reset_stats_zeroes_daily_ai_replies(self):
+        self.bot["ai_replies"] = 9
+        self.bot["daily_ai_replies"] = {
+            "date": bm.today_ist_str(), "count": 4}
+        bm.reset_bot_stats(self.store, self.bot)
+        self.assertEqual(self.bot["ai_replies"], 0)
+        self.assertEqual(self.bot["daily_ai_replies"]["count"], 0)
+        self.assertEqual(self.bot["daily_ai_replies"]["date"],
+                         bm.today_ist_str())
+        self.assertIn("Aaj AI replies: 0",
+                      bm.bot_detail_stats_text(self.bot))
+
+    def test_daily_ai_replies_export_import_roundtrip(self):
+        self.bot["daily_ai_replies"] = {
+            "date": "2026-12-09", "count": 4}
+        self.store.set_bot(self.bot)
+        raw = bm.export_single_bot_bytes(self.store, self.bot)
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["daily_ai_replies"],
+                         {"date": "2026-12-09", "count": 4})
+        # And the full /export round-trips it too.
+        raw2 = bm.export_data_bytes(self.store)
+        store3, _ = _make_store()
+        ok, info = bm.import_data_bytes(store3, raw2)
+        self.assertTrue(ok, info)
+        self.assertEqual(
+            store3.get_bot(self.bot["id"])["daily_ai_replies"],
+            {"date": "2026-12-09", "count": 4})
+
+    # -- (e) /report in the menu sync --------------------------------
+    def test_report_in_child_menu_commands(self):
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertIn(("/report", "Problem report karo"), menu)
+        # Exactly once, and a template never duplicates it.
+        cmds = [c for c, _ in menu]
+        self.assertEqual(cmds.count("/report"), 1)
+        bm.apply_template(self.bot, "car")
+        cmds = [c for c, _ in bm.build_child_menu_commands(self.bot)]
+        self.assertEqual(cmds.count("/report"), 1)
+        self.assertIn("/car", cmds)
+
+
+class TestV1148Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.48 flows: schedule skip toggle + tick through the real
+    dispatch, manual send keeping the flag, groups export."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+        bm.add_bot_schedule(self.store, self.bot, "09:30",
+                            "Good morning!")
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+
+    # -- (b) Skip toggle flow + tick ----------------------------------
+    async def test_schedskip_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = await h.callback(f"schedskip:{self.bot['id']}:0")
+            self.assertIn("⏭️ Agli baar skip",
+                          q.message.edited[-1][0])
+            self.assertIs(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["skip_next"], True)
+            q = await h.callback(f"schedskip:{self.bot['id']}:0")
+            self.assertNotIn("⏭️ Agli baar skip",
+                             q.message.edited[-1][0])
+            self.assertIs(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["skip_next"], False)
+
+    async def test_schedskip_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"schedskip:{self.bot['id']}:0")
+            self.assertIs(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["skip_next"], False)
+
+    async def test_tick_skips_once_then_sends_normally(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        bm.toggle_skip_next(self.store, self.bot, 0)
+        when = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+        # Due minute, skip set: nothing sent, flag consumed,
+        # marked sent for today, count untouched.
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 0)
+        self.assertEqual(sent_to, [])
+        sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+        self.assertIs(sched["skip_next"], False)
+        self.assertEqual(sched["last_sent"], "2026-12-09")
+        self.assertEqual(sched["sent_count"], 0)
+        # "Aakhri:" is NOT stamped — nothing was sent.
+        self.assertIsNone(sched["last_sent_at"])
+        # Same minute again: still nothing (marked for today).
+        n2 = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n2, 0)
+        self.assertEqual(sent_to, [])
+        # Next day: sends normally.
+        n3 = await bm.run_schedule_tick(
+            self.store, datetime(2026, 12, 10, 4, 0,
+                                 tzinfo=timezone.utc))
+        self.assertEqual(n3, 1)
+        self.assertEqual(sorted(u for u, _ in sent_to), [555, 777])
+        sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+        self.assertEqual(sched["sent_count"], 1)
+
+    async def test_manual_send_keeps_skip_flag(self):
+        bm.toggle_skip_next(self.store, self.bot, 0)
+        client = _FakeMasterClient()
+        ok, sent, _ = await bm.send_schedule_now(
+            client, self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(sent, 2)
+        sched = self.bot["schedules"][0]
+        # Manual send ignores the flag and does NOT clear it —
+        # the loop still skips the next due firing.
+        self.assertIs(sched["skip_next"], True)
+        self.assertEqual(sched["last_sent"], "")
+
+    # -- (c) Groups export flow --------------------------------------
+    async def test_groups_export_flow_sends_document(self):
+        bm.record_bot_group(self.bot, -100)
+        bm.record_bot_group(self.bot, -300)
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botgroups", bot_id=self.bot["id"])
+            q = await h.callback(f"bgrpexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            body, caption = q.message.documents[0]
+            self.assertEqual(
+                body.getvalue().decode("utf-8").split("\n"),
+                ["— — -300", "— — -100"])
+            self.assertIn("Groups", caption)
+            self.assertIn("(2 groups)", caption)
+
+    async def test_groups_export_flow_empty_shows_polite(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botgroups", bot_id=self.bot["id"])
+            q = await h.callback(f"bgrpexp:{self.bot['id']}")
+            self.assertIn("Abhi koi group nahi hai 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(q.message.documents, [])
+
+    async def test_groups_export_other_user_cannot(self):
+        bm.record_bot_group(self.bot, -100)
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"bgrpexp:{self.bot['id']}")
+            self.assertEqual(q.message.documents, [])
+            self.assertEqual(q.message.edited, [])
 
 
 if __name__ == "__main__":
