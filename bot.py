@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.46"
+VERSION = "1.1.47"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -118,6 +118,8 @@ MAX_TOP_COMMANDS_SHOWN = 5
 # v1.1.10 limits: custom /help text, /feedback text per child bot.
 MAX_HELP_LEN = 500
 MAX_FEEDBACK_LEN = 300
+# v1.1.47: same 300-char cap for /report as /feedback.
+MAX_REPORT_LEN = 300
 # v1.1.11 limits: per-bot DM to one user (My Bots -> Users -> user).
 MAX_USER_MESSAGE_LEN = 300
 # v1.1.12 limits: per-bot owner note (My Bots -> Note), free text.
@@ -251,6 +253,12 @@ AI_LENGTH_OPTIONS = {"short": 150, "medium": 400, "long": 800}
 AI_LENGTH_LABELS = {"short": "Short", "medium": "Medium", "long": "Long"}
 # v1.1.10: reply a user gets after /feedback is accepted.
 FEEDBACK_THANKS = "Shukriya! Feedback bhej diya ✅"
+# v1.1.47: reply a user gets after /report is accepted (same
+# shape as FEEDBACK_THANKS). A report is never stored or counted.
+REPORT_THANKS = "Shukriya! Report bhej diya ✅"
+# v1.1.47: polite notice a NON-owner gets on /stats (cycle-38
+# log left this gap: they used to get "Ye command nahi hai").
+STATS_OWNER_ONLY_NOTICE = "📊 /stats sirf bot ke owner ke liye hai 🙂"
 # v1.1.10: polite notice a user blocked on ONE child bot gets instead
 # of any reply from that bot (master-level BLOCKED_MSG se alag hai).
 BOT_BLOCKED_MSG = "Is bot par aapko rok diya gaya hai 🙂"
@@ -529,6 +537,20 @@ FITNESS_TIPS = [
     "🧘 Fitness tip: Subah 10 minute stretching karo — body flexible rehti hai aur dard kam hota hai! 🤸",
     "🥗 Fitness tip: Khane me hari sabzi aur daal zaroor rakho — protein se muscles bante hain! 🍲",
     "😴 Fitness tip: Roz 7–8 ghante ki neend lo — neend me hi muscles recover hote hain! 🛌",
+]
+# v1.1.47: fixed romantic lines for the Love Bot template —
+# /love rotates through these (by message count), like /workout
+# rotates through FITNESS_TIPS. LOVE_LINES[0] is the same line
+# the welcome text mentions (pyaar ek ehsaas), so the first /love
+# matches the greeting. NOTE: no earlier template covers love /
+# romance (/love is a new command, and love / pyaar / mohabbat /
+# dil are new keywords) — this is NOT a rebuild of anything.
+LOVE_LINES = [
+    "❤️ Pyaar ek ehsaas hai — jo dil se dil tak pahunchta hai! 💕",
+    "💌 Dil ka raasta seedha hota hai — bas sachha hona chahiye! 💖",
+    "🌹 Gulab ki tarah pyaar bhi khilta hai — dheere dheere, par poora! 🌹",
+    "💞 Pyaar me jeet haar nahi hoti — bas dil ki baat hoti hai! ✨",
+    "💘 Aaj ka din pyaar bhara ho — kisi ko muskura do! 😊",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1749,6 +1771,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["fitness_tips"] = [t for t in ftips
                                if isinstance(t, str) and t.strip()]
+    # (v1.1.47): fixed romantic-line list for the Love Bot
+    # template — same shape as fitness_tips above.
+    llines = bot.get("love_lines")
+    if not isinstance(llines, list):
+        bot["love_lines"] = []
+    else:
+        bot["love_lines"] = [ln for ln in llines
+                             if isinstance(ln, str) and ln.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
     # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
@@ -3229,6 +3259,32 @@ TEMPLATES = {
             },
         },
     },
+    # (v1.1.47) Love Bot — 39th template, same fixed-reply shape
+    # as the Festival Bot (v1.1.42): AI chat OFF, /love rotates
+    # through the fixed LOVE_LINES list by msg_count (see
+    # route_child_message), so LOVE_LINES[0] is the /love command
+    # text AND the line the welcome mentions (pyaar ek ehsaas).
+    "love": {
+        "label": "❤️ Love Bot",
+        "desc": "Pyaar bhari romantic lines",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! ❤️ Main tumhara Love bot hoon — pyaar, mohabbat aur dil ki baatein yahin milegi! Pehli line: ❤️ Pyaar ek ehsaas hai — jo dil se dil tak pahunchta hai! 💕 Agli line ke liye /love likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! ❤️ Main tumhara Love bot hoon — pyaar, mohabbat aur dil ki baatein yahin milegi! Pehli line: ❤️ Pyaar ek ehsaas hai — jo dil se dil tak pahunchta hai! 💕 Agli line ke liye /love likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/love — romantic line\n/about — bot ke baare me\n\nKeywords: love, pyaar, mohabbat, dil", "buttons": []},
+                "/love": {"text": LOVE_LINES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Pyaar bhari romantic lines yahin milegi!", "buttons": []},
+            },
+            "keywords": {
+                "love": "❤️ Love ki baat hai? /love likho — ek pyaari si line milegi!",
+                "pyaar": "❤️ Pyaar ki baat hai? /love likho — ek pyaari si line milegi!",
+                "mohabbat": "💕 Mohabbat ki baat hai? /love likho — ek pyaari si line milegi!",
+                "dil": "💖 Dil ki baat hai? /love likho — ek pyaari si line milegi!",
+            },
+            "love_lines": LOVE_LINES,
+        },
+    },
 }
 
 
@@ -3342,6 +3398,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # fitness_tips second — clearing both on re-template keeps a
     # bot on exactly one list.)
     bot["fitness_tips"] = list(patch.get("fitness_tips", []))
+    # v1.1.47: same for the Love template's fixed romantic-line
+    # list — any other template clears it, so /love never rotates
+    # on a bot that was re-templated away from Love Bot.
+    bot["love_lines"] = list(patch.get("love_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4114,6 +4174,9 @@ def help_text(bot: dict) -> str:
     # built-in child commands for every bot, so they are listed too.
     cmds.update(["/afk", "/pin", "/unpin", "/purge",
                  "/savenote", "/note", "/notes", "/delnote"])
+    # v1.1.47: /report is a built-in child command for every bot
+    # (report a problem to the owner), so it is listed too.
+    cmds.add("/report")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -4133,6 +4196,11 @@ def stats_text(bot: dict) -> str:
         f"📊 {bot.get('name')} stats\n"
         f"Users: {len(bot.get('users', []))}\n"
         f"Messages: {bot.get('msg_count', 0)}\n"
+        # (v1.1.47) Messages today (IST) — the same daily_msgs_today
+        # the Stats screen already showed; this closes the last
+        # "messages today" gap the cycle-38 log recorded (the
+        # "AI replies" line below was already added in v1.1.44).
+        f"Aaj: {daily_msgs_today(bot)} msgs\n"
         # (v1.1.44) AI replies — the same ai_replies_total the
         # Stats screen (bot_detail_stats_text) and the stats
         # export already showed since v1.1.23; this closes the
@@ -5002,6 +5070,55 @@ def build_feedbacks_export_text(bot: dict) -> str:
         else:
             lines.append(f"{user}: {text}")
     return "\n".join(lines)
+
+
+def group_notes_text(bot: dict) -> str:
+    """One bot's group notes (v1.1.47): the /savenote notes, sorted
+    by name, each line "name: text" truncated to 40 chars — the
+    same order as the notes export. Read-only; notes are made in
+    groups (/savenote), not here."""
+    notes = bot.get("notes") or {}
+    if not isinstance(notes, dict):
+        notes = {}
+    lines = [f"📝 **{bot.get('name')} — Group notes**\n",
+             f"Total notes: {len(notes)}\n"]
+    if not notes:
+        lines.append("Abhi koi note nahi hai.")
+        return "\n".join(lines)
+    for name in sorted(notes):
+        text = (notes[name] or "").strip()
+        if isinstance(notes[name], str) and len(text) > 40:
+            text = text[:40] + "…"
+        lines.append(f"• {name}: {text}")
+    return "\n".join(lines)
+
+
+def build_notes_export_text(bot: dict) -> str:
+    """The bot's group notes as a plain-text file body (v1.1.47):
+    one note per line, "name: text" — sorted by name, the same
+    order as the Group notes screen, but with the FULL text (the
+    screen truncates to 40 chars). Empty when the bot has no
+    notes (the caller shows the polite message instead of sending
+    an empty file). Mirrors build_keywords_export_text (v1.1.32).
+    """
+    notes = bot.get("notes") or {}
+    if not isinstance(notes, dict) or not notes:
+        return ""
+    lines = []
+    for name in sorted(notes):
+        if not isinstance(name, str):
+            continue
+        lines.append(f"{name}: {(notes[name] or '').strip()}")
+    return "\n".join(lines)
+
+
+def group_notes_kb(bot):
+    """Group notes screen keyboard (v1.1.47): export the bot's
+    notes as a .txt file, plus Back — the same shape as
+    bot_feedbacks_kb (v1.1.35)."""
+    rows = [[_btn("📤 Notes export karo", f"notesexp:{bot['id']}")]]
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def bot_feedbacks_kb(bot):
@@ -6044,6 +6161,11 @@ def record_bot_message(bot: dict, text: str, now=None,
         # (v1.1.45) /remind + /reminders are the same kind of
         # utility — a message, never a counted command.
         if cmd in ("/remind", "/reminders"):
+            return
+        # (v1.1.47) /stats + /report are the same kind of
+        # utility — a message, never a counted command (the
+        # cycle-38 log gap: /stats used to count).
+        if cmd in ("/stats", "/report"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -8094,7 +8216,8 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      "/id", "/roll", "/time", "/rules",
                      "/remind", "/reminders",
                      "/afk", "/pin", "/unpin", "/purge",
-                     "/savenote", "/note", "/notes", "/delnote")
+                     "/savenote", "/note", "/notes", "/delnote",
+                     "/report")
 
 
 def validate_custom_command_name(name: str):
@@ -8338,6 +8461,60 @@ def all_schedules_text(store: Store) -> str:
             f"  {msg}")
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} schedules")
+    return "\n".join(lines)
+
+
+def all_reminders_text(store: Store, now=None) -> str:
+    """Owner Panel all-reminders overview (v1.1.47): read-only list
+    of every child bot's ACTIVE /remind reminders — bot display
+    name, user name + id, minutes left, text truncated to 40
+    chars. Capped at 30 rows with an "…aur N reminders" line,
+    same cap pattern as all_schedules_text (v1.1.29). Stored state
+    only — no network calls, no editing from this screen (editing
+    stays in the child bot: /reminders). Reminders are read from
+    bot["reminders"] exactly as /remind stored them (v1.1.45):
+    {"user_id", "text", "due_iso", "id"} — minutes left is computed
+    from due_iso, no new storage field. A reminder counts as active
+    while its due time is not yet expired (the same
+    REMINDER_EXPIRY_HOURS window prune_bot_reminders uses, so this
+    can never disagree with the child bot's own /reminders list).
+    Empty when no active reminder exists anywhere."""
+    now_dt = _as_utc_dt(now)
+    expiry = now_dt - timedelta(hours=REMINDER_EXPIRY_HOURS)
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        names = {}
+        for u in b.get("users", []) or []:
+            if isinstance(u, dict) and isinstance(u.get("id"), int):
+                names[u["id"]] = (u.get("name") or "—").strip() or "—"
+            elif isinstance(u, int):
+                names[u] = "—"
+        for rem in b.get("reminders", []) or []:
+            if not isinstance(rem, dict):
+                continue
+            due = _reminder_due_dt(rem)
+            if due is None or due < expiry:
+                continue
+            rows.append((b, rem, due,
+                         names.get(rem.get("user_id"), "—")))
+    rows.sort(key=lambda brdn: (bot_display_name(brdn[0]), brdn[2]))
+    lines = [f"⏰ **Saare reminders**\n",
+             f"Total reminders: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi reminder nahi hai 🙂")
+        return "\n".join(lines)
+    for b, rem, due, uname in rows[:30]:
+        remaining = int((due - now_dt).total_seconds() // 60)
+        when = "abhi" if remaining <= 0 else f"{remaining} min"
+        text = (rem.get("text") or "")[:40]
+        lines.append(
+            f"• {bot_display_name(b)} — {uname} (`{rem.get('user_id')}`) "
+            f"{when}\n"
+            f"  {text}")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} reminders")
     return "\n".join(lines)
 
 
@@ -9194,6 +9371,59 @@ async def maybe_send_feedback(client, store: Store, bot: dict,
         return False
 
 
+def parse_report_text(text: str) -> tuple:
+    """Parse "/report <text>" (v1.1.47): text required, max
+    MAX_REPORT_LEN chars — the same shape as parse_feedback_text.
+    The @botname mention (if any) is part of the first token, so
+    it never leaks into the report. Returns (ok, report_or_error).
+    """
+    parts = (text or "").strip().split(None, 1)
+    body = parts[1].strip() if len(parts) > 1 else ""
+    if not body:
+        return False, (
+            "Report likho — /report <kya problem hai>\n"
+            "Jaise: /report Bot jawab nahi de raha"
+        )
+    if len(body) > MAX_REPORT_LEN:
+        return False, (
+            f"Report bahut lamba hai ({len(body)} chars) — "
+            f"max {MAX_REPORT_LEN} chars."
+        )
+    return True, body
+
+
+async def maybe_send_report(client, store: Store, bot: dict,
+                            user_id: int, name: str = "",
+                            text: str = "", is_group: bool = False,
+                            chat_id: int = None,
+                            chat_title: str = "") -> bool:
+    """Forward one /report to the bot's OWNER as a DM (v1.1.47):
+    user name + id + chat context (group name/id when in a group,
+    "DM" otherwise). Mirrors maybe_send_feedback, but a report is
+    NEVER stored in bot["feedbacks"] and NEVER increments
+    feedback_count — it is a one-off DM only. Best-effort like the
+    feedback sender: a failed send is swallowed. Returns True when
+    the DM was sent. Never raises."""
+    owner_id = bot.get("owner_id")
+    if client is None or not owner_id:
+        return False
+    if is_group:
+        title = (chat_title or "").strip() or "Group"
+        where = f"Group: {title} (`{chat_id}`)" if chat_id is not None \
+            else f"Group: {title}"
+    else:
+        where = "DM"
+    dm = (
+        f"🚨 Report — {bot.get('name')} (@{bot.get('username')})\n"
+        f"{(name or '—').strip() or '—'} (`{user_id}`) — {where}:\n{text}"
+    )
+    try:
+        await client.send_message(owner_id, dm)
+        return True
+    except Exception:
+        return False
+
+
 async def restart_child_bot(store: Store, bot: dict) -> tuple:
     """Stop then start ONE child bot (v1.1.10). Other child bots and
     the master bot are untouched, and stats/users are kept — a
@@ -9734,8 +9964,15 @@ def route_child_message(bot: dict, text: str, user_id: int,
         cmd = text.split()[0].split("@")[0].lower()
         if cmd == "/help":
             return {"text": help_text(bot), "buttons": None, "ai": False}
-        if cmd == "/stats" and user_id == bot.get("owner_id"):
-            return {"text": stats_text(bot), "buttons": None, "ai": False}
+        if cmd == "/stats":
+            # (v1.1.47) Owner-only, but a non-owner now gets a
+            # polite owner-only notice instead of falling through
+            # to "Ye command nahi hai" (cycle-38 log gap).
+            if user_id == bot.get("owner_id"):
+                return {"text": stats_text(bot), "buttons": None,
+                        "ai": False}
+            return {"text": STATS_OWNER_ONLY_NOTICE, "buttons": None,
+                    "ai": False}
         if cmd == "/about":
             # v1.1.8: /about works for EVERY bot (custom text when
             # set, else the default line) — not just File Store bots.
@@ -9759,6 +9996,19 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 return {"text": res, "buttons": None, "ai": False}
             return {"text": FEEDBACK_THANKS, "buttons": None,
                     "ai": False, "feedback": res}
+        if cmd == "/report":
+            # v1.1.47: /report <text> — any user, works even when
+            # the bot's AI is OFF (this branch runs before AI chat).
+            # Mirrors /feedback, but a report is NOT stored in
+            # bot["feedbacks"] and does NOT increment
+            # feedback_count — the "report" key carries the text
+            # for the child handler, which DMs it to the owner;
+            # "text" is the thanks reply the user sees.
+            ok, res = parse_report_text(text)
+            if not ok:
+                return {"text": res, "buttons": None, "ai": False}
+            return {"text": REPORT_THANKS, "buttons": None,
+                    "ai": False, "report": res}
         if cmd == "/start":
             # v1.1.9: welcome OFF means the built-in default greeting,
             # not the owner's custom welcome text. Buttons (if any)
@@ -10195,6 +10445,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
                 return {"text": facts[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/love":
+            # v1.1.47: Love Bot's /love rotates through the bot's
+            # fixed romantic-line list (by message count — every
+            # /love is a message, so consecutive /loves differ).
+            # A bot with no line list falls through to its /love
+            # command text.
+            lines = [ln for ln in (bot.get("love_lines") or [])
+                     if isinstance(ln, str) and ln.strip()]
+            if lines:
+                idx = bot.get("msg_count", 0) % len(lines)
+                return {"text": lines[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -11151,6 +11413,9 @@ def manage_kb(bot):
         # v1.1.33: read-only list of this bot's own feedbacks
         # (Owner Panel already shows ALL bots' feedbacks).
         [_btn("💬 Feedbacks", f"bfeedback:{bot['id']}")],
+        # v1.1.47: read-only list of this bot's group notes +
+        # export (notes are made in groups via /savenote).
+        [_btn("📝 Group notes", f"gnotes:{bot['id']}")],
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
@@ -11750,6 +12015,8 @@ def panel_kb(store=None):
         [_btn("🏥 Bots health check", "panel_health")],
         # v1.1.29: read-only overview of every child bot's schedules.
         [_btn("⏰ Saare schedules", "panel_schedules")],
+        # v1.1.47: read-only overview of every child bot's reminders.
+        [_btn("⏰ Saare reminders", "panel_reminders")],
         # v1.1.41: read-only overview of every child bot's groups.
         # v1.1.42: read-only overview of every child bot's users.
         [_btn("👥 Saare groups", "panel_groups"),
@@ -12150,6 +12417,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
         return bot_feedbacks_text(bot), bot_feedbacks_kb(bot)
+    if screen == "botnotes":
+        # v1.1.47: read-only list of this bot's group notes,
+        # sorted by name. Export button added.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return group_notes_text(bot), group_notes_kb(bot)
     if screen == "botuser":
         # v1.1.23: one user's detail screen — name, id, messages,
         # last seen (IST date), blocked status; the same Block/
@@ -12567,6 +12841,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # schedules — name, time, repeat, active/paused, message.
         # Back only; editing stays in My Bots → Schedule.
         return (all_schedules_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_reminders":
+        # v1.1.47: read-only overview of every child bot's active
+        # reminders — bot name, user name + id, minutes left,
+        # message. Back only; editing stays in the child bot
+        # (/reminders).
+        return (all_reminders_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_groups":
         # v1.1.41: read-only overview of every child bot's tracked
@@ -13255,6 +13536,19 @@ def _register_child_handlers(client: Client, bot_id: str):
             await maybe_send_feedback(
                 sender, store, bot, user.id,
                 user.first_name or "", routed["feedback"])
+        # v1.1.47: /report — forward it to the bot's owner with
+        # chat context (group name/id, or DM). Never stored or
+        # counted, unlike /feedback. The thanks reply comes from
+        # the routed text below, as usual.
+        if routed.get("report") is not None:
+            sender = MASTER_CLIENT if MASTER_CLIENT is not None else _c
+            chat_title = getattr(
+                getattr(msg, "chat", None), "title", None) or ""
+            await maybe_send_report(
+                sender, store, bot, user.id,
+                user.first_name or "", routed["report"],
+                is_group=_msg_is_group(msg), chat_id=chat_id,
+                chat_title=chat_title)
         # (v1.1.46) AFK mention: a non-command group message that
         # replies to or @-mentions an AFK user gets one short notice
         # per asker (afk_mention_reply) — best-effort, never blocks
@@ -14978,6 +15272,12 @@ def register_master_handlers(app: Client):
                          bot_id=data[len("bfeedback:"):])
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.47: per-bot group notes list -----------------
+            if data.startswith("gnotes:"):
+                nav.push("botnotes",
+                         bot_id=data[len("gnotes:"):])
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.13: per-bot users export (text file) -----------
             if data.startswith("buserexp:"):
                 bot_id = data[len("buserexp:"):]
@@ -15249,6 +15549,38 @@ def register_master_handlers(app: Client):
                     await query.message.edit_text(
                         f"❌ Export nahi ho paya — {exc}",
                         reply_markup=bot_feedbacks_kb(bot),
+                    )
+                return
+            # -- v1.1.47: per-bot group notes export (text file) ----
+            if data.startswith("notesexp:"):
+                bot_id = data[len("notesexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                notes = bot.get("notes", {}) or {}
+                if not isinstance(notes, dict) or not notes:
+                    await query.message.edit_text(
+                        "Abhi koi note nahi hai 🙂",
+                        reply_markup=group_notes_kb(bot),
+                    )
+                    return
+                body = build_notes_export_text(bot)
+                filename = f"{bot.get('name')}-notes.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Group notes** "
+                            f"({len(notes)} notes)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"notes export bheja ({len(notes)} notes)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=group_notes_kb(bot),
                     )
                 return
             # -- v1.1.37: clear the whole feedback inbox (confirm screen)

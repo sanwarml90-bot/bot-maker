@@ -1,7 +1,61 @@
-# Bot Creater v1.1.46 🤖
+# Bot Creater v1.1.47 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.47 — Love Bot template, /stats gaps fix, child-bot /report, group notes export, Owner Panel Saare reminders (2026-12-10)
+
+Cycle 43 of the 30-min improvement loop.
+
+- **❤️ Love Bot template (39th)** — New Bot picker me 39th
+  template: fixed-reply bot, AI chat OFF — Festival Bot (v1.1.42)
+  ki shape pe. Welcome text, `/love` command jo 5 fixed romantic
+  lines me se rotate karta hai (msg_count se — pehli line wahi hai
+  jo welcome me likha hai: pyaar ek ehsaas), `/about`, aur keywords
+  love / pyaar / mohabbat / dil with short Hinglish replies. Kisi
+  aur template pe switch karne se love_lines list clear ho jati
+  hai (baaki rotation lists ki tarah). Koi pehle ka template love /
+  romance cover nahi karta — ye dobara nahi banaya.
+- **📊 /stats gaps fix (cycle 38 ke log me khula chhoda tha)** —
+  Child-bot `/stats` text me ab \"Aaj: N msgs\" line hai (aaj ke
+  messages, IST — wahi daily_msgs_today jo Stats screen pehle se
+  dikhata tha). \"AI replies: N\" line pehle se thi (v1.1.44) — use
+  dobara nahi banaya, test se pin kiya hai. Non-owner ko ab polite
+  notice milta hai — \"📊 /stats sirf bot ke owner ke liye hai 🙂\"
+  — generic \"Ye command nahi hai\" ki jagah. Aur `/stats` ab
+  cmd_counts me count nahi hota (`/feedback`, `/id`, `/time` ki
+  tarah) — sirf message count badhta hai. Owner ka `/stats`
+  behaviour same hai.
+- **📣 Child-bot /report <text>** — DM + group dono me chalta hai:
+  `/report <kya problem hai>` (max 300 chars, khaali pe usage
+  hint) owner ko DM karta hai — user ka naam + id + chat context
+  (group me group ka naam/id, DM me \"DM\"). AI OFF ho tab bhi
+  chalta hai. `/feedback` ka mirror hai, par report bot ke
+  feedbacks me store nahi hota aur feedback_count bhi nahi badhta
+  — sirf ek DM. cmd_counts me count nahi hota, auto `/help` me
+  list hota hai, aur `/report` reserved hai (owner is naam se
+  custom command nahi bana sakta).
+- **📤 Per-bot group notes export** — My Bots → bot detail me
+  \"📝 Group notes\" button: bot ke `/savenote` notes ki list
+  (naam ke hisaab se sorted, text 40 chars pe truncated) + \"📤
+  Notes export karo\" button — `<botname>-notes.txt` bhejta hai,
+  ek line per note (\"name: text\", sorted, full text). Notes na hon
+  to polite message, koi file nahi. Keywords/custom-commands
+  export (v1.1.32) wala pattern hai.
+- **📋 Owner Panel → \"⏰ Saare reminders\"** — Saare child bots ke
+  active `/remind` reminders ki read-only overview: bot ka naam +
+  user ka naam/id + kitne min baaki + text (40 chars pe truncated).
+  Bot ke naam phir due time ke hisaab se sorted, max 30 rows +
+  \"…aur N reminders\", khaali state bhi hai. Reminders wahi
+  `bot[\"reminders\"]` se padhe jate hain jo `/remind` store karta
+  hai (v1.1.45) — min baaki due_iso se nikale jate hain, koi naya
+  storage field nahi. Sirf Back button; edit `/reminders` se hota
+  hai.
+- **🔒 Naye commands reserved hain** — `/report` ab reserved
+  built-in hai (owner is naam se custom command nahi bana sakta),
+  aur `/help` me list hota hai. Koi template nahi badla; two-phase
+  New Bot flow, Edit flow, auto-backup/export/import sab pehle
+  jaise hain.
 
 ## v1.1.46 — Child-bot /afk, /pin /unpin /purge, group notes, Stats Aaj ke naye users/groups (2026-12-10)
 
