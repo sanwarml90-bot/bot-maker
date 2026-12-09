@@ -8396,7 +8396,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 17)
+        self.assertEqual(len(bm.TEMPLATES), 18)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8704,7 +8704,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 17)
+        self.assertEqual(len(bm.TEMPLATES), 18)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9862,7 +9862,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 17)
+        self.assertEqual(len(bm.TEMPLATES), 18)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10299,7 +10299,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 17)
+        self.assertEqual(len(bm.TEMPLATES), 18)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10728,7 +10728,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 17)
+        self.assertEqual(len(bm.TEMPLATES), 18)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11317,6 +11317,438 @@ class TestV1123ChildRoute(unittest.IsolatedAsyncioTestCase):
         await route(None, msg)
         self.assertEqual(self._ai_count(), 0)
         self.assertTrue(any("AI key" in r for r in msg.replied))
+
+
+# --------------------------------------------------------------------------
+# v1.1.24 tests: 📜 Story Bot template (18th), 📅 Stats messages this
+# month, ⏰ schedule "Abhi bhejo", 📝 owner broadcast templates,
+# 📊 Stats top keyword.
+# --------------------------------------------------------------------------
+
+
+class TestV1124(unittest.TestCase):
+    """v1.1.24: Story Bot template, monthly messages stat, schedule
+    send-now, owner broadcast templates, top keyword stat."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Story Bot template --------------------------------------
+    def test_story_template_is_18th(self):
+        self.assertEqual(len(bm.TEMPLATES), 18)
+        tpl = bm.TEMPLATES["story"]
+        self.assertEqual(tpl["label"], "📜 Story Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"story", "kahani"})
+        self.assertIn("/story", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["stories"]), 5)
+
+    def test_apply_story_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "story"))
+        self.assertEqual(self.bot["stories"], bm.STORIES)
+        self.assertEqual(self.bot["commands"]["/story"]["text"],
+                         bm.STORIES[0])
+        self.assertEqual(self.bot["keywords"]["kahani"],
+                         "📜 Kahani sunna hai? /story likho — ek chhoti si kahani suno!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_stories(self):
+        bm.apply_template(self.bot, "story")
+        self.assertEqual(len(self.bot["stories"]), 5)
+        bm.apply_template(self.bot, "recipe")
+        self.assertEqual(self.bot["stories"], [])
+        self.assertEqual(len(self.bot["recipes"]), 5)
+
+    def test_story_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "story")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/story", 555)["text"],
+            bm.STORIES[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/story", 555)["text"],
+            bm.STORIES[1])
+        # Wraps around after the 5th story.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/story", 555)["text"],
+            bm.STORIES[0])
+
+    def test_story_falls_through_without_list(self):
+        self.bot["commands"]["/story"] = {
+            "text": "Fixed story yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/story", 555)
+        self.assertEqual(r["text"], "Fixed story yahan")
+
+    def test_story_keywords_route(self):
+        bm.apply_template(self.bot, "story")
+        r = bm.route_child_message(self.bot, "kahani sunao", 555)
+        self.assertIn("/story", r["text"])
+        r = bm.route_child_message(self.bot, "story", 555)
+        self.assertIn("/story", r["text"])
+
+    def test_story_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("stories", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["stories"], [])
+        # A damaged stories value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["stories"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["stories"], [])
+
+    def test_story_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "story")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["stories"], bm.STORIES)
+
+    # -- (b) Messages this month --------------------------------------
+    def test_record_monthly_msg_counts_and_rolls(self):
+        dec = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        jan = datetime(2027, 1, 2, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        self.assertEqual(bm.monthly_msgs_count(self.bot, now=dec), 2)
+        self.assertEqual(bm.prev_month_msgs(self.bot), 0)
+        # First message of the new month rolls over: old count
+        # moves to prev_month_msgs, new month starts at 1.
+        bm.record_bot_message(self.bot, "hi", now=jan)
+        self.assertEqual(bm.monthly_msgs_count(self.bot, now=jan), 1)
+        self.assertEqual(bm.prev_month_msgs(self.bot), 2)
+        # A stored count from another month reads as 0.
+        self.assertEqual(bm.monthly_msgs_count(self.bot, now=dec), 0)
+
+    def test_stats_text_shows_monthly(self):
+        dec = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Is mahine: 2 msgs", text)
+        self.assertIn("Pichle mahine: 0 msgs", text)
+
+    def test_reset_stats_keeps_monthly(self):
+        dec = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        bm.reset_bot_stats(self.store, self.bot)
+        self.assertEqual(self.bot["msg_count"], 0)
+        # Monthly counts are NOT reset (same as daily_msgs).
+        self.assertEqual(bm.monthly_msgs_count(self.bot, now=dec), 2)
+        self.assertEqual(self.bot["monthly_msgs"]["count"], 2)
+
+    def test_monthly_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("monthly_msgs", None)
+        b.pop("prev_month_msgs", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["monthly_msgs"]["count"], 0)
+        self.assertEqual(got["prev_month_msgs"], 0)
+        # A damaged monthly_msgs is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["monthly_msgs"] = "nope"
+        data["bots"][self.bot["id"]]["prev_month_msgs"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["monthly_msgs"]["count"], 0)
+        self.assertEqual(got["prev_month_msgs"], 0)
+
+    def test_monthly_export_import_roundtrip(self):
+        dec = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=dec)
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["monthly_msgs"]["count"], 1)
+        self.assertEqual(got["monthly_msgs"]["month"], "2026-12")
+
+    # -- (e) Top keyword ----------------------------------------------
+    def test_top_keyword_none_when_no_hits(self):
+        self.assertIsNone(bm.top_keyword(self.bot))
+        self.assertEqual(bm.top_keyword_text(self.bot), "—")
+
+    def test_top_keyword_most_hit_and_tie_goes_earliest(self):
+        self.bot["keyword_hits"] = {"price": 3, "timing": 3, "hi": 1}
+        # Tie at 3 — the earliest-added keyword wins.
+        self.assertEqual(bm.top_keyword(self.bot), ("price", 3))
+        self.bot["keyword_hits"] = {"timing": 5, "price": 3}
+        self.assertEqual(bm.top_keyword(self.bot), ("timing", 5))
+
+    def test_top_keyword_ignores_zero_and_damaged(self):
+        self.bot["keyword_hits"] = {"price": 0, "timing": 2}
+        self.assertEqual(bm.top_keyword(self.bot), ("timing", 2))
+        self.bot["keyword_hits"] = "nope"
+        self.assertIsNone(bm.top_keyword(self.bot))
+        self.assertEqual(bm.top_keyword_text(self.bot), "—")
+
+    def test_stats_text_and_export_show_top_keyword(self):
+        self.bot["keyword_hits"] = {"price": 4, "timing": 2}
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Top keyword: price (×4)", text)
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Top keyword: price (×4)", body)
+        # No hits — both show "—".
+        self.bot["keyword_hits"] = {}
+        self.assertIn("Top keyword: —",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("Top keyword: —",
+                      bm.build_stats_export_text(self.bot))
+
+    # -- (d) Owner broadcast templates (pure helpers) ------------------
+    def test_add_broadcast_template_ok_dup_max_long(self):
+        ok, info = bm.add_broadcast_template(self.store, "Hello doston!")
+        self.assertTrue(ok, info)
+        self.assertEqual(bm.broadcast_templates(self.store),
+                         ["Hello doston!"])
+        # Exact duplicate rejected.
+        ok, info = bm.add_broadcast_template(self.store, "Hello doston!")
+        self.assertFalse(ok)
+        self.assertIn("pehle se", info)
+        bm.add_broadcast_template(self.store, "Dusra")
+        bm.add_broadcast_template(self.store, "Teesra")
+        # Max 3 — the 4th is rejected.
+        ok, info = bm.add_broadcast_template(self.store, "Chautha")
+        self.assertFalse(ok)
+        self.assertIn("Max 3", info)
+        # Over 500 chars rejected, empty rejected.
+        ok, info = bm.add_broadcast_template(self.store, "x" * 501)
+        self.assertFalse(ok)
+        self.assertIn("500", info)
+        ok, _ = bm.add_broadcast_template(self.store, "   ")
+        self.assertFalse(ok)
+
+    def test_delete_broadcast_template(self):
+        bm.add_broadcast_template(self.store, "Ek")
+        bm.add_broadcast_template(self.store, "Do")
+        self.assertTrue(bm.delete_broadcast_template(self.store, 0))
+        self.assertEqual(bm.broadcast_templates(self.store), ["Do"])
+        self.assertFalse(bm.delete_broadcast_template(self.store, 5))
+        self.assertFalse(bm.delete_broadcast_template(self.store, -1))
+
+    def test_broadcast_templates_backfill_and_roundtrip(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data.pop("broadcast_templates", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path)
+        self.assertEqual(bm.broadcast_templates(got), [])
+        # A damaged value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["broadcast_templates"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path)
+        self.assertEqual(bm.broadcast_templates(got), [])
+        # Export/import round-trips the templates.
+        bm.add_broadcast_template(self.store, "Hello!")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        self.assertEqual(bm.broadcast_templates(self.store), ["Hello!"])
+
+
+class TestV1124ScheduleNow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.24 (c): schedule "Abhi bhejo" — send one schedule's
+    message right now, without touching its due time or last_sent."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        ok, info = bm.add_bot_schedule(self.store, self.bot,
+                                       "09:30", "Good morning!")
+        assert ok, info
+        self.store.set_bot(self.bot)
+
+    async def test_send_schedule_now_sends_and_keeps_due(self):
+        client = _FakeMasterClient()
+        ok, sent, info = await bm.send_schedule_now(
+            client, self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(sent, 2)
+        self.assertIn("2 users ko bhej diya", info)
+        self.assertEqual(sorted(u for u, _ in client.sent), [555, 777])
+        self.assertTrue(all(t == "Good morning!" for _, t in client.sent))
+        # last_sent untouched, enabled untouched — the 60s loop
+        # still sends it at its usual time.
+        sched = self.bot["schedules"][0]
+        self.assertEqual(sched["last_sent"], "")
+        self.assertTrue(sched["enabled"])
+
+    async def test_send_schedule_now_paused_still_sends(self):
+        bm.toggle_bot_schedule(self.store, self.bot, 0)  # pause
+        self.assertFalse(self.bot["schedules"][0]["enabled"])
+        client = _FakeMasterClient()
+        ok, sent, _ = await bm.send_schedule_now(
+            client, self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(sent, 2)
+        # Still paused afterwards — manual send never resumes it.
+        self.assertFalse(self.bot["schedules"][0]["enabled"])
+        self.assertEqual(self.bot["schedules"][0]["last_sent"], "")
+
+    async def test_send_schedule_now_no_client(self):
+        ok, sent, info = await bm.send_schedule_now(
+            None, self.store, self.bot, 0)
+        self.assertFalse(ok)
+        self.assertEqual(sent, 0)
+        self.assertIn("OFF", info)
+
+    async def test_send_schedule_now_bad_index(self):
+        client = _FakeMasterClient()
+        ok, sent, _ = await bm.send_schedule_now(
+            client, self.store, self.bot, 9)
+        self.assertFalse(ok)
+        self.assertEqual(sent, 0)
+        self.assertEqual(client.sent, [])
+
+    async def test_send_schedule_now_skips_failures(self):
+        client = _FakeMasterClient(fail_uids={777})
+        ok, sent, _ = await bm.send_schedule_now(
+            client, self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(sent, 1)
+        self.assertEqual(client.sent, [(555, "Good morning!")])
+
+
+class TestV1124ScheduleNowFlow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.24 (c): the Schedules screen "Abhi bhejo" button +
+    Confirm/Cancel preview, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.add_bot_schedule(self.store, self.bot,
+                            "09:30", "Good morning!")
+        self.store.set_bot(self.bot)
+
+    async def test_abhi_bhejo_button_preview_and_confirm(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback(f"sched:{self.bot['id']}")
+            callbacks = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"schednow:{self.bot['id']}:0", callbacks)
+            # Tap "Abhi bhejo" — preview with Confirm/Cancel.
+            q2 = await h.callback(f"schednow:{self.bot['id']}:0")
+            text, kb = q2.message.edited[-1]
+            self.assertIn("Abhi bhejo", text)
+            self.assertIn("Good morning!", text)
+            self.assertIn("1 users ko jayega", text)
+            self.assertIn("Next due time nahi badlega", text)
+            cbs = _kb_callbacks(kb)
+            self.assertIn(f"schednowsend:{self.bot['id']}:0", cbs)
+            self.assertIn(f"schednowcancel:{self.bot['id']}", cbs)
+            # Cancel goes back to the Schedules screen, nothing sent.
+            q3 = await h.callback(f"schednowcancel:{self.bot['id']}")
+            self.assertIn("Scheduled messages", q3.message.edited[-1][0])
+            # Confirm sends via the child client and reports the count.
+            fake = _FakeMasterClient()
+            bm.CHILD_CLIENTS[self.bot["id"]] = fake
+            try:
+                await h.callback(f"schednow:{self.bot['id']}:0")
+                q5 = await h.callback(f"schednowsend:{self.bot['id']}:0")
+                self.assertIn("1 users ko bhej diya",
+                              q5.message.edited[-1][0])
+                self.assertEqual(fake.sent, [(555, "Good morning!")])
+                # last_sent untouched — still due at its usual time.
+                self.assertEqual(self.bot["schedules"][0]["last_sent"],
+                                 "")
+            finally:
+                bm.CHILD_CLIENTS.pop(self.bot["id"], None)
+
+    async def test_abhi_bhejo_paused_schedule_preview_says_so(self):
+        bm.toggle_bot_schedule(self.store, self.bot, 0)  # pause
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback(f"schednow:{self.bot['id']}:0")
+            text, _kb = q.message.edited[-1]
+            self.assertIn("paused hai", text)
+            self.assertIn("phir bhi abhi bheja ja sakta hai", text)
+
+
+class TestV1124BroadcastTemplatesFlow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.24 (d): the Owner Panel Broadcast templates screen —
+    list, Use karo, delete, and save-from-preview, via the harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        _make_bot(self.store, owner=111)
+        _make_bot(self.store, owner=222)
+        bm.add_broadcast_template(self.store, "Namaste doston!")
+
+    async def test_templates_screen_and_use_loads_draft(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_broadcast")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_bc_templates", cbs)
+            self.assertIn("Templates: 1/3", q.message.edited[-1][0])
+            q2 = await h.callback("panel_bc_templates")
+            text, kb = q2.message.edited[-1]
+            self.assertIn("Broadcast templates", text)
+            self.assertIn("Namaste doston!", text)
+            cbs2 = _kb_callbacks(kb)
+            self.assertIn("panel_bc_tpl_use:0", cbs2)
+            self.assertIn("panel_bc_tpl_del:0", cbs2)
+            # Use karo — loads the draft + shows the typed-flow preview.
+            q3 = await h.callback("panel_bc_tpl_use:0")
+            text3, kb3 = q3.message.edited[-1]
+            self.assertIn("Broadcast preview", text3)
+            self.assertIn("Namaste doston!", text3)
+            self.assertIn("bc_send", _kb_callbacks(kb3))
+            self.assertEqual(h.sess()["pending_broadcast"],
+                             "Namaste doston!")
+
+    async def test_delete_template_from_screen(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            await h.callback("panel_bc_templates")
+            q = await h.callback("panel_bc_tpl_del:0")
+            self.assertEqual(bm.broadcast_templates(self.store), [])
+            self.assertIn("koi template nahi",
+                          q.message.edited[-1][0].lower())
+
+    async def test_save_template_from_confirm(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            await h.callback("panel_bc_target:all")
+            preview = await h.text("Naya announcement!")
+            cbs = _kb_callbacks(preview.replied[-1][1])
+            self.assertIn("bc_tpl_save", cbs)
+            q = await h.callback("bc_tpl_save")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Template save ho gaya", text)
+            self.assertIn("Broadcast preview", text)
+            self.assertIn("bc_send", _kb_callbacks(kb))
+            self.assertIn("Naya announcement!",
+                          bm.broadcast_templates(self.store))
+            # Saving the same draft again is a duplicate.
+            q2 = await h.callback("bc_tpl_save")
+            self.assertIn("pehle se save hai", q2.message.edited[-1][0])
 
 
 if __name__ == "__main__":

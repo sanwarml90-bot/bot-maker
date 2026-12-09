@@ -39,7 +39,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.23"
+VERSION = "1.1.24"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -60,6 +60,9 @@ MAX_CUSTOM_COMMANDS_PER_BOT = 10
 MAX_CUSTOM_COMMAND_REPLY_LEN = 300
 MAX_AI_FALLBACK_LEN = 300
 MAX_ABOUT_LEN = 300
+# v1.1.24 limits: owner broadcast templates kept, max chars each.
+MAX_BROADCAST_TEMPLATES = 3
+MAX_BROADCAST_TEMPLATE_LEN = 500
 # v1.1.9 limits: owner broadcast history entries kept.
 MAX_BROADCAST_HISTORY = 5
 MAX_TOP_COMMANDS_SHOWN = 5
@@ -218,6 +221,16 @@ RECIPES = [
     "🍳 Poha: Poha dho kar 5 min rakh do, kadhai me rai-jeera ka tadka, pyaaz-mirch, haldi — upar se nimbu nichodo. Bas! 😋",
     "🍳 Egg Bhurji: Ande phodo, pyaaz-tamatar-mirch ke saath kadhai me bhuno — bread ke saath khao! 😋",
     "🍳 Dal Tadka: Arhar dal ubalo, ghee me lehsun-lal mirch ka tadka lagao — chawal ke saath khao! 😋",
+]
+# v1.1.24: fixed stories for the Story Bot template — /story
+# rotates through these (by message count), like /recipe rotates
+# through RECIPES.
+STORIES = [
+    "📜 Ek baar ek chhota sa gaon tha, jahan ek buddha ped khada tha. Log kehte the — jo bhi us ped ke neeche baithkar sach bolta hai, uski manokamna poori hoti hai. Ek din ek ladka sach bolkar wahan se muskurata hua gaya... aur gaon bhar me ye kahani mashhoor ho gayi. 🙂",
+    "📜 Ek chhoti chidiya roz subah gaana gati thi. Ek din toofan aaya, ped gir gaya — par chidiya ne haar nahi mani. Usne naye ped par ghonsla banaya aur phir se gaana shuru kar diya. Sabak: mushkil aaye to rukna nahi, phir se shuru karo! 🙂",
+    "📜 Raja ke darbar me ek buddha aaya aur bola — 'Mujhe sabse keemti cheez chahiye.' Raja ne sona-chandi diya, par buddha muskuraya: 'Sabse keemti cheez waqt hai, jo kabhi wapas nahi aata.' Raja ne us din se waqt ki kadar karna seekh liya. 🙂",
+    "📜 Do dost — ek ameer, ek gareeb. Ameer dost ne ek din gareeb dost ki madad chhupkar ki, kyunki asli dosti dikhawa nahi, dil se hoti hai. Gareeb dost ko jab sach pata chala, uski aankhon me aansu the — dosti hi sabse badi daulat hai. 🙂",
+    "📜 Ek kisan ke paas ek jadui beej tha. Usne use boya, roz paani diya — par saal bhar kuch nahi uga. Kisan ne haar nahi mani. Agle saal ek din achanak ek bada ped nikla, jis par sunehri phal lage the. Sabak: sabr ka phal hamesha meetha hota hai! 🙂",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -415,6 +428,19 @@ class Store:
         # v1.1.9: owner broadcast history (newest last in storage,
         # shown newest first) — capped at MAX_BROADCAST_HISTORY.
         data.setdefault("broadcast_history", [])
+        # v1.1.24: owner broadcast templates (list of message
+        # strings, max MAX_BROADCAST_TEMPLATES) — a damaged value
+        # is reset to empty, so stores created before v1.1.24
+        # behave like new ones.
+        templates = data.get("broadcast_templates")
+        if not isinstance(templates, list):
+            data["broadcast_templates"] = []
+        else:
+            data["broadcast_templates"] = [
+                t for t in templates
+                if isinstance(t, str) and t.strip()
+                and len(t) <= MAX_BROADCAST_TEMPLATE_LEN
+            ][:MAX_BROADCAST_TEMPLATES]
         # v1.1.18: Owner Panel activity feed (newest first, capped at
         # MAX_ACTIVITY_ENTRIES) — a damaged value is reset to empty,
         # so stores created before v1.1.18 behave like new ones.
@@ -588,6 +614,23 @@ class Store:
             # Fixed recipes (v1.1.23): the Recipe template's list
             # — /recipe rotates through these. [] for every other bot.
             "recipes": [],
+            # Fixed stories (v1.1.24): the Story template's list —
+            # /story rotates through these. [] for every other bot.
+            "stories": [],
+            # Messages this month (v1.1.24): {"month": YYYY-MM (IST),
+            # "count": N} — rolls forward on the first message of a
+            # new IST month, same counting point as daily_msgs
+            # (quiet-hours / banned-word / blocked messages never
+            # count).
+            "monthly_msgs": {
+                "month": datetime.now(IST).strftime("%Y-%m"),
+                "count": 0,
+            },
+            # Messages last month (v1.1.24): the previous IST month's
+            # count, stored when monthly_msgs rolls over (see
+            # record_monthly_msg) — shown as "Pichle mahine: N msgs"
+            # on Stats.
+            "prev_month_msgs": 0,
             # Favourite (v1.1.21): the owner can star a bot — it
             # shows first in My Bots (marked ⭐). Default False.
             "favourite": False,
@@ -1060,6 +1103,29 @@ def _normalize_bot_fields(bot: dict) -> None:
         if isinstance(sched, dict) \
                 and not isinstance(sched.get("enabled"), bool):
             sched["enabled"] = True
+    # (v1.1.24): fixed story list, messages this month and last
+    # month's count. A damaged stories list is reset to empty (only
+    # non-empty strings survive); a damaged monthly_msgs (same shape
+    # as daily_msgs, but month is YYYY-MM) is backfilled to this
+    # month with count 0; a damaged prev_month_msgs is reset to 0 —
+    # so pre-v1.1.24 bots behave like new ones.
+    stories = bot.get("stories")
+    if not isinstance(stories, list):
+        bot["stories"] = []
+    else:
+        bot["stories"] = [s for s in stories
+                          if isinstance(s, str) and s.strip()]
+    monthly = bot.get("monthly_msgs")
+    if (not isinstance(monthly, dict)
+            or not isinstance(monthly.get("month"), str)
+            or not re.match(r"^\d{4}-\d{2}$", monthly["month"])
+            or not isinstance(monthly.get("count"), int)):
+        bot["monthly_msgs"] = {
+            "month": datetime.now(IST).strftime("%Y-%m"),
+            "count": 0,
+        }
+    if not isinstance(bot.get("prev_month_msgs"), int):
+        bot["prev_month_msgs"] = 0
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1678,6 +1744,24 @@ TEMPLATES = {
             "recipes": RECIPES,
         },
     },
+    "story": {
+        "label": "📜 Story Bot",
+        "desc": "Chhoti kahaniyan sunane wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 📜 Main tumhara story bot hoon — kahani sunna ho to /story likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 📜 Main tumhara story bot hoon — kahani sunna ho to /story likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/story — aaj ki kahani\n\nKeywords: story, kahani", "buttons": []},
+                "/story": {"text": STORIES[0], "buttons": []},
+            },
+            "keywords": {
+                "story": "📜 Kahani sunna hai? /story likho — aaj ki kahani milegi!",
+                "kahani": "📜 Kahani sunna hai? /story likho — ek chhoti si kahani suno!",
+            },
+            "stories": STORIES,
+        },
+    },
 }
 
 
@@ -1712,6 +1796,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /recipe never answers on a
     # bot that was re-templated away from Recipe Bot.
     bot["recipes"] = list(patch.get("recipes", []))
+    # v1.1.24: same for the Story template's fixed story list —
+    # any other template clears it, so /story never answers on a
+    # bot that was re-templated away from Story Bot.
+    bot["stories"] = list(patch.get("stories", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2752,6 +2840,11 @@ def build_stats_export_text(bot: dict) -> str:
         f"AI replies: {ai_replies_total(bot)}",
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
+        # (v1.1.24) Messages this month + last month (IST), and the
+        # most-hit keyword — same values as the Stats screen.
+        f"Is mahine: {monthly_msgs_count(bot)} msgs",
+        f"Pichle mahine: {prev_month_msgs(bot)} msgs",
+        f"Top keyword: {top_keyword_text(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
         f"Aakhri message: {last_msg_text(bot)}",
         # (v1.1.21) Average messages/day over the days in the
@@ -3440,12 +3533,19 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.19) Every message also stamps bot["last_msg_at"] (IST) —
     the "Aakhri message" stat. Same point, so quiet-hours /
     banned-word / blocked messages never stamp it.
+    (v1.1.24) Every message also rolls bot["monthly_msgs"] forward
+    (count for this month, IST). Same point, so quiet-hours /
+    banned-word / blocked messages never count.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
     record_last_msg(bot, now=now)
+    # (v1.1.24) Every message also rolls bot["monthly_msgs"]
+    # forward (count for this month, IST). Same point, so
+    # quiet-hours / banned-word / blocked messages never count.
+    record_monthly_msg(bot, now=now)
     # (v1.1.20) Every message also rolls bot["msg_history"]
     # forward (count for today, IST, last 7 dates kept). Same
     # point, so quiet-hours / banned-word / blocked messages
@@ -3549,6 +3649,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
         f"Kal: {daily_msgs_yesterday(bot)} msgs\n"
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
+        # (v1.1.24) Messages this month + last month (IST).
+        f"Is mahine: {monthly_msgs_count(bot)} msgs\n"
+        f"Pichle mahine: {prev_month_msgs(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         f"Aakhri message: {last_msg_text(bot)}\n"
         f"{history_block}"
@@ -3558,6 +3661,8 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
+        # (v1.1.24) Most-hit keyword, "—" when nothing fired yet.
+        f"Top keyword: {top_keyword_text(bot)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
         f"Users: {len(bot.get('users', []))}\n"
         f"Started: {started}\n"
@@ -3983,6 +4088,38 @@ async def run_schedule_tick(store: Store, now=None) -> int:
     return sent
 
 
+async def send_schedule_now(client, store: Store, bot: dict,
+                            index: int) -> tuple:
+    """Send one schedule's message RIGHT NOW (v1.1.24 — "Abhi bhejo"
+    on the Schedules screen): the same send path as the 60s loop,
+    to the bot's known users, failures skipped silently. A PAUSED
+    schedule can still be sent manually — the owner asked for it.
+    The schedule's next due time and its send-once-per-day record
+    (last_sent) are NEVER touched, so the loop still sends it at
+    its usual time. Returns (ok, sent_count, message)."""
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, 0, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, 0, "Schedule nahi mila."
+    if client is None:
+        return False, 0, (
+            "Bot abhi OFF hai — schedule nahi bheja 🙂 "
+            "Bot ON karo, phir dobara try karo.")
+    sent = 0
+    for uid in bot_user_ids(bot):
+        try:
+            await client.send_message(uid, sched.get("text", ""))
+            sent += 1
+        except Exception:
+            continue
+    log_event(store, bot["id"],
+              f"schedule abhi bheja ({sched.get('time', '?')}) — "
+              f"{sent} users")
+    return True, sent, f"{sent} users ko bhej diya ✅"
+
+
 async def schedule_loop(store: Store, interval: int = 60):
     """Background task (started in amain): tick every `interval`
     seconds forever. Never raises — a failed tick is logged and the
@@ -4255,7 +4392,9 @@ async def maybe_send_new_user_alert(client, bot: dict, user_id: int,
 def reset_bot_stats(store: Store, bot: dict) -> str:
     """Reset a child bot's stats only (v1.1.9): msg_count, cmd_count
     and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
-    count goes back to 0 too. Users, keywords, commands,
+    count goes back to 0 too. (v1.1.24) Monthly counts are NOT
+    reset — same precedent as daily_msgs (daily/weekly/monthly
+    buckets roll on their own). Users, keywords, commands,
     schedules and everything else are untouched. Saves and returns
     the confirmation text."""
     bot["msg_count"] = 0
@@ -4299,6 +4438,60 @@ def broadcast_history_text(store: Store) -> str:
             f"• {entry.get('ts', '?')} — {entry.get('target', '?')}: "
             f"{entry.get('sent', 0)} users")
     return "\n".join(lines)
+
+
+def broadcast_templates(store: Store) -> list:
+    """The owner's saved broadcast templates (v1.1.24):
+    data["broadcast_templates"] — a list of message strings, at most
+    MAX_BROADCAST_TEMPLATES. A damaged value reads as [] — old
+    stores read as [] too."""
+    templates = store.data.get("broadcast_templates")
+    if not isinstance(templates, list):
+        return []
+    return [t for t in templates
+            if isinstance(t, str) and t.strip()
+            and len(t) <= MAX_BROADCAST_TEMPLATE_LEN
+            ][:MAX_BROADCAST_TEMPLATES]
+
+
+def add_broadcast_template(store: Store, text: str) -> tuple:
+    """Save one broadcast draft as a template (v1.1.24): max
+    MAX_BROADCAST_TEMPLATES templates, each ≤
+    MAX_BROADCAST_TEMPLATE_LEN chars, exact duplicates rejected.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        return False, "Template khaali hai — kuch likho 🙂"
+    if len(text) > MAX_BROADCAST_TEMPLATE_LEN:
+        return False, (
+            f"Template bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_BROADCAST_TEMPLATE_LEN} chars."
+        )
+    templates = broadcast_templates(store)
+    if text in templates:
+        return False, "Ye template pehle se save hai 🙂"
+    if len(templates) >= MAX_BROADCAST_TEMPLATES:
+        return False, (
+            f"Max {MAX_BROADCAST_TEMPLATES} templates allowed — "
+            "pehle koi delete karo.")
+    templates.append(text)
+    store.data["broadcast_templates"] = templates
+    store.save()
+    return True, (
+        f"Template save ho gaya ✅ "
+        f"({len(templates)}/{MAX_BROADCAST_TEMPLATES})")
+
+
+def delete_broadcast_template(store: Store, index: int) -> bool:
+    """Delete one broadcast template by index (v1.1.24). Returns
+    False when the index does not exist."""
+    templates = broadcast_templates(store)
+    if not isinstance(index, int) or not 0 <= index < len(templates):
+        return False
+    del templates[index]
+    store.data["broadcast_templates"] = templates
+    store.save()
+    return True
 
 
 def record_activity(store: Store, bot_name: str, text: str,
@@ -4393,6 +4586,60 @@ def record_daily_msg(bot: dict, now=None) -> None:
     count = daily.get("count")
     bot["daily_msgs"] = {
         "date": today,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def month_ist_str(now=None) -> str:
+    """This month as "YYYY-MM" in IST. `now` may be a datetime
+    (naive = UTC, like today_ist_str) for tests."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(IST).strftime("%Y-%m")
+
+
+def monthly_msgs_count(bot: dict, now=None) -> int:
+    """Messages this bot got THIS MONTH (IST). A stored count from
+    another month reads as 0 — it rolls forward on the next
+    message. Same shape as daily_msgs_today."""
+    monthly = bot.get("monthly_msgs")
+    if not isinstance(monthly, dict):
+        return 0
+    if monthly.get("month") != month_ist_str(now):
+        return 0
+    count = monthly.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def prev_month_msgs(bot: dict) -> int:
+    """Messages this bot got LAST MONTH (IST). Stored when
+    monthly_msgs rolls over (see record_monthly_msg); a bot that
+    never rolled over reads as 0. Pure — no date math here, the
+    rollover did it."""
+    prev = bot.get("prev_month_msgs")
+    return prev if isinstance(prev, int) else 0
+
+
+def record_monthly_msg(bot: dict, now=None) -> None:
+    """Count one message for this month (IST): same month bumps the
+    count, a new month resets it to 1. (v1.1.24) On a new month the
+    OLD month's count is first stored in bot["prev_month_msgs"],
+    so the Stats screen can show "Pichle mahine: N msgs". Pure —
+    the caller saves the bot."""
+    month = month_ist_str(now)
+    monthly = bot.get("monthly_msgs")
+    if not isinstance(monthly, dict) or monthly.get("month") != month:
+        if isinstance(monthly, dict):
+            old = monthly.get("count")
+            if isinstance(old, int):
+                bot["prev_month_msgs"] = old
+        bot["monthly_msgs"] = {"month": month, "count": 1}
+        return
+    count = monthly.get("count")
+    bot["monthly_msgs"] = {
+        "month": month,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
 
@@ -4677,6 +4924,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(recipes)
                 return {"text": recipes[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/story":
+            # v1.1.24: Story Bot's /story rotates through the
+            # bot's fixed story list (by message count — every
+            # /story is a message, so consecutive /stories
+            # differ). A bot with no story list falls through to
+            # its /story command text.
+            stories = [s for s in (bot.get("stories") or [])
+                       if isinstance(s, str) and s.strip()]
+            if stories:
+                idx = bot.get("msg_count", 0) % len(stories)
+                return {"text": stories[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -4866,6 +5125,28 @@ def keyword_hit_count(bot: dict, keyword: str) -> int:
         return 0
     count = hits.get(keyword)
     return count if isinstance(count, int) else 0
+
+
+def top_keyword(bot: dict):
+    """The bot's most-hit keyword (v1.1.24): (keyword, count) from
+    the existing bot["keyword_hits"] — no new stored field. Ties go
+    to the earliest-added keyword (dict order — max returns the
+    first maximal item). None when no keyword ever fired."""
+    hits = bot.get("keyword_hits") or {}
+    if not isinstance(hits, dict):
+        return None
+    valid = [(k, n) for k, n in hits.items()
+             if isinstance(k, str) and isinstance(n, int) and n > 0]
+    if not valid:
+        return None
+    return max(valid, key=lambda kv: kv[1])
+
+
+def top_keyword_text(bot: dict) -> str:
+    """The top keyword as "keyword (×N)" for the Stats screen and
+    the stats export file (v1.1.24) — "—" when nothing fired yet."""
+    top = top_keyword(bot)
+    return f"{top[0]} (×{top[1]})" if top else "—"
 
 
 def welcome_buttons(bot: dict) -> list:
@@ -5669,7 +5950,9 @@ def schedules_kb(bot):
     """Schedules screen keyboard (v1.1.6): one delete button per
     schedule (index-based, so long texts stay under the 64-byte
     callback limit), plus Add. (v1.1.23) Each schedule also gets a
-    Pause/Resume toggle button showing its current state."""
+    Pause/Resume toggle button showing its current state.
+    (v1.1.24) Each schedule also gets an "Abhi bhejo" button that
+    sends it right now (with a Confirm step)."""
     rows = []
     for i, sched in enumerate(bot.get("schedules", []) or []):
         if isinstance(sched, dict):
@@ -5682,6 +5965,9 @@ def schedules_kb(bot):
                 ("⏸️ Pause karo — " if enabled else "▶️ Resume karo — ")
                 + str(sched.get("time", "?")),
                 f"schedtog:{bot['id']}:{i}")])
+            rows.append([_btn(
+                "📤 Abhi bhejo — " + str(sched.get("time", "?")),
+                f"schednow:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
@@ -5848,6 +6134,9 @@ def panel_bot_kb(bot):
 def broadcast_confirm_kb():
     return InlineKeyboardMarkup([
         [_btn("✅ Haan, sabko bhejo", "bc_send")],
+        # (v1.1.24) Save this draft as a broadcast template — the
+        # preview stays, so the owner can still send it after saving.
+        [_btn("📝 Template save karo", "bc_tpl_save")],
         [_btn("❌ Cancel", "bc_cancel")],
     ])
 
@@ -6417,6 +6706,10 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 text += f"{label}: bot chuno, uske users ko bhejo\n"
             else:
                 text += f"{label}: {counts[t]} users\n"
+        # (v1.1.24) Saved broadcast templates — max 3.
+        n_tpl = len(broadcast_templates(store))
+        text += (f"\n📝 Templates: {n_tpl}/"
+                 f"{MAX_BROADCAST_TEMPLATES} save hain\n")
         rows = []
         for t, label in BROADCAST_TARGETS.items():
             if t == "one_bot":
@@ -6424,6 +6717,32 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             else:
                 rows.append([_btn(f"{label} ({counts[t]})",
                                   f"panel_bc_target:{t}")])
+        rows.append([_btn(f"📝 Templates ({n_tpl}/"
+                         f"{MAX_BROADCAST_TEMPLATES})",
+                         "panel_bc_templates")])
+        rows.append([_back_btn()])
+        return text, InlineKeyboardMarkup(rows)
+    if screen == "panel_bc_templates":
+        # (v1.1.24) Saved broadcast templates: each gets a "Use
+        # karo" button (loads it into the broadcast draft) and a
+        # delete button. Index-based callbacks, so long texts stay
+        # under the 64-byte callback limit.
+        templates = broadcast_templates(store)
+        text = ("📝 **Broadcast templates**\n\n"
+                f"{len(templates)}/{MAX_BROADCAST_TEMPLATES} save "
+                "hain — max 500 chars each.\n\n")
+        rows = []
+        if not templates:
+            text += ("Abhi koi template nahi hai 🙂\n"
+                     "Broadcast likhne ke baad preview pe '📝 Template "
+                     "save karo' dabao.")
+        for i, tpl in enumerate(templates):
+            preview = (tpl or "").replace("\n", " ")[:30]
+            text += f"{i + 1}. {preview}\n"
+            rows.append([_btn(f"▶️ Use karo — {preview}",
+                              f"panel_bc_tpl_use:{i}")])
+            rows.append([_btn(f"❌ Delete — {preview}",
+                              f"panel_bc_tpl_del:{i}")])
         rows.append([_back_btn()])
         return text, InlineKeyboardMarkup(rows)
     if screen == "panel_bc_botpick":
@@ -7101,7 +7420,9 @@ def register_master_handlers(app: Client):
                 return
             # Owner Panel: everything under "panel*" and the broadcast
             # confirm buttons is owner-only.
-            if (data.startswith("panel") or data in ("bc_send", "bc_cancel")) \
+            if (data.startswith("panel")
+                    or data in ("bc_send", "bc_cancel",
+                               "bc_tpl_save")) \
                     and not is_owner(user_id):
                 await query.answer("Ye sirf owner ke liye hai 🙂",
                                    show_alert=True)
@@ -7312,6 +7633,61 @@ def register_master_handlers(app: Client):
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
                 return
+            # -- v1.1.24: broadcast templates ----------------------
+            if data == "panel_bc_templates":
+                nav.push("panel_bc_templates")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("panel_bc_tpl_del:"):
+                idx = data[len("panel_bc_tpl_del:"):]
+                if idx.isdigit():
+                    delete_broadcast_template(store, int(idx))
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("panel_bc_tpl_use:"):
+                idx = data[len("panel_bc_tpl_use:"):]
+                if idx.isdigit():
+                    templates = broadcast_templates(store)
+                    i = int(idx)
+                    if 0 <= i < len(templates):
+                        # Same confirm/preview flow as a typed
+                        # broadcast: the template text becomes the
+                        # pending draft, target stays as picked
+                        # (default "all").
+                        body = templates[i]
+                        sess["pending_broadcast"] = body
+                        sess["mode"] = "idle"
+                        target = sess.get("bc_target") or "all"
+                        bot_id = sess.get("bc_bot_id")
+                        recipients = broadcast_recipients(
+                            store, target, bot_id=bot_id)
+                        if target == "one_bot":
+                            bot = (store.get_bot(bot_id)
+                                   if bot_id else None)
+                            if not recipients:
+                                sess["pending_broadcast"] = None
+                                sess["bc_target"] = "all"
+                                sess["bc_bot_id"] = None
+                                await query.message.edit_text(
+                                    "Koi user nahi hai 🙂",
+                                    reply_markup=panel_kb(),
+                                )
+                                return
+                            label = (
+                                f"Ek bot ke users "
+                                f"({bot.get('name')} — "
+                                f"{len(recipients)} users)")
+                        else:
+                            label = BROADCAST_TARGETS.get(
+                                target, "All users")
+                        await query.message.edit_text(
+                            f"📣 **Broadcast preview** "
+                            f"({label} — "
+                            f"{len(recipients)} users):\n\n"
+                            f"{body[:500]}\n\nBhejun?",
+                            reply_markup=broadcast_confirm_kb(),
+                        )
+                return
             if data.startswith("panel_block:"):
                 uid = data[len("panel_block:"):]
                 if uid.lstrip("-").isdigit() \
@@ -7325,6 +7701,38 @@ def register_master_handlers(app: Client):
                         and set_user_blocked(store, int(uid), False):
                     log_master_event(store, f"user unblock kiya: {uid}")
                 await show_screen(query, store, sess)
+                return
+            # -- v1.1.24: save the pending broadcast draft as a
+            # template — the preview stays, so the owner can still
+            # send it right after saving.
+            if data == "bc_tpl_save":
+                body = (sess.get("pending_broadcast") or "").strip()
+                if not body:
+                    await query.message.edit_text(
+                        "Broadcast text nahi mila — dobara likho.",
+                        reply_markup=panel_kb(),
+                    )
+                    return
+                ok, info = add_broadcast_template(store, body)
+                target = sess.get("bc_target") or "all"
+                bot_id = sess.get("bc_bot_id")
+                recipients = broadcast_recipients(store, target,
+                                                  bot_id=bot_id)
+                if target == "one_bot":
+                    bot = store.get_bot(bot_id) if bot_id else None
+                    label = (f"Ek bot ke users ({bot.get('name')} — "
+                             f"{len(recipients)} users)") if bot \
+                        else "Ek bot ke users"
+                else:
+                    label = BROADCAST_TARGETS.get(target, "All users")
+                await query.message.edit_text(
+                    f"{'✅' if ok else '❌'} {info}\n\n"
+                    f"📣 **Broadcast preview** "
+                    f"({label} — "
+                    f"{len(recipients)} users):\n\n"
+                    f"{body[:500]}\n\nBhejun?",
+                    reply_markup=broadcast_confirm_kb(),
+                )
                 return
             if data == "bc_send":
                 body = (sess.get("pending_broadcast") or "").strip()
@@ -8005,6 +8413,59 @@ def register_master_handlers(app: Client):
                         if ok:
                             log_event(store, bot["id"],
                                       f"schedule toggle: {info}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.24: "Abhi bhejo" — send one schedule now -----
+            if data.startswith("schednow:"):
+                parts = data[len("schednow:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        scheds = bot.get("schedules", []) or []
+                        idx = int(parts[1])
+                        if 0 <= idx < len(scheds):
+                            sched = scheds[idx]
+                            n = len(bot_user_ids(bot))
+                            paused = (sched.get("enabled", True)
+                                      is False)
+                            note = ("\n⚠️ Ye schedule paused hai — "
+                                    "phir bhi abhi bheja ja sakta "
+                                    "hai." if paused else "")
+                            await query.message.edit_text(
+                                f"📤 **Abhi bhejo — "
+                                f"{sched.get('time', '?')}**\n\n"
+                                f"{(sched.get('text') or '')[:300]}"
+                                f"\n\n{n} users ko jayega.{note}\n"
+                                "Next due time nahi badlega.\n\n"
+                                "Bhejun?",
+                                reply_markup=InlineKeyboardMarkup([
+                                    [_btn("✅ Haan, abhi bhejo",
+                                          f"schednowsend:{bot['id']}:"
+                                          f"{idx}")],
+                                    [_btn("❌ Cancel",
+                                          f"schednowcancel:{bot['id']}")],
+                                ]),
+                            )
+                return
+            if data.startswith("schednowsend:"):
+                parts = data[len("schednowsend:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        client = CHILD_CLIENTS.get(bot["id"])
+                        ok, _sent, info = await send_schedule_now(
+                            client, store, bot, int(parts[1]))
+                        await query.message.edit_text(
+                            (f"📤 {info}" if ok else f"❌ {info}"),
+                            reply_markup=InlineKeyboardMarkup([
+                                [_btn("⬅️ Schedules",
+                                      f"sched:{bot['id']}")],
+                            ]),
+                        )
+                return
+            if data.startswith("schednowcancel:"):
+                # Back to the Schedules screen (nav top is already
+                # "schedules" — the preview only edited the text).
                 await show_screen(query, store, sess)
                 return
             if data.startswith("busers:"):

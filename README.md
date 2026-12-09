@@ -1,7 +1,58 @@
-# Bot Creater v1.1.23 🤖
+# Bot Creater v1.1.24 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.24 — Story Bot template, Stats messages this month, schedule "Abhi bhejo", owner broadcast templates, Stats top keyword (2026-12-09)
+
+Cycle 20 of the 30-min improvement loop.
+
+- **📜 New template: Story Bot** — New Bot picker me athaarahvaan
+  template. Chhoti kahaniyan sunane wala welcome, keywords (`story`,
+  `kahani` — har ek pe chhoti Hinglish reply) aur `/story` command
+  jo 5 fixed stories me se ek dikhata hai — har /story pe agli
+  kahani (message count se rotate, Recipe Bot ke /recipe ki tarah).
+  AI chat OFF rehta hai — ye template Recipe/Fact/Quote/Joke/
+  Shayari/Study/Music/Game/News/Dice/Poll template ki tarah fixed
+  replies se chalta hai. Doosra template lagane pe stories clear ho
+  jate hain, to /story galat bot pe kabhi nahi chalta. Purane bots
+  ke liye backfill `[]` hota hai; export/import me round-trip karta
+  hai.
+- **📅 Stats — messages this month** — Stats screen pe nayi lines
+  "Is mahine: N msgs" aur "Pichle mahine: N msgs" (IST month):
+  har counted message `monthly_msgs` ({YYYY-MM, count}) me gina
+  jata hai — usi point pe jahan `msg_count` gina jata hai, to
+  quiet-hours / banned-word / blocked messages kabhi nahi gine
+  jate. Naye mahine ke pehle message pe purana count
+  `prev_month_msgs` me save ho jata hai aur naya mahina 1 se shuru
+  hota hai. Reset stats monthly counts ko nahi chhoota (daily_msgs
+  wali precedent). Dono lines stats export file me bhi aati hain.
+  Purane bots ke liye backfill 0 hota hai; export/import me
+  round-trip karta hai.
+- **⏰ Schedule "Abhi bhejo"** — My Bots → Schedule me har schedule
+  ke saath ab "📤 Abhi bhejo" button bhi hai: tap karne pe preview
+  dikhta hai (schedule ka message + kitne users ko jayega), phir
+  Confirm karne pe message abhi us bot ke known users ko bhej diya
+  jata hai ("N users ko bhej diya ✅"). Paused schedule bhi manually
+  bheja ja sakta hai — preview me ye saaf likha hota hai — aur
+  manual send schedule ki next due time ya `last_sent` (send-once-
+  per-day record) ko nahi chhoota, to 60-second loop use apne usual
+  time pe phir bhi bhejega. Bot OFF ho to kuch nahi bhejta.
+- **📝 Owner broadcast templates** — Owner Panel → Broadcast me ab
+  "📝 Templates" section hai: broadcast preview pe "📝 Template
+  save karo" dabane se current draft template ban jata hai (max 3
+  templates, har ek ≤ 500 chars, duplicate reject hota hai).
+  Templates screen pe har template ke saath "▶️ Use karo" (us
+  template ka text broadcast draft me load ho jata hai — phir wahi
+  confirm/preview flow, typed broadcast jaisa) aur "❌ Delete"
+  button hain. Templates `data["broadcast_templates"]` me rehte
+  hain; purane stores ke liye backfill `[]` hota hai; export/import
+  me round-trip karte hain.
+- **📊 Stats — top keyword** — Stats screen pe nayi line
+  "Top keyword: \<keyword> (×N)": existing `keyword_hits` se
+  sabse zyada baar fire hua keyword (koi naya stored field nahi);
+  tie ho to pehle add hua keyword jeetta hai; koi hit na ho to "—".
+  Ye line stats export file me bhi aati hai.
 
 ## v1.1.23 — Recipe Bot template, schedule pause/resume, owner broadcast "one bot" target, Stats AI replies, per-bot user detail (2026-12-09)
 
