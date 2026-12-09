@@ -39,7 +39,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.24"
+VERSION = "1.1.25"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -51,6 +51,14 @@ MAX_KEYWORD_REPLY_LEN = 300
 # v1.1.6 limits: scheduled messages per bot, stored users per bot.
 MAX_SCHEDULES_PER_BOT = 3
 MAX_SCHEDULE_TEXT_LEN = 300
+# v1.1.25: schedule repeat options (IST weekday of the due day).
+# "daily" = every day (default, pre-v1.1.25 behaviour),
+# "weekdays" = Mon–Fri only, "weekend" = Sat–Sun only.
+SCHEDULE_REPEAT_OPTIONS = {
+    "daily": "Daily",
+    "weekdays": "Weekdays",
+    "weekend": "Weekend",
+}
 MAX_BOT_USERS = 200
 # v1.1.7 limits: per-bot broadcast message, display name.
 MAX_BOT_BROADCAST_LEN = 500
@@ -231,6 +239,16 @@ STORIES = [
     "📜 Raja ke darbar me ek buddha aaya aur bola — 'Mujhe sabse keemti cheez chahiye.' Raja ne sona-chandi diya, par buddha muskuraya: 'Sabse keemti cheez waqt hai, jo kabhi wapas nahi aata.' Raja ne us din se waqt ki kadar karna seekh liya. 🙂",
     "📜 Do dost — ek ameer, ek gareeb. Ameer dost ne ek din gareeb dost ki madad chhupkar ki, kyunki asli dosti dikhawa nahi, dil se hoti hai. Gareeb dost ko jab sach pata chala, uski aankhon me aansu the — dosti hi sabse badi daulat hai. 🙂",
     "📜 Ek kisan ke paas ek jadui beej tha. Usne use boya, roz paani diya — par saal bhar kuch nahi uga. Kisan ne haar nahi mani. Agle saal ek din achanak ek bada ped nikla, jis par sunehri phal lage the. Sabak: sabr ka phal hamesha meetha hota hai! 🙂",
+]
+# v1.1.25: fixed riddles for the Riddle Bot template — /riddle
+# rotates through these (by message count), like /story rotates
+# through STORIES.
+RIDDLES = [
+    "🧩 Paheli: Main bina pairon ke chalti hoon, bina munh ke bolti hoon — batao main kaun? Jawab: Chhaya (shadow)! 🙂",
+    "🧩 Paheli: Jitna nikaalo, utna hi badhta hai — batao ye kya hai? Jawab: Gaddha (hole)! 🙂",
+    "🧩 Paheli: Mere paas chabiyan hain par koi taala nahi khulta — batao main kaun? Jawab: Keyboard! 🙂",
+    "🧩 Paheli: Main hamesha aata hoon, par kabhi rukta nahi — batao main kaun? Jawab: Waqt (time)! 🙂",
+    "🧩 Paheli: Khaali pet khata hoon, peeta hoon to mar jata hoon — batao main kaun? Jawab: Aag (fire)! 🙂",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -617,6 +635,9 @@ class Store:
             # Fixed stories (v1.1.24): the Story template's list —
             # /story rotates through these. [] for every other bot.
             "stories": [],
+            # Fixed riddles (v1.1.25): the Riddle template's list
+            # — /riddle rotates through these. [] for every other bot.
+            "riddles": [],
             # Messages this month (v1.1.24): {"month": YYYY-MM (IST),
             # "count": N} — rolls forward on the first message of a
             # new IST month, same counting point as daily_msgs
@@ -687,6 +708,11 @@ class Store:
             # AI call counts — keywords, commands, fallbacks and
             # AI errors never count.
             "ai_replies": 0,
+            # Failed AI-chat calls (v1.1.25): only a child-bot AI
+            # call that actually errored and got the fallback reply
+            # counts — keywords, commands, AI-off fallback, no-key
+            # paths and successful AI replies never count.
+            "ai_errors": 0,
             "log": [],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1093,6 +1119,10 @@ def _normalize_bot_fields(bot: dict) -> None:
     # bots behave like new ones (their schedules keep sending).
     if not isinstance(bot.get("ai_replies"), int):
         bot["ai_replies"] = 0
+    # (v1.1.25): failed AI-chat calls count — a damaged ai_errors
+    # is reset to 0, so pre-v1.1.25 bots behave like new ones.
+    if not isinstance(bot.get("ai_errors"), int):
+        bot["ai_errors"] = 0
     recipes = bot.get("recipes")
     if not isinstance(recipes, list):
         bot["recipes"] = []
@@ -1103,6 +1133,13 @@ def _normalize_bot_fields(bot: dict) -> None:
         if isinstance(sched, dict) \
                 and not isinstance(sched.get("enabled"), bool):
             sched["enabled"] = True
+    # (v1.1.25): a schedule whose repeat is not one of daily /
+    # weekdays / weekend reads as daily — so pre-v1.1.25 schedules
+    # keep sending every day, exactly as before.
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict) \
+                and sched.get("repeat") not in SCHEDULE_REPEAT_OPTIONS:
+            sched["repeat"] = "daily"
     # (v1.1.24): fixed story list, messages this month and last
     # month's count. A damaged stories list is reset to empty (only
     # non-empty strings survive); a damaged monthly_msgs (same shape
@@ -1115,6 +1152,15 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["stories"] = [s for s in stories
                           if isinstance(s, str) and s.strip()]
+    # (v1.1.25): fixed riddle list — same shape as stories, so a
+    # damaged riddles list is reset to empty (only non-empty strings
+    # survive) and pre-v1.1.25 bots behave like new ones.
+    riddles = bot.get("riddles")
+    if not isinstance(riddles, list):
+        bot["riddles"] = []
+    else:
+        bot["riddles"] = [r for r in riddles
+                          if isinstance(r, str) and r.strip()]
     monthly = bot.get("monthly_msgs")
     if (not isinstance(monthly, dict)
             or not isinstance(monthly.get("month"), str)
@@ -1762,6 +1808,25 @@ TEMPLATES = {
             "stories": STORIES,
         },
     },
+    "riddle": {
+        "label": "🧩 Riddle Bot",
+        "desc": "Paheliyan aur dimagi sawal wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🧩 Main tumhara riddle bot hoon — paheli sunna ho to /riddle likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🧩 Main tumhara riddle bot hoon — paheli sunna ho to /riddle likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/riddle — aaj ki paheli\n\nKeywords: riddle, paheli, dimagi", "buttons": []},
+                "/riddle": {"text": RIDDLES[0], "buttons": []},
+            },
+            "keywords": {
+                "riddle": "🧩 Paheli sunna hai? /riddle likho — dimagi sawal milega!",
+                "paheli": "🧩 Paheli sunna hai? /riddle likho — ek dimagi paheli suno!",
+                "dimagi": "🧩 Dimagi kasrat karni hai? /riddle likho — paheli milegi!",
+            },
+            "riddles": RIDDLES,
+        },
+    },
 }
 
 
@@ -1800,6 +1865,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /story never answers on a
     # bot that was re-templated away from Story Bot.
     bot["stories"] = list(patch.get("stories", []))
+    # v1.1.25: same for the Riddle template's fixed riddle list —
+    # any other template clears it, so /riddle never answers on a
+    # bot that was re-templated away from Riddle Bot.
+    bot["riddles"] = list(patch.get("riddles", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2838,6 +2907,7 @@ def build_stats_export_text(bot: dict) -> str:
         f"Total messages: {bot.get('msg_count', 0)}",
         f"Total commands: {bot.get('cmd_count', 0)}",
         f"AI replies: {ai_replies_total(bot)}",
+        f"AI errors: {ai_errors_total(bot)}",
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
         # (v1.1.24) Messages this month + last month (IST), and the
@@ -3192,6 +3262,24 @@ def record_ai_reply_count(bot: dict) -> None:
     the bot — this only ticks the counter, like record_bot_message
     ticks msg_count. A damaged stored value restarts at 1."""
     bot["ai_replies"] = ai_replies_total(bot) + 1
+
+
+def ai_errors_total(bot: dict) -> int:
+    """Failed AI-chat calls, all time (v1.1.25): only a child-bot
+    AI call that actually errored and got the fallback reply
+    counts — keywords, commands, AI-off fallback, no-key paths
+    and successful AI replies never count. A damaged stored
+    value reads as 0 — never trusted blindly."""
+    count = bot.get("ai_errors")
+    return count if isinstance(count, int) else 0
+
+
+def record_ai_error_count(bot: dict) -> None:
+    """Count one failed AI-chat call (v1.1.25): the child bot's AI
+    call errored and the fallback reply was sent. The caller saves
+    the bot — this only ticks the counter, like record_ai_reply_count
+    ticks ai_replies. A damaged stored value restarts at 1."""
+    bot["ai_errors"] = ai_errors_total(bot) + 1
 
 
 def ai_daily_limit_reached(bot: dict, user_id: int, now=None) -> bool:
@@ -3661,6 +3749,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
+        f"AI errors: {ai_errors_total(bot)}\n"
         # (v1.1.24) Most-hit keyword, "—" when nothing fired yet.
         f"Top keyword: {top_keyword_text(bot)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -3972,8 +4061,10 @@ def add_bot_schedule(store: Store, bot: dict, time_str: str,
                 + os.urandom(2).hex())
     # v1.1.23: a new schedule starts enabled (active) — the owner
     # can pause it from the Schedules screen.
+    # v1.1.25: a new schedule repeats daily — the owner can switch
+    # it to weekdays/weekend from the Schedules screen.
     scheds.append({"id": sched_id, "time": when, "text": text,
-                   "last_sent": "", "enabled": True})
+                   "last_sent": "", "enabled": True, "repeat": "daily"})
     store.set_bot(bot)
     return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
 
@@ -4019,6 +4110,78 @@ def toggle_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
         f"Schedule pause ho gaya ⏸️ — {when} (IST) pe nahi bhejega.")
 
 
+def schedule_repeat_label(sched: dict) -> str:
+    """The repeat label for one schedule (v1.1.25): Daily (default),
+    Weekdays or Weekend. A schedule without a repeat flag
+    (pre-v1.1.25) or with a damaged value reads as Daily."""
+    key = (sched or {}).get("repeat")
+    return SCHEDULE_REPEAT_OPTIONS.get(key, "Daily")
+
+
+def schedule_repeat_due(sched: dict, now_ist) -> bool:
+    """True when this schedule's repeat allows today (v1.1.25):
+    "daily" fires every day, "weekdays" Mon–Fri IST only,
+    "weekend" Sat–Sun IST only. `now_ist` is an IST datetime.
+    A missing/damaged repeat reads as daily — never blocks."""
+    key = (sched or {}).get("repeat")
+    if key not in SCHEDULE_REPEAT_OPTIONS:
+        return True
+    if key == "daily":
+        return True
+    weekday = now_ist.weekday()  # Mon=0 .. Sun=6
+    if key == "weekdays":
+        return weekday < 5
+    return weekday >= 5
+
+
+def set_bot_schedule_repeat(store: Store, bot: dict, index: int,
+                            repeat: str) -> tuple:
+    """Set one schedule's repeat (v1.1.25): daily / weekdays /
+    weekend. The time, text, last_sent and enabled flag are
+    untouched — only the repeat changes. Returns (ok, message)."""
+    repeat = (repeat or "").strip().lower()
+    if repeat not in SCHEDULE_REPEAT_OPTIONS:
+        return False, "Ye repeat nahi hai — Daily, Weekdays ya Weekend chuno."
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    sched["repeat"] = repeat
+    store.set_bot(bot)
+    return True, (
+        f"Schedule repeat set ho gaya ✅ — "
+        f"{sched.get('time', '?')} (IST) ab "
+        f"{SCHEDULE_REPEAT_OPTIONS[repeat]} bhejega.")
+
+
+def edit_bot_schedule_text(store: Store, bot: dict, index: int,
+                           text: str) -> tuple:
+    """Change ONE schedule's message text (v1.1.25): ≤
+    MAX_SCHEDULE_TEXT_LEN chars, empty rejected — the same
+    validation as schedule add. Only the text changes — time,
+    last_sent, enabled and repeat are untouched.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        return False, "Message khaali hai — kuch likho 🙂"
+    if len(text) > MAX_SCHEDULE_TEXT_LEN:
+        return False, (
+            f"Message bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_SCHEDULE_TEXT_LEN} chars."
+        )
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    sched["text"] = text
+    store.set_bot(bot)
+    return True, "Schedule message badal gaya ✅"
+
+
 def due_schedules(store: Store, now=None) -> list:
     """Which (bot, schedule) pairs are due right now: the schedule's
     HH:MM matches the current IST minute AND it has not already been
@@ -4042,6 +4205,11 @@ def due_schedules(store: Store, now=None) -> list:
             # (v1.1.23) A paused schedule is never due — the owner
             # resumes it from the Schedules screen.
             if sched.get("enabled", True) is False:
+                continue
+            # (v1.1.25) The repeat picker: a "weekdays" schedule
+            # never fires on Sat/Sun, a "weekend" one never on
+            # Mon–Fri — "daily" fires every day, as before.
+            if not schedule_repeat_due(sched, now_ist):
                 continue
             if sched.get("time") == hhmm \
                     and sched.get("last_sent") != today:
@@ -4392,7 +4560,8 @@ async def maybe_send_new_user_alert(client, bot: dict, user_id: int,
 def reset_bot_stats(store: Store, bot: dict) -> str:
     """Reset a child bot's stats only (v1.1.9): msg_count, cmd_count
     and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
-    count goes back to 0 too. (v1.1.24) Monthly counts are NOT
+    count goes back to 0 too. (v1.1.25) The AI-errors count goes
+    back to 0 too. (v1.1.24) Monthly counts are NOT
     reset — same precedent as daily_msgs (daily/weekly/monthly
     buckets roll on their own). Users, keywords, commands,
     schedules and everything else are untouched. Saves and returns
@@ -4401,6 +4570,7 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["cmd_count"] = 0
     bot["cmd_counts"] = {}
     bot["ai_replies"] = 0
+    bot["ai_errors"] = 0
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -4795,6 +4965,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
     list falls through to its /dice command text). (v1.1.21) /quote
     rotates through the bot's fixed quote list the same way (a bot
     without a quote list falls through to its /quote command text).
+    (v1.1.25) /riddle rotates through the bot's fixed riddle list
+    the same way (a bot without a riddle list falls through to its
+    /riddle command text).
     (v1.1.18) /id
     replies with the user's own Telegram id (+ first name when the
     caller passes user_name) for every bot, even with AI off, and is
@@ -4935,6 +5108,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if stories:
                 idx = bot.get("msg_count", 0) % len(stories)
                 return {"text": stories[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/riddle":
+            # v1.1.25: Riddle Bot's /riddle rotates through the
+            # bot's fixed riddle list (by message count — every
+            # /riddle is a message, so consecutive /riddles
+            # differ). A bot with no riddle list falls through to
+            # its /riddle command text.
+            riddles = [r for r in (bot.get("riddles") or [])
+                       if isinstance(r, str) and r.strip()]
+            if riddles:
+                idx = bot.get("msg_count", 0) % len(riddles)
+                return {"text": riddles[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -5968,6 +6153,23 @@ def schedules_kb(bot):
             rows.append([_btn(
                 "📤 Abhi bhejo — " + str(sched.get("time", "?")),
                 f"schednow:{bot['id']}:{i}")])
+            # (v1.1.25) Edit the message text, and pick the repeat:
+            # Daily / Weekdays / Weekend (current one marked ✅).
+            rows.append([_btn(
+                "✏️ Message badlo — " + str(sched.get("time", "?")),
+                f"schededit:{bot['id']}:{i}")])
+            current = schedule_repeat_label(sched)
+            rows.append([
+                _btn(("✅ " if current == "Daily" else "")
+                     + "Daily",
+                     f"schedrep:{bot['id']}:{i}:daily"),
+                _btn(("✅ " if current == "Weekdays" else "")
+                     + "Weekdays",
+                     f"schedrep:{bot['id']}:{i}:weekdays"),
+                _btn(("✅ " if current == "Weekend" else "")
+                     + "Weekend",
+                     f"schedrep:{bot['id']}:{i}:weekend"),
+            ])
     rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
@@ -6373,9 +6575,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         for sched in scheds:
             if isinstance(sched, dict):
                 # (v1.1.23) Each schedule shows its paused/active state.
+                # (v1.1.25) And its repeat (Daily / Weekdays / Weekend).
                 text += (f"• `{sched.get('time')}` — "
                          f"{(sched.get('text') or '')[:80]} "
-                         f"({schedule_state_label(sched)})\n")
+                         f"({schedule_state_label(sched)} · "
+                         f"{schedule_repeat_label(sched)})\n")
         return text, schedules_kb(bot)
     if screen == "botusers":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -6820,9 +7024,11 @@ def get_session(user_id: int) -> dict:
             "nav": NavStack(),
             "mode": "idle",  # idle | desc | building | token | edit |
                              # newkey | aikey | panel_broadcast | panel_prompt
-                             # | welcome | kw_add | sched_add
+                             # | welcome | kw_add | sched_add | sched_edit
                              # | rename | bbc_add (v1.1.7) | aiprompt (v1.1.17)
             "bot_id": None,
+            "sched_idx": None,  # v1.1.25: index of the schedule being
+                                # edited (sched_edit mode)
             "template": None,
             "pending_token": None,
             "pending_name": None,
@@ -6860,6 +7066,21 @@ def _api_config():
     if not api_id or not api_hash:
         raise RuntimeError("API_ID / API_HASH env vars chahiye.")
     return int(api_id), api_hash
+
+
+async def send_typing_action(client, chat_id) -> None:
+    """Show "typing..." in a chat before a child-bot AI call
+    (v1.1.25): the user sees the bot is working on the reply.
+    Best-effort — a missing client/chat id or a failed call is
+    swallowed, so it never blocks or delays the reply. Only the
+    AI-chat path calls this; keywords, commands, AI-off fallback
+    and error-fallback replies never show typing."""
+    if client is None or chat_id is None:
+        return
+    try:
+        await client.send_chat_action(chat_id, "typing")
+    except Exception:
+        pass
 
 
 async def _child_ai_reply(bot: dict, user_text: str, store: Store):
@@ -7154,6 +7375,12 @@ def _register_child_handlers(client: Client, bot_id: str):
             if ai_daily_limit_reached(bot, user.id):
                 await msg.reply_text(AI_DAILY_LIMIT_NOTICE)
                 return
+            # (v1.1.25) Typing indicator before the AI call — DM
+            # and group AI-chat paths only. The chat id is the
+            # group id in a group, the user's id in a DM (a test
+            # fake without a chat falls back to the user id).
+            chat_id = getattr(getattr(msg, "chat", None), "id", None)
+            await send_typing_action(_c, chat_id or user.id)
             reply = await _child_ai_reply(bot, text, store)
             record_ai_reply(bot["id"], user.id)
             if reply:
@@ -7166,6 +7393,11 @@ def _register_child_handlers(client: Client, bot_id: str):
             else:
                 # v1.1.8: AI call failed — the owner's custom fallback
                 # when set, else the default polite line.
+                # (v1.1.25) Count the failed AI call — only this
+                # path (a real AI call that errored, fallback sent)
+                # counts as an AI error.
+                record_ai_error_count(bot)
+                store.set_bot(bot)
                 await msg.reply_text(bot_ai_fallback_text(bot))
             return
         if routed.get("text"):
@@ -8413,6 +8645,47 @@ def register_master_handlers(app: Client):
                         if ok:
                             log_event(store, bot["id"],
                                       f"schedule toggle: {info}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.25: schedule repeat picker -----------------
+            if data.startswith("schedrep:"):
+                parts = data[len("schedrep:"):].rsplit(":", 2)
+                if len(parts) == 3 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        ok, info = set_bot_schedule_repeat(
+                            store, bot, int(parts[1]), parts[2])
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"schedule repeat: {info}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.25: schedule message edit ------------------
+            if data.startswith("schededit:"):
+                parts = data[len("schededit:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        scheds = bot.get("schedules", []) or []
+                        idx = int(parts[1])
+                        if 0 <= idx < len(scheds):
+                            sched = scheds[idx]
+                            sess["mode"] = "sched_edit"
+                            sess["bot_id"] = bot["id"]
+                            sess["sched_idx"] = idx
+                            await query.message.edit_text(
+                                f"✏️ **Schedule {sched.get('time', '?')} "
+                                f"— Message badlo**\n\n"
+                                f"Abhi ka message:\n"
+                                f"{(sched.get('text') or '')[:300]}\n\n"
+                                f"Naya message bhejo (max "
+                                f"{MAX_SCHEDULE_TEXT_LEN} chars). "
+                                "Time, repeat aur pause state waise hi "
+                                "rahenge.",
+                                reply_markup=InlineKeyboardMarkup(
+                                    [[_back_btn()]]),
+                            )
+                            return
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.24: "Abhi bhejo" — send one schedule now -----
@@ -9848,6 +10121,45 @@ def register_master_handlers(app: Client):
                 f"✅ {info}\n\n⏰ **{bot['name']} — Schedules** "
                 f"({len(scheds)}/{MAX_SCHEDULES_PER_BOT}):\n{listing}",
                 reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "sched_edit":
+            # v1.1.25: change ONE schedule's message text. Only the
+            # text changes — time, last_sent, enabled and repeat
+            # stay untouched. The list re-renders after save.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            idx = sess.get("sched_idx")
+            if not bot or not isinstance(idx, int):
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = edit_bot_schedule_text(store, bot, idx, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            scheds = bot.get("schedules", []) or []
+            when = (scheds[idx].get("time", "?")
+                    if 0 <= idx < len(scheds)
+                    and isinstance(scheds[idx], dict) else "?")
+            log_event(store, bot["id"],
+                      f"schedule message badla: {when}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["sched_idx"] = None
+            listing = "\n".join(
+                f"• `{s.get('time')}` — {(s.get('text') or '')[:80]} "
+                f"({schedule_state_label(s)} · "
+                f"{schedule_repeat_label(s)})"
+                for s in scheds if isinstance(s, dict)
+            ) or "Koi schedule nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n⏰ **{bot['name']} — Schedules** "
+                f"({len(scheds)}/{MAX_SCHEDULES_PER_BOT}):\n{listing}",
+                reply_markup=schedules_kb(bot),
             )
             return
         if mode == "cmd_add":

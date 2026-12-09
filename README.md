@@ -1,7 +1,51 @@
-# Bot Creater v1.1.24 🤖
+# Bot Creater v1.1.25 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.25 — Riddle Bot template, Stats AI errors, schedule repeat picker, schedule message edit, child-bot typing indicator (2026-12-09)
+
+Cycle 21 of the 30-min improvement loop.
+
+- **🧩 New template: Riddle Bot** — New Bot picker me unneesvaan
+  template. Paheliyan sunane wala welcome, keywords (`riddle`,
+  `paheli`, `dimagi` — har ek pe chhoti Hinglish reply) aur `/riddle`
+  command jo 5 fixed paheliyon me se ek dikhata hai — har /riddle pe
+  agli paheli (message count se rotate, Story Bot ke /story ki
+  tarah). AI chat OFF rehta hai — ye template Story/Recipe/Fact/
+  Quote/Joke/Shayari/Study/Music/Game/News/Dice/Poll template ki
+  tarah fixed replies se chalta hai. Doosra template lagane pe
+  riddles clear ho jate hain, to /riddle galat bot pe kabhi nahi
+  chalta. Purane bots ke liye backfill `[]` hota hai; export/import
+  me round-trip karta hai.
+- **📊 Stats — AI errors** — Stats screen pe nayi line
+  "AI errors: N": sirf tab gina jata hai jab child bot ki AI-chat
+  call sach me fail hoti hai aur fallback reply bheja jata hai.
+  Keywords, commands, AI-off fallback, no-key path aur successful
+  AI replies kabhi nahi gine jate. Ye line stats export file me bhi
+  aati hai, aur Reset stats ise 0 kar deta hai. Purane bots ke liye
+  backfill 0 hota hai; export/import me round-trip karta hai.
+- **⏰ Schedule repeat picker** — My Bots → Schedule me har schedule
+  ke saath ab Daily / Weekdays / Weekend picker hai (current choice
+  pe ✅): "Weekdays" wala schedule sirf Mon–Fri (IST) bhejta hai,
+  "Weekend" wala sirf Sat–Sun, "Daily" roz — jo pehle ka default
+  tha. Send-once-per-day logic waisa hi hai; paused schedules ab bhi
+  skip hote hain, aur "Abhi bhejo" repeat ko ignore karta hai (jaise
+  wo enabled/last_sent ko ignore karta hai). Naye schedules Daily se
+  shuru hote hain; purane schedules ke liye backfill `daily` hota
+  hai; export/import me round-trip karta hai.
+- **✏️ Schedule message edit** — My Bots → Schedule me har schedule
+  ke saath ab "✏️ Message badlo" button hai: naya message ≤ 300
+  chars (khaali ya bahut lamba reject hota hai — wahi validation jo
+  schedule add me hai). Sirf message text badalta hai — time,
+  last_sent, enabled aur repeat waise hi rehte hain. Save karne pe
+  list dobara render hoti hai.
+- **💬 Child-bot typing indicator** — Child bot ab AI-chat reply se
+  pehle "typing..." dikhata hai (DM aur group AI-chat paths dono
+  me): user ko dikhta hai ki bot jawab likh raha hai. Keywords,
+  custom commands, AI-off fallback aur error-fallback replies pe
+  typing nahi aata. Typing best-effort hai — fail ho jaye to bhi
+  reply kabhi nahi rukta.
 
 ## v1.1.24 — Story Bot template, Stats messages this month, schedule "Abhi bhejo", owner broadcast templates, Stats top keyword (2026-12-09)
 
@@ -976,7 +1020,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**603 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**754 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,

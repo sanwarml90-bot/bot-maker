@@ -1686,9 +1686,15 @@ class _FakeClient:
 
     def __init__(self):
         self.sent = []  # [(user_id, text)]
+        self.actions = []  # [(chat_id, action)] — send_chat_action calls
 
     async def send_message(self, user_id, text, **_kw):
         self.sent.append((user_id, text))
+        return None
+
+    async def send_chat_action(self, chat_id, action, **_kw):
+        # (v1.1.25) Typing indicator stub for the child AI-chat path.
+        self.actions.append((chat_id, action))
         return None
 
 
@@ -2677,6 +2683,7 @@ class _FakeMasterClient:
     def __init__(self, fail_uids=()):
         self.documents = []  # [(user_id, path, caption)]
         self.sent = []       # [(user_id, text)]
+        self.actions = []    # [(chat_id, action)] — send_chat_action calls
         self.fail_uids = set(fail_uids)
 
     async def send_document(self, uid, path, caption=None, **_kw):
@@ -2686,6 +2693,11 @@ class _FakeMasterClient:
         if uid in self.fail_uids:
             raise RuntimeError("send fail")
         self.sent.append((uid, text))
+
+    async def send_chat_action(self, chat_id, action, **_kw):
+        # (v1.1.25) Typing indicator stub for the child AI-chat path.
+        self.actions.append((chat_id, action))
+        return None
 
 
 class TestV117Helpers(unittest.TestCase):
@@ -8396,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 18)
+        self.assertEqual(len(bm.TEMPLATES), 19)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8704,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 18)
+        self.assertEqual(len(bm.TEMPLATES), 19)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9862,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 18)
+        self.assertEqual(len(bm.TEMPLATES), 19)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10299,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 18)
+        self.assertEqual(len(bm.TEMPLATES), 19)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10728,7 +10740,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 18)
+        self.assertEqual(len(bm.TEMPLATES), 19)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11337,7 +11349,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 18)
+        self.assertEqual(len(bm.TEMPLATES), 19)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11749,6 +11761,551 @@ class TestV1124BroadcastTemplatesFlow(unittest.IsolatedAsyncioTestCase):
             # Saving the same draft again is a duplicate.
             q2 = await h.callback("bc_tpl_save")
             self.assertIn("pehle se save hai", q2.message.edited[-1][0])
+
+
+class TestV1125(unittest.TestCase):
+    """v1.1.25: Riddle Bot template, Stats AI errors, schedule repeat
+    picker, schedule message edit, child-bot typing indicator."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Riddle Bot template -------------------------------------
+    def test_riddle_template_is_19th(self):
+        self.assertEqual(len(bm.TEMPLATES), 19)
+        tpl = bm.TEMPLATES["riddle"]
+        self.assertEqual(tpl["label"], "🧩 Riddle Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"riddle", "paheli", "dimagi"})
+        self.assertIn("/riddle", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["riddles"]), 5)
+
+    def test_apply_riddle_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "riddle"))
+        self.assertEqual(self.bot["riddles"], bm.RIDDLES)
+        self.assertEqual(self.bot["commands"]["/riddle"]["text"],
+                         bm.RIDDLES[0])
+        self.assertEqual(self.bot["keywords"]["paheli"],
+                         "🧩 Paheli sunna hai? /riddle likho — ek dimagi paheli suno!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_riddles(self):
+        bm.apply_template(self.bot, "riddle")
+        self.assertEqual(len(self.bot["riddles"]), 5)
+        bm.apply_template(self.bot, "story")
+        self.assertEqual(self.bot["riddles"], [])
+        self.assertEqual(len(self.bot["stories"]), 5)
+
+    def test_riddle_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "riddle")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/riddle", 555)["text"],
+            bm.RIDDLES[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/riddle", 555)["text"],
+            bm.RIDDLES[1])
+        # Wraps around after the 5th riddle.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/riddle", 555)["text"],
+            bm.RIDDLES[0])
+
+    def test_riddle_falls_through_without_list(self):
+        self.bot["commands"]["/riddle"] = {
+            "text": "Fixed paheli yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/riddle", 555)
+        self.assertEqual(r["text"], "Fixed paheli yahan")
+
+    def test_riddle_keywords_route(self):
+        bm.apply_template(self.bot, "riddle")
+        r = bm.route_child_message(self.bot, "paheli sunao", 555)
+        self.assertIn("/riddle", r["text"])
+        r = bm.route_child_message(self.bot, "dimagi", 555)
+        self.assertIn("/riddle", r["text"])
+
+    def test_riddle_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("riddles", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["riddles"], [])
+        # A damaged riddles value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["riddles"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["riddles"], [])
+
+    def test_riddle_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "riddle")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["riddles"], bm.RIDDLES)
+
+    # -- (b) Stats — AI errors count ---------------------------------
+    def test_ai_errors_total_and_record(self):
+        self.assertEqual(bm.ai_errors_total(self.bot), 0)
+        bm.record_ai_error_count(self.bot)
+        bm.record_ai_error_count(self.bot)
+        self.assertEqual(bm.ai_errors_total(self.bot), 2)
+        # A damaged stored value reads as 0, then restarts at 1.
+        self.bot["ai_errors"] = "nope"
+        self.assertEqual(bm.ai_errors_total(self.bot), 0)
+        bm.record_ai_error_count(self.bot)
+        self.assertEqual(self.bot["ai_errors"], 1)
+
+    def test_stats_screen_and_export_show_ai_errors(self):
+        self.bot["ai_replies"] = 3
+        self.bot["ai_errors"] = 2
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("AI replies: 3", text)
+        self.assertIn("AI errors: 2", text)
+        export = bm.build_stats_export_text(self.bot)
+        self.assertIn("AI replies: 3", export)
+        self.assertIn("AI errors: 2", export)
+
+    def test_reset_stats_zeroes_ai_errors(self):
+        self.bot["ai_replies"] = 5
+        self.bot["ai_errors"] = 4
+        self.bot["msg_count"] = 9
+        bm.reset_bot_stats(self.store, self.bot)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["ai_errors"], 0)
+        self.assertEqual(got["ai_replies"], 0)
+        self.assertEqual(got["msg_count"], 0)
+
+    def test_ai_errors_backfill_and_roundtrip(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("ai_errors", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["ai_errors"], 0)
+        # Round-trip keeps a real count.
+        self.bot["ai_errors"] = 7
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_errors"], 7)
+
+    # -- (c) Schedule repeat picker ----------------------------------
+    def test_new_schedule_defaults_daily(self):
+        ok, _ = bm.add_bot_schedule(self.store, self.bot,
+                                    "09:30", "Good morning!")
+        self.assertTrue(ok)
+        sched = self.bot["schedules"][0]
+        self.assertEqual(sched["repeat"], "daily")
+        self.assertEqual(bm.schedule_repeat_label(sched), "Daily")
+
+    def test_set_schedule_repeat_ok_and_bad(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        ok, info = bm.set_bot_schedule_repeat(
+            self.store, self.bot, 0, "weekend")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["schedules"][0]["repeat"], "weekend")
+        self.assertEqual(
+            bm.schedule_repeat_label(self.bot["schedules"][0]),
+            "Weekend")
+        # Unknown repeat + bad index are rejected, value untouched.
+        ok, _ = bm.set_bot_schedule_repeat(
+            self.store, self.bot, 0, "monthly")
+        self.assertFalse(ok)
+        ok, _ = bm.set_bot_schedule_repeat(
+            self.store, self.bot, 5, "weekdays")
+        self.assertFalse(ok)
+        self.assertEqual(self.bot["schedules"][0]["repeat"], "weekend")
+        # Weekdays label too.
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        self.assertEqual(
+            bm.schedule_repeat_label(self.bot["schedules"][0]),
+            "Weekdays")
+
+    def test_repeat_due_weekdays_and_weekend(self):
+        # 2026-12-07 is a Monday, 2026-12-12 a Saturday, 2026-12-13
+        # a Sunday. All at 09:30 IST (04:00 UTC).
+        monday = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+        saturday = datetime(2026, 12, 12, 4, 0, tzinfo=timezone.utc)
+        sunday = datetime(2026, 12, 13, 4, 0, tzinfo=timezone.utc)
+        self.assertTrue(bm.schedule_repeat_due(
+            {"repeat": "daily"}, monday.astimezone(bm.IST)))
+        self.assertTrue(bm.schedule_repeat_due(
+            {"repeat": "weekdays"}, monday.astimezone(bm.IST)))
+        self.assertFalse(bm.schedule_repeat_due(
+            {"repeat": "weekend"}, monday.astimezone(bm.IST)))
+        self.assertFalse(bm.schedule_repeat_due(
+            {"repeat": "weekdays"}, saturday.astimezone(bm.IST)))
+        self.assertTrue(bm.schedule_repeat_due(
+            {"repeat": "weekend"}, saturday.astimezone(bm.IST)))
+        self.assertFalse(bm.schedule_repeat_due(
+            {"repeat": "weekdays"}, sunday.astimezone(bm.IST)))
+        self.assertTrue(bm.schedule_repeat_due(
+            {"repeat": "weekend"}, sunday.astimezone(bm.IST)))
+        # Missing / damaged repeat reads as daily — never blocks.
+        self.assertTrue(bm.schedule_repeat_due(
+            {}, monday.astimezone(bm.IST)))
+        self.assertTrue(bm.schedule_repeat_due(
+            {"repeat": "monthly"}, saturday.astimezone(bm.IST)))
+
+    def test_due_schedules_honour_repeat(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Daily msg")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Weekday msg")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Weekend msg")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 1, "weekdays")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 2, "weekend")
+        monday = datetime(2026, 12, 7, 4, 0, tzinfo=timezone.utc)
+        saturday = datetime(2026, 12, 12, 4, 0, tzinfo=timezone.utc)
+        due_mon = [s["text"] for _b, s in
+                   bm.due_schedules(self.store, monday)]
+        self.assertEqual(due_mon, ["Daily msg", "Weekday msg"])
+        due_sat = [s["text"] for _b, s in
+                   bm.due_schedules(self.store, saturday)]
+        self.assertEqual(due_sat, ["Daily msg", "Weekend msg"])
+
+    def test_schedule_repeat_backfill_and_roundtrip(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["schedules"][0]["repeat"], "weekdays")
+        # A schedule without a repeat flag backfills to daily.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["schedules"][0].pop("repeat", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["schedules"][0]["repeat"], "daily")
+        # A damaged repeat backfills to daily too.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["schedules"][0]["repeat"] = "monthly"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["schedules"][0]["repeat"], "daily")
+
+    def test_schedules_screen_and_kb_show_repeat_and_edit(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekend")
+        nav = bm.NavStack()
+        nav.push("schedules", bot_id=self.bot["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Weekend", text)
+        self.assertIn("▶️ active", text)
+        cbs = _kb_callbacks(kb)
+        self.assertIn(f"schededit:{self.bot['id']}:0", cbs)
+        self.assertIn(f"schedrep:{self.bot['id']}:0:daily", cbs)
+        self.assertIn(f"schedrep:{self.bot['id']}:0:weekdays", cbs)
+        self.assertIn(f"schedrep:{self.bot['id']}:0:weekend", cbs)
+
+    # -- (d) Schedule message edit -----------------------------------
+    def test_edit_schedule_text_ok_and_validation(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Purana")
+        ok, info = bm.edit_bot_schedule_text(
+            self.store, self.bot, 0, "Naya message!")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["schedules"][0]["text"], "Naya message!")
+        # Empty + too-long are rejected, text untouched.
+        ok, _ = bm.edit_bot_schedule_text(self.store, self.bot, 0, "   ")
+        self.assertFalse(ok)
+        ok, msg = bm.edit_bot_schedule_text(
+            self.store, self.bot, 0, "x" * (bm.MAX_SCHEDULE_TEXT_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn(str(bm.MAX_SCHEDULE_TEXT_LEN), msg)
+        ok, _ = bm.edit_bot_schedule_text(self.store, self.bot, 5, "Hi")
+        self.assertFalse(ok)
+        self.assertEqual(self.bot["schedules"][0]["text"], "Naya message!")
+
+    def test_edit_keeps_time_last_sent_enabled_repeat(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Purana")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        bm.toggle_bot_schedule(self.store, self.bot, 0)  # pause
+        self.bot["schedules"][0]["last_sent"] = "2026-12-09"
+        ok, _ = bm.edit_bot_schedule_text(
+            self.store, self.bot, 0, "Naya message!")
+        self.assertTrue(ok)
+        sched = self.bot["schedules"][0]
+        self.assertEqual(sched["text"], "Naya message!")
+        self.assertEqual(sched["time"], "09:30")
+        self.assertEqual(sched["last_sent"], "2026-12-09")
+        self.assertFalse(sched["enabled"])
+        self.assertEqual(sched["repeat"], "weekdays")
+
+
+class TestV1125ScheduleRepeatFlow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.25 (c): the repeat picker on the Schedules screen —
+    tap Weekdays, it sticks and the screen shows it."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.add_bot_schedule(self.store, self.bot,
+                            "09:30", "Good morning!")
+        self.store.set_bot(self.bot)
+
+    async def test_repeat_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"sched:{self.bot['id']}")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Daily", text)
+            cbs = _kb_callbacks(kb)
+            self.assertIn(f"schedrep:{self.bot['id']}:0:weekdays", cbs)
+            # Tap Weekdays — saved, screen re-renders with it.
+            q2 = await h.callback(f"schedrep:{self.bot['id']}:0:weekdays")
+            text2, _kb2 = q2.message.edited[-1]
+            self.assertIn("Weekdays", text2)
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["repeat"], "weekdays")
+            # Tap Weekend — switches again, Daily back is possible.
+            q3 = await h.callback(f"schedrep:{self.bot['id']}:0:weekend")
+            self.assertIn("Weekend", q3.message.edited[-1][0])
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["repeat"], "weekend")
+
+
+class TestV1125ScheduleEditFlow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.25 (d): the ✏️ button per schedule opens the edit flow —
+    new text saves, only the text changes, list re-renders."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.add_bot_schedule(self.store, self.bot,
+                            "09:30", "Purana message")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        self.store.set_bot(self.bot)
+
+    async def test_schedule_edit_flow(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"sched:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"schededit:{self.bot['id']}:0", cbs)
+            # Tap ✏️ — edit prompt shows the current message.
+            q2 = await h.callback(f"schededit:{self.bot['id']}:0")
+            self.assertEqual(h.sess()["mode"], "sched_edit")
+            self.assertEqual(h.sess()["sched_idx"], 0)
+            self.assertIn("Purana message", q2.message.edited[-1][0])
+            # Too-long text is rejected, mode stays for a retry.
+            msg = await h.text("x" * (bm.MAX_SCHEDULE_TEXT_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "sched_edit")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["text"], "Purana message")
+            # A good edit saves and the list re-renders.
+            msg2 = await h.text("Naya subah wala message! 🌞")
+            self.assertTrue(any("Schedule message badal gaya" in t
+                                for t, _ in msg2.replied))
+            self.assertEqual(h.sess()["mode"], "idle")
+            sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+            self.assertEqual(sched["text"], "Naya subah wala message! 🌞")
+            # Time, repeat and enabled are untouched.
+            self.assertEqual(sched["time"], "09:30")
+            self.assertEqual(sched["repeat"], "weekdays")
+            self.assertTrue(sched["enabled"])
+            self.assertEqual(sched["last_sent"], "")
+            # The reply re-renders the list with the new text.
+            self.assertTrue(any("Naya subah wala message!" in t
+                                for t, _ in msg2.replied))
+
+
+class TestV1125ChildTyping(unittest.IsolatedAsyncioTestCase):
+    """v1.1.25 (e): the child bot shows typing before an AI-chat call
+    (DM + group), never for keywords/commands/fallbacks, and a
+    typing failure never blocks the reply. An AI error also counts
+    in ai_errors (feature b, end-to-end here)."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        self._old_ai_reply = bm._child_ai_reply
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        bm._AI_DAILY_COUNTS.clear()
+        self.master = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.master
+        self.client = _FakeClient()
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+        bm._child_ai_reply = self._old_ai_reply
+        bm._AI_DAILY_COUNTS.clear()
+
+    async def _route(self):
+        app = Client("t-child-v1125", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChat:
+        def __init__(self, cid, ctype):
+            self.id = cid
+            self.type = ctype
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, chat=None):
+            self.from_user = TestV1125ChildTyping._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.chat = chat
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    def _ai_errors(self):
+        return self.store.get_bot(self.bot["id"]).get("ai_errors", 0)
+
+    async def test_typing_sent_before_successful_ai_reply(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(self.client, msg)
+        self.assertIn("AI jawab 🙂", msg.replied)
+        self.assertEqual(self.client.actions, [(555, "typing")])
+
+    async def test_typing_sent_in_group_ai_chat(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return "Group AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal group",
+            chat=self._FakeChat(-100123, "group"))
+        await route(self.client, msg)
+        self.assertIn("Group AI jawab 🙂", msg.replied)
+        # Typing goes to the GROUP chat id, not the user id.
+        self.assertEqual(self.client.actions, [(-100123, "typing")])
+
+    async def test_typing_sent_and_error_counted_when_ai_fails(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return None  # AI call failed
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(self.client, msg)
+        self.assertIn(bm.AI_OFF_FALLBACK, msg.replied)
+        self.assertEqual(self.client.actions, [(555, "typing")])
+        self.assertEqual(self._ai_errors(), 1)
+
+    async def test_no_typing_for_keyword_command_ai_off_no_key(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        # Keyword reply: no typing, no AI call.
+        msg = self._FakeChildMsg(
+            555, "Rahul", "hi there",
+            chat=self._FakeChat(555, "private"))
+        await route(self.client, msg)
+        self.assertIn("Hiee! 🙂", msg.replied)
+        self.assertEqual(self.client.actions, [])
+        # Command reply: no typing.
+        msg = self._FakeChildMsg(
+            555, "Rahul", "/start",
+            chat=self._FakeChat(555, "private"))
+        await route(self.client, msg)
+        self.assertEqual(self.client.actions, [])
+        # AI-off fallback: no typing.
+        bm.set_bot_ai_enabled(self.store, self.bot, False)
+        msg = self._FakeChildMsg(
+            555, "Rahul", "koi sawal",
+            chat=self._FakeChat(555, "private"))
+        await route(self.client, msg)
+        self.assertIn(bm.AI_OFF_FALLBACK, msg.replied)
+        self.assertEqual(self.client.actions, [])
+        # No per-bot key: no typing, no AI call, no error count.
+        bm.set_bot_ai_enabled(self.store, self.bot, True)
+        self.bot["ai_keys"] = {}
+        self.store.set_bot(self.bot)
+        msg = self._FakeChildMsg(
+            111, "Owner", "sawal 1",
+            chat=self._FakeChat(111, "private"))
+        await route(self.client, msg)
+        self.assertEqual(self.client.actions, [])
+        self.assertEqual(self._ai_errors(), 0)
+
+    async def test_typing_failure_never_blocks_reply(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+
+        class _FailingClient(_FakeClient):
+            async def send_chat_action(self, chat_id, action, **_kw):
+                raise RuntimeError("typing failed")
+
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(_FailingClient(), msg)
+        self.assertIn("AI jawab 🙂", msg.replied)
 
 
 if __name__ == "__main__":
