@@ -7381,5 +7381,577 @@ class TestV1115Flows(unittest.IsolatedAsyncioTestCase):
                                 for t, _ in q.answered))
 
 
+# v1.1.16 — Game Bot template, weekly messages stat, per-bot
+# broadcast history, per-bot daily AI limit per user, per-bot
+# remove user.
+class TestV1116Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm._AI_DAILY_COUNTS.clear()
+
+    def tearDown(self):
+        bm._AI_DAILY_COUNTS.clear()
+
+    def test_new_bot_has_v1116_defaults(self):
+        self.assertEqual(self.bot.get("dice"), [])
+        self.assertEqual(self.bot.get("broadcast_history"), [])
+        self.assertEqual(self.bot.get("daily_ai_limit"), 0)
+        weekly = self.bot.get("weekly_msgs")
+        self.assertEqual(weekly["week_start"], bm.monday_ist_str())
+        self.assertEqual(weekly["count"], 0)
+
+    def test_game_template_in_picker_and_builds(self):
+        self.assertIn("game", bm.TEMPLATES)
+        self.assertIn("🎲", bm.TEMPLATES["game"]["label"])
+        ok = bm.apply_template(self.bot, "game")
+        self.assertTrue(ok)
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("game bot", self.bot["welcome"])
+        self.assertEqual(set(self.bot["keywords"]),
+                         {"game", "khelo", "dice", "coin"})
+        self.assertIn("/dice", self.bot["commands"])
+        self.assertEqual(self.bot["dice"], bm.DICES)
+        # Re-templating away clears the dice faces (like jokes).
+        bm.apply_template(self.bot, "music")
+        self.assertEqual(self.bot["dice"], [])
+
+    def test_monday_ist_str(self):
+        monday = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+        sunday = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+        next_monday = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+        self.assertEqual(bm.monday_ist_str(monday), "2026-12-07")
+        self.assertEqual(bm.monday_ist_str(sunday), "2026-12-07")
+        self.assertEqual(bm.monday_ist_str(next_monday), "2026-12-14")
+        # Sunday 23:30 UTC is already Monday 05:00 IST.
+        late_sunday = datetime(2026, 12, 13, 23, 30, tzinfo=timezone.utc)
+        self.assertEqual(bm.monday_ist_str(late_sunday), "2026-12-14")
+
+    def test_weekly_msgs_counts_and_rolls_over(self):
+        monday = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+        sunday = datetime(2026, 12, 13, 10, 0, tzinfo=timezone.utc)
+        next_monday = datetime(2026, 12, 14, 10, 0, tzinfo=timezone.utc)
+        bm.record_weekly_msg(self.bot, now=monday)
+        bm.record_weekly_msg(self.bot, now=monday)
+        self.assertEqual(self.bot["weekly_msgs"],
+                         {"week_start": "2026-12-07", "count": 2})
+        # Same week (Sunday) keeps counting.
+        bm.record_weekly_msg(self.bot, now=sunday)
+        self.assertEqual(bm.weekly_msgs_count(self.bot, now=sunday), 3)
+        # Another week reads as 0 until its first message rolls over.
+        self.assertEqual(bm.weekly_msgs_count(self.bot, now=next_monday),
+                         0)
+        bm.record_weekly_msg(self.bot, now=next_monday)
+        self.assertEqual(self.bot["weekly_msgs"],
+                         {"week_start": "2026-12-14", "count": 1})
+
+    def test_record_bot_broadcast_caps_at_5(self):
+        for sent in range(7):
+            bm.record_bot_broadcast(self.bot, sent)
+        history = self.bot["broadcast_history"]
+        self.assertEqual(len(history), 5)
+        self.assertEqual([h["sent"] for h in history], [2, 3, 4, 5, 6])
+        self.assertIn("IST", history[-1]["time"])
+
+    def test_bot_broadcast_history_text_empty_and_filled(self):
+        self.assertIn("abhi koi nahi",
+                      bm.bot_broadcast_history_text(self.bot))
+        bm.record_bot_broadcast(self.bot, 3)
+        bm.record_bot_broadcast(self.bot, 5)
+        text = bm.bot_broadcast_history_text(self.bot)
+        self.assertIn("Pichle broadcasts", text)
+        self.assertIn("3 users", text)
+        self.assertIn("5 users", text)
+        # Newest first: the 5-user entry comes before the 3-user one.
+        self.assertLess(text.index("5 users"), text.index("3 users"))
+
+    def test_daily_ai_limit_labels_and_set(self):
+        self.assertEqual(bm.daily_ai_limit_label(self.bot), "Off")
+        ok, info = bm.set_bot_ai_daily_limit(self.store, self.bot, 25)
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["daily_ai_limit"], 25)
+        self.assertEqual(bm.daily_ai_limit_label(self.bot), "25 / din")
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["daily_ai_limit"], 25)
+        ok, _info = bm.set_bot_ai_daily_limit(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(bm.daily_ai_limit_label(self.bot), "Off")
+        ok, _info = bm.set_bot_ai_daily_limit(self.store, self.bot, 99)
+        self.assertFalse(ok)
+        self.assertEqual(self.bot["daily_ai_limit"], 0)
+        ok, _info = bm.set_bot_ai_daily_limit(self.store, self.bot, "x")
+        self.assertFalse(ok)
+
+    def test_ai_daily_counts_in_memory_and_reset(self):
+        self.assertEqual(bm.ai_daily_count(self.bot["id"], 555), 0)
+        self.assertFalse(bm.ai_daily_limit_reached(self.bot, 555))
+        bm.set_bot_ai_daily_limit(self.store, self.bot, 10)
+        self.assertFalse(bm.ai_daily_limit_reached(self.bot, 555))
+        bm.record_ai_reply(self.bot["id"], 555)
+        bm.record_ai_reply(self.bot["id"], 555)
+        self.assertEqual(bm.ai_daily_count(self.bot["id"], 555), 2)
+        self.assertFalse(bm.ai_daily_limit_reached(self.bot, 555))
+        # Another user is counted separately.
+        self.assertEqual(bm.ai_daily_count(self.bot["id"], 777), 0)
+        # The limit is reached at exactly the limit.
+        for _ in range(8):
+            bm.record_ai_reply(self.bot["id"], 555)
+        self.assertEqual(bm.ai_daily_count(self.bot["id"], 555), 10)
+        self.assertTrue(bm.ai_daily_limit_reached(self.bot, 555))
+        self.assertFalse(bm.ai_daily_limit_reached(self.bot, 777))
+        # Next day the count reads 0 (per-day key).
+        tomorrow = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        today = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_ai_reply(self.bot["id"], 555, now=today)
+        self.assertEqual(
+            bm.ai_daily_count(self.bot["id"], 555, now=today), 11)
+        self.assertEqual(
+            bm.ai_daily_count(self.bot["id"], 555, now=tomorrow), 0)
+        self.assertFalse(
+            bm.ai_daily_limit_reached(self.bot, 555, now=tomorrow))
+        # Restart = fresh process = empty in-memory counts.
+        bm._AI_DAILY_COUNTS.clear()
+        self.assertEqual(bm.ai_daily_count(self.bot["id"], 555), 0)
+
+    def test_remove_bot_user(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Neha")
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 777)
+        bm.set_bot_user_blocked(self.store, self.bot, 777, True)
+        self.bot["msg_count"] = 5
+        self.store.set_bot(self.bot)
+        ok, info = bm.remove_bot_user(self.store, self.bot, 555)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(bm.bot_user_ids(got), [777])
+        self.assertEqual(got["user_msgs"], {"777": 1})
+        self.assertEqual(got["blocked_ids"], [777])
+        # Stats totals are NOT changed.
+        self.assertEqual(got["msg_count"], 5)
+        # A blocked user is removed from the block list too.
+        ok, _info = bm.remove_bot_user(self.store, self.bot, 777)
+        self.assertTrue(ok)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["blocked_ids"], [])
+        self.assertEqual(got["users"], [])
+        # Unknown user / owner cannot be removed.
+        ok, _info = bm.remove_bot_user(self.store, self.bot, 999)
+        self.assertFalse(ok)
+        bm.record_bot_user(self.bot, 111, "Owner")
+        ok, info = bm.remove_bot_user(self.store, self.bot, 111)
+        self.assertFalse(ok)
+        self.assertIn("owner", info.lower())
+        self.assertIn(111, bm.bot_user_ids(
+            self.store.get_bot(self.bot["id"])))
+
+    def test_normalize_backfills_v1116_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        for field in ("weekly_msgs", "broadcast_history",
+                      "daily_ai_limit", "dice"):
+            b.pop(field, None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["weekly_msgs"]["week_start"],
+                         bm.monday_ist_str())
+        self.assertEqual(got["weekly_msgs"]["count"], 0)
+        self.assertEqual(got["broadcast_history"], [])
+        self.assertEqual(got["daily_ai_limit"], 0)
+        self.assertEqual(got["dice"], [])
+        # Damaged values are reset, not trusted.
+        self.bot["weekly_msgs"] = "junk"
+        self.bot["broadcast_history"] = "junk"
+        self.bot["daily_ai_limit"] = 99
+        self.bot["dice"] = "junk"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["weekly_msgs"]["count"], 0)
+        self.assertEqual(self.bot["broadcast_history"], [])
+        self.assertEqual(self.bot["daily_ai_limit"], 0)
+        self.assertEqual(self.bot["dice"], [])
+        self.bot["weekly_msgs"] = {"week_start": "not-a-date",
+                                   "count": 3}
+        self.bot["broadcast_history"] = [{"time": "t", "sent": 1},
+                                         "junk"]
+        self.bot["dice"] = ["🎲 1", 42, "  "]
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["weekly_msgs"]["count"], 0)
+        self.assertEqual(self.bot["broadcast_history"],
+                         [{"time": "t", "sent": 1}])
+        self.assertEqual(self.bot["dice"], ["🎲 1"])
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.apply_template(self.bot, "game")
+        bm.record_weekly_msg(self.bot)
+        bm.record_weekly_msg(self.bot)
+        bm.record_bot_broadcast(self.bot, 4)
+        bm.set_bot_ai_daily_limit(self.store, self.bot, 25)
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["weekly_msgs"]["count"], 2)
+        self.assertEqual(exp_bot["weekly_msgs"]["week_start"],
+                         bm.monday_ist_str())
+        self.assertEqual(len(exp_bot["broadcast_history"]), 1)
+        self.assertEqual(exp_bot["broadcast_history"][0]["sent"], 4)
+        self.assertEqual(exp_bot["daily_ai_limit"], 25)
+        self.assertEqual(exp_bot["dice"], bm.DICES)
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["weekly_msgs"]["count"], 2)
+        self.assertEqual(got["broadcast_history"][0]["sent"], 4)
+        self.assertEqual(got["daily_ai_limit"], 25)
+        self.assertEqual(got["dice"], bm.DICES)
+
+
+class TestV1116Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = False
+        self.store.set_bot(self.bot)
+
+    def test_dice_rotates_by_message_count(self):
+        bm.apply_template(self.bot, "game")
+        n = len(bm.DICES)
+        for count in range(n + 1):
+            self.bot["msg_count"] = count
+            routed = bm.route_child_message(self.bot, "/dice", 555)
+            self.assertEqual(routed["text"], bm.DICES[count % n])
+            self.assertFalse(routed["ai"])
+
+    def test_dice_falls_back_without_dice_list(self):
+        # A bot with a /dice command but no dice list still answers.
+        self.bot["commands"]["/dice"] = {"text": "Fixed dice 🙂",
+                                         "buttons": []}
+        routed = bm.route_child_message(self.bot, "/dice", 555)
+        self.assertEqual(routed["text"], "Fixed dice 🙂")
+        # An owner-added custom /dice works on a bot without dice.
+        self.bot["custom_commands"] = {"/dice": "Custom dice 😄"}
+        del self.bot["commands"]["/dice"]
+        routed = bm.route_child_message(self.bot, "/dice", 555)
+        self.assertEqual(routed["text"], "Custom dice 😄")
+
+    def test_game_keywords(self):
+        bm.apply_template(self.bot, "game")
+        for word in ("game", "khelo", "dice", "coin"):
+            routed = bm.route_child_message(self.bot, word, 555)
+            self.assertFalse(routed["ai"])
+            self.assertTrue(routed["text"])
+        self.assertIn("/dice", bm.route_child_message(
+            self.bot, "game", 555)["text"])
+
+    def test_stats_text_shows_weekly_msgs(self):
+        bm.record_weekly_msg(self.bot)
+        bm.record_weekly_msg(self.bot)
+        self.assertIn("Is hafte: 2 msgs",
+                      bm.bot_detail_stats_text(self.bot))
+        # A bot without the field (pre-v1.1.16) reads as 0.
+        self.bot.pop("weekly_msgs", None)
+        self.assertIn("Is hafte: 0 msgs",
+                      bm.bot_detail_stats_text(self.bot))
+
+
+class TestV1116ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: weekly
+    messages tick with msg_count, /broadcast lands in the bot's
+    history, and the daily AI limit blocks AI replies (only) once
+    used up."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        self._old_ai_reply = bm._child_ai_reply
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        bm._AI_DAILY_COUNTS.clear()
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+        bm._child_ai_reply = self._old_ai_reply
+        bm._AI_DAILY_COUNTS.clear()
+
+    async def _route(self):
+        app = Client("t-child-v1116", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text):
+            self.from_user = TestV1116ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_route_counts_weekly_msgs_with_msg_count(self):
+        route = await self._route()
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi there"))
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi again"))
+        await route(None, self._FakeChildMsg(777, "Neha", "hello"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 3)
+        self.assertEqual(got["weekly_msgs"]["count"], 3)
+        self.assertEqual(got["weekly_msgs"]["week_start"],
+                         bm.monday_ist_str())
+        self.assertIn("Is hafte: 3 msgs",
+                      bm.bot_detail_stats_text(got))
+
+    async def test_owner_broadcast_records_bot_history(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        route = await self._route()
+        msg = self._FakeChildMsg(111, "Owner", "/broadcast hello sabko")
+        await route(self.client, msg)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(len(got["broadcast_history"]), 1)
+        # The owner is recorded as a user too (record_bot_user runs
+        # before the broadcast block), so both users get it.
+        self.assertEqual(got["broadcast_history"][0]["sent"], 2)
+        self.assertEqual(self.client.sent,
+                         [(555, "hello sabko"), (111, "hello sabko")])
+        self.assertIn("Broadcast ho gaya", msg.replied[-1])
+
+    async def test_daily_ai_limit_blocks_only_ai_replies(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+        bm.set_bot_ai_daily_limit(self.store, self.bot, 10)
+        calls = []
+
+        async def fake_ai(bot, user_text, store):
+            calls.append(user_text)
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        for i in range(10):
+            msg = self._FakeChildMsg(555, "Rahul", f"sawal {i}")
+            await route(None, msg)
+            self.assertIn("AI jawab 🙂", msg.replied)
+        self.assertEqual(len(calls), 10)
+        # 11th AI message: one polite notice, no AI call.
+        msg = self._FakeChildMsg(555, "Rahul", "sawal 11")
+        await route(None, msg)
+        self.assertEqual(len(calls), 10)
+        self.assertIn(bm.AI_DAILY_LIMIT_NOTICE, msg.replied)
+        # Keywords still work past the limit — never limited.
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await route(None, msg)
+        self.assertEqual(len(calls), 10)
+        self.assertIn("Hiee! 🙂", msg.replied)
+        # /start still works past the limit too.
+        msg = self._FakeChildMsg(555, "Rahul", "/start")
+        await route(None, msg)
+        self.assertEqual(len(calls), 10)
+        self.assertTrue(msg.replied)
+        # Another user still has their own 10 replies.
+        msg = self._FakeChildMsg(777, "Neha", "sawal 1")
+        await route(None, msg)
+        self.assertEqual(len(calls), 11)
+        self.assertIn("AI jawab 🙂", msg.replied)
+
+    async def test_daily_ai_limit_off_means_unlimited(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+        calls = []
+
+        async def fake_ai(bot, user_text, store):
+            calls.append(user_text)
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        all_replied = []
+        for i in range(12):
+            msg = self._FakeChildMsg(555, "Rahul", f"sawal {i}")
+            await route(None, msg)
+            all_replied += msg.replied
+        self.assertEqual(len(calls), 12)
+        self.assertNotIn(bm.AI_DAILY_LIMIT_NOTICE, all_replied)
+
+
+class TestV1116Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Daily AI limit picker, Broadcast history and
+    Users -> User hatao, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v1116_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"ailimit:{self.bot['id']}", cbs)
+        self.assertTrue(any("Daily AI limit: Off" in t for t in labels))
+        # Nothing old was lost.
+        self.assertIn(f"aicreat:{self.bot['id']}", cbs)
+        self.assertIn(f"busers:{self.bot['id']}", cbs)
+        # New template is in the picker.
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:game", tpl_cbs)
+        # Remove-user button only for non-owners.
+        user_kb = bm.botuser_kb(self.bot, 555)
+        user_cbs = _kb_callbacks(user_kb)
+        self.assertIn(f"buserdel:{self.bot['id']}:555", user_cbs)
+        owner_kb = bm.botuser_kb(self.bot, 111)
+        self.assertNotIn(f"buserdel:{self.bot['id']}:111",
+                         _kb_callbacks(owner_kb))
+
+    def test_manage_screen_shows_daily_ai_limit(self):
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Daily AI limit: Off", text)
+        bm.set_bot_ai_daily_limit(self.store, self.bot, 25)
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Daily AI limit: 25 / din", text)
+
+    async def test_ailimit_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"ailimit:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Daily AI limit", text)
+            self.assertIn("Off", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("ailimit_set:0", cbs)
+            self.assertIn("ailimit_set:10", cbs)
+            self.assertIn("ailimit_set:25", cbs)
+            self.assertIn("ailimit_set:50", cbs)
+            q2 = await h.callback("ailimit_set:25")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["daily_ai_limit"],
+                25)
+            labels = [b.text for row in q2.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("✅ 25 / din" in t for t in labels))
+            # Back on the manage screen the new value shows.
+            q3 = await h.callback("back")
+            self.assertIn("Daily AI limit: 25 / din",
+                          q3.message.edited[-1][0])
+
+    async def test_ailimit_picker_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback("ailimit_set:25")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["daily_ai_limit"],
+                0)
+
+    async def test_bbc_screen_shows_broadcast_history(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"bbc:{self.bot['id']}")
+            self.assertIn("Pichle broadcasts: abhi koi nahi",
+                          q.message.edited[-1][0])
+            bm.record_bot_broadcast(self.bot, 3)
+            q2 = await h.callback(f"bbc:{self.bot['id']}")
+            text = q2.message.edited[-1][0]
+            self.assertIn("Pichle broadcasts:", text)
+            self.assertIn("3 users", text)
+
+    async def test_bbc_send_records_bot_history(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Neha")
+        self.store.set_bot(self.bot)
+        old_send = bm.send_bot_broadcast
+
+        async def fake_send(client, bot, body):
+            return 2
+
+        bm.send_bot_broadcast = fake_send
+        try:
+            async with _MasterHarness(self.store) as h:
+                h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+                await h.callback(f"bbc:{self.bot['id']}")
+                await h.text("hello sabko")
+                q = await h.callback("bbc_send")
+                self.assertIn("Broadcast ho gaya",
+                              q.message.edited[-1][0])
+        finally:
+            bm.send_bot_broadcast = old_send
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(len(got["broadcast_history"]), 1)
+        self.assertEqual(got["broadcast_history"][0]["sent"], 2)
+
+    async def test_remove_user_flow(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Neha")
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 777)
+        bm.set_bot_user_blocked(self.store, self.bot, 777, True)
+        self.bot["msg_count"] = 5
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"busers:{self.bot['id']}")
+            self.assertIn("Rahul", q.message.edited[-1][0])
+            q2 = await h.callback(f"buser:{self.bot['id']}:555")
+            self.assertIn("Rahul", q2.message.edited[-1][0])
+            cbs = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertIn(f"buserdel:{self.bot['id']}:555", cbs)
+            q3 = await h.callback(f"buserdel:{self.bot['id']}:555")
+            self.assertIn("hata dun", q3.message.edited[-1][0])
+            q4 = await h.callback(f"buserdel_yes:{self.bot['id']}:555")
+            text = q4.message.edited[-1][0]
+            self.assertIn("User hata diya", text)
+            self.assertNotIn("Rahul", text)
+            self.assertIn("Neha", text)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(bm.bot_user_ids(got), [777])
+        self.assertEqual(got["user_msgs"], {"777": 1})
+        self.assertEqual(got["blocked_ids"], [777])
+        self.assertEqual(got["msg_count"], 5)
+
+    async def test_remove_user_other_user_cannot(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=999) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"buserdel_yes:{self.bot['id']}:555")
+            self.assertIn(555, bm.bot_user_ids(
+                self.store.get_bot(self.bot["id"])))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

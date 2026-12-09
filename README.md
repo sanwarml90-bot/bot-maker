@@ -1,7 +1,51 @@
-# Bot Creater v1.1.15 🤖
+# Bot Creater v1.1.16 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.16 — Game Bot template, weekly messages stat, per-bot broadcast history, daily AI limit, remove user (2026-12-09)
+
+Cycle 12 of the 30-min improvement loop.
+
+- **🎲 New template: Game Bot** — New Bot picker me gyaarahvaan
+  template. Games wala welcome, keywords (`game`, `khelo`, `dice`,
+  `coin` — har ek pe chhoti Hinglish reply) aur `/dice` command jo
+  fixed dice faces me se rotate karke ek naya roll deta hai (message
+  count se rotate — lagatar `/dice` pe alag number, deterministic,
+  random nahi). AI chat OFF rehta hai — ye template
+  Motivation/Shayari/Study/Joke/Music template ki tarah fixed replies
+  se chalta hai.
+- **📅 Per-bot weekly messages stat** — Stats screen pe nayi line
+  \\\"Is hafte: N msgs\\\": is hafte (IST, Monday–Sunday) bot ko kitne
+  messages mile. Har counted incoming message judta hai —
+  `weekly_msgs` (`{week_start: Monday YYYY-MM-DD, count}`, naye hafte
+  ke pehle message pe rollover). Quiet-hours / banned-word / blocked
+  messages count nahi hote (msg_count ki tarah). Purane bots ke liye
+  backfill hota hai; export/import me `weekly_msgs` round-trip karta
+  hai.
+- **📣 Per-bot broadcast history** — My Bots → bot → Broadcast screen
+  ke neeche ab \\\"Pichle broadcasts\\\" dikhta hai: last 5 broadcasts
+  (IST time + kitne users ko gaya), newest first; kabhi broadcast na
+  hua ho to empty state. Har per-bot broadcast (My Bots → Broadcast →
+  Confirm, aur child bot pe owner ka `/broadcast` command) record
+  hota hai — `broadcast_history` (`{time IST, sent}`, max 5). Purane
+  bots ke liye `[]` backfill; export/import me round-trip karta hai.
+  (Owner Panel ki broadcast history alag hai — wo master ke
+  broadcasts ki hai.)
+- **⏳ Per-bot daily AI limit per user** — My Bots → bot → Daily AI
+  limit: Off (default) / 10 / 25 / 50 AI replies per user per IST day.
+  Limit poori hone pe user ko ek polite notice milta hai (\\\"Aaj ke
+  liye AI replies khatam ho gaye 🙂 kal phir se try karo\\\") aur koi AI
+  call nahi hoti. Keywords, custom commands, /start, /help pe limit
+  kabhi nahi lagti — sirf AI-chat replies pe. Per-user per-day counts
+  sirf memory me rehte hain (restart pe reset — data.json me kabhi
+  save nahi hote). Limit badalne pe turant lagu hoti hai.
+- **🗑️ Per-bot remove user** — My Bots → Users → user → \\\"User
+  hatao\\\" (Confirm/Cancel ke saath). Confirm pe user bot ki user
+  list, Top-users count (`user_msgs`) aur block list (`blocked_ids`)
+  se hat jata hai — stats totals (messages etc.) waise hi rehte hain.
+  Bot ke owner ko kabhi nahi hata sakte. Hatane ke baad user list
+  wapas dikhti hai, confirmation line ke saath.
 
 ## v1.1.15 — Music Bot template, Top users leaderboard, feedback inbox, AI creativity, restart all bots (2026-12-09)
 

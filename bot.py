@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.15"
+VERSION = "1.1.16"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -101,6 +101,31 @@ DEFAULT_GROUP_WELCOME_TEXT = (
     "Welcome {name}! 🎉 Group me swagat hai — "
     "rules ke liye /rules likho 🙂"
 )
+# v1.1.16: fixed dice faces for the Game Bot template — /dice
+# rotates through these (by message count), like /joke rotates
+# through JOKES.
+DICES = [
+    "🎲 Dice gira — 1!",
+    "🎲 Dice gira — 2!",
+    "🎲 Dice gira — 3!",
+    "🎲 Dice gira — 4!",
+    "🎲 Dice gira — 5!",
+    "🎲 Dice gira — 6!",
+]
+# v1.1.16: per-bot daily AI limit per user (replies per IST day).
+# 0 = Off (default — existing behaviour, no limit).
+DAILY_AI_LIMIT_OPTIONS = {0: "Off", 10: "10 / din", 25: "25 / din",
+                          50: "50 / din"}
+DAILY_AI_LIMIT_LABELS = {0: "Off", 10: "10 / din", 25: "25 / din",
+                         50: "50 / din"}
+# v1.1.16: polite notice a child-bot user gets when their per-day
+# AI reply limit is used up (keywords/commands are never limited).
+AI_DAILY_LIMIT_NOTICE = (
+    "Aaj ke liye AI replies khatam ho gaye 🙂 kal phir se try karo"
+)
+# v1.1.16: per-bot broadcast history entries kept (same cap as the
+# owner broadcast history, MAX_BROADCAST_HISTORY).
+MAX_BOT_BROADCAST_HISTORY = 5
 # v1.1.14: fixed jokes for the Joke Bot template — /joke rotates
 # through these (by message count), so every /joke feels fresh
 # without any AI call.
@@ -474,6 +499,27 @@ class Store:
             # Fixed jokes (v1.1.14): the Joke template's list — /joke
             # rotates through these. [] for every other bot.
             "jokes": [],
+            # Fixed dice faces (v1.1.16): the Game template's list
+            # — /dice rotates through these. [] for every other bot.
+            "dice": [],
+            # Messages this week (v1.1.16): {"week_start": Monday
+            # YYYY-MM-DD (IST), "count": N} — rolls forward on the
+            # first message of a new week, same counting point as
+            # daily_msgs (quiet-hours / banned-word / blocked
+            # messages never count).
+            "weekly_msgs": {
+                "week_start": monday_ist_str(),
+                "count": 0,
+            },
+            # Per-bot broadcast history (v1.1.16): the last 5
+            # broadcasts this bot sent — {time IST, sent count}.
+            "broadcast_history": [],
+            # Per-bot daily AI limit per user (v1.1.16): 0 = Off
+            # (default), else 10/25/50 AI replies per user per IST
+            # day. Keywords/commands are never limited; the
+            # per-user per-day counts live in memory only
+            # (_AI_DAILY_COUNTS) and reset on restart.
+            "daily_ai_limit": 0,
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -747,6 +793,38 @@ def _normalize_bot_fields(bot: dict) -> None:
     creat = (bot.get("ai_creativity") or "balanced").strip().lower()
     bot["ai_creativity"] = (
         creat if creat in AI_CREATIVITY_OPTIONS else "balanced")
+    # (v1.1.16): weekly messages, per-bot broadcast history, daily
+    # AI limit and the fixed dice list. A damaged weekly_msgs (same
+    # shape as daily_msgs, but week_start is a Monday) is backfilled
+    # to this week with count 0; a damaged broadcast_history or
+    # dice list is reset to empty; an unknown daily AI limit is
+    # reset to Off — so pre-v1.1.16 bots behave like new ones.
+    weekly = bot.get("weekly_msgs")
+    if (not isinstance(weekly, dict)
+            or not isinstance(weekly.get("week_start"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$",
+                            weekly["week_start"])
+            or not isinstance(weekly.get("count"), int)):
+        bot["weekly_msgs"] = {
+            "week_start": monday_ist_str(),
+            "count": 0,
+        }
+    history = bot.get("broadcast_history")
+    if not isinstance(history, list):
+        bot["broadcast_history"] = []
+    else:
+        bot["broadcast_history"] = [
+            h for h in history if isinstance(h, dict)
+        ][-MAX_BOT_BROADCAST_HISTORY:]
+    limit = bot.get("daily_ai_limit")
+    bot["daily_ai_limit"] = (
+        limit if limit in DAILY_AI_LIMIT_OPTIONS else 0)
+    dice = bot.get("dice")
+    if not isinstance(dice, list):
+        bot["dice"] = []
+    else:
+        bot["dice"] = [d for d in dice
+                       if isinstance(d, str) and d.strip()]
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1179,6 +1257,26 @@ TEMPLATES = {
             },
         },
     },
+    "game": {
+        "label": "🎲 Game Bot",
+        "desc": "Games aur dice wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎲 Main tumhara game bot hoon — khelna ho to /dice likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎲 Main tumhara game bot hoon — khelna ho to /dice likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/dice — dice roll karo\n\nKeywords: game, khelo, dice, coin", "buttons": []},
+                "/dice": {"text": DICES[0], "buttons": []},
+            },
+            "keywords": {
+                "game": "🎲 Game khelna hai? /dice likho — dice roll karo!",
+                "khelo": "🎲 Chalo khelte hain! /dice likho aur apni kismat aazmao!",
+                "dice": "🎲 Dice roll karna hai? /dice likho 🙂",
+                "coin": "🪙 Coin toss? Abhi sirf dice hai — /dice likho!",
+            },
+            "dice": DICES,
+        },
+    },
 }
 
 
@@ -1197,6 +1295,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /joke never answers on a bot that
     # was re-templated away from Joke Bot.
     bot["jokes"] = list(patch.get("jokes", []))
+    # v1.1.16: same for the Game template's fixed dice faces — any
+    # other template clears them, so /dice never answers on a bot
+    # that was re-templated away from Game Bot.
+    bot["dice"] = list(patch.get("dice", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2355,6 +2457,175 @@ async def restart_all_child_bots(store: Store) -> tuple:
 
 
 # --------------------------------------------------------------------------
+# v1.1.16 — Game Bot template, weekly messages stat, per-bot
+# broadcast history, per-bot daily AI limit per user, per-bot remove
+# user. Pure helpers (no network). The daily AI limit counts live in
+# memory only (_AI_DAILY_COUNTS) and reset on restart — they are
+# never written to data.json. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def monday_ist_str(now=None) -> str:
+    """The Monday (YYYY-MM-DD, IST) of the week `now` falls in.
+    `now` may be a datetime (naive = UTC, like today_ist_str) or
+    None (= now, IST)."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    dt = now.astimezone(IST)
+    return (dt - timedelta(days=dt.weekday())).strftime("%Y-%m-%d")
+
+
+def weekly_msgs_count(bot: dict, now=None) -> int:
+    """Messages this bot got THIS WEEK (IST, Monday–Sunday). A
+    stored count from another week reads as 0 — it rolls forward
+    on the next message. Same shape as daily_msgs_today."""
+    weekly = bot.get("weekly_msgs")
+    if not isinstance(weekly, dict):
+        return 0
+    if weekly.get("week_start") != monday_ist_str(now):
+        return 0
+    count = weekly.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_weekly_msg(bot: dict, now=None) -> None:
+    """Count one message for this week (IST): same week bumps the
+    count, a new week resets it to 1 with the new Monday. Pure —
+    the caller saves the bot."""
+    monday = monday_ist_str(now)
+    weekly = bot.get("weekly_msgs")
+    if not isinstance(weekly, dict) or weekly.get("week_start") != monday:
+        bot["weekly_msgs"] = {"week_start": monday, "count": 1}
+        return
+    count = weekly.get("count")
+    bot["weekly_msgs"] = {
+        "week_start": monday,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def record_bot_broadcast(bot: dict, sent: int, now=None) -> None:
+    """Record one per-bot broadcast in bot["broadcast_history"]:
+    IST time + sent count. Only the 5 most recent are kept. Pure —
+    the caller saves the bot."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    entries = bot.setdefault("broadcast_history", [])
+    if not isinstance(entries, list):
+        entries = bot["broadcast_history"] = []
+    entries.append({
+        "time": now.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST"),
+        "sent": int(sent),
+    })
+    bot["broadcast_history"] = entries[-MAX_BOT_BROADCAST_HISTORY:]
+
+
+def bot_broadcast_history_text(bot: dict) -> str:
+    """This bot's broadcast history (v1.1.16): the last 5 per-bot
+    broadcasts, newest first — time (IST) + sent count. Empty
+    state when the bot never broadcast."""
+    history = bot.get("broadcast_history") or []
+    if not history:
+        return "📣 Pichle broadcasts: abhi koi nahi."
+    lines = ["📣 Pichle broadcasts:"]
+    for entry in reversed(history):
+        lines.append(
+            f"• {entry.get('time', '?')} — "
+            f"{entry.get('sent', 0)} users")
+    return "\n".join(lines)
+
+
+def daily_ai_limit_label(bot: dict) -> str:
+    """The current daily AI limit choice label (Off by default)."""
+    return DAILY_AI_LIMIT_LABELS.get(bot.get("daily_ai_limit"), "Off")
+
+
+def set_bot_ai_daily_limit(store: Store, bot: dict, limit) -> tuple:
+    """Set a child bot's daily AI limit per user (0/10/25/50).
+    0 = Off. Returns (ok, message). Takes effect immediately —
+    the in-memory counts are keyed per day, so a change applies
+    to the very next AI reply."""
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        return False, "Ye limit nahi hai — Off, 10, 25 ya 50 chuno."
+    if limit not in DAILY_AI_LIMIT_OPTIONS:
+        return False, "Ye limit nahi hai — Off, 10, 25 ya 50 chuno."
+    bot["daily_ai_limit"] = limit
+    store.set_bot(bot)
+    return True, (
+        f"Daily AI limit set ho gayi ✅ ({DAILY_AI_LIMIT_LABELS[limit]})"
+        if limit else "Daily AI limit band ho gayi ✅ (Off)"
+    )
+
+
+# Per-user per-day AI reply counts: {(bot_id, user_id, date IST):
+# count}. MEMORY ONLY — never persisted to data.json, so a restart
+# resets every count (like the cooldown timestamps).
+_AI_DAILY_COUNTS = {}
+
+
+def ai_daily_count(bot_id: str, user_id: int, now=None) -> int:
+    """How many AI replies this user got from this bot today (IST).
+    Reads the in-memory counts only — a bot with no counts reads 0."""
+    key = (bot_id, int(user_id), today_ist_str(now))
+    count = _AI_DAILY_COUNTS.get(key)
+    return count if isinstance(count, int) else 0
+
+
+def record_ai_reply(bot_id: str, user_id: int, now=None) -> None:
+    """Count one AI reply for this user today (IST), in memory
+    only. The caller sends the reply — this just ticks the count."""
+    key = (bot_id, int(user_id), today_ist_str(now))
+    _AI_DAILY_COUNTS[key] = _AI_DAILY_COUNTS.get(key, 0) + 1
+
+
+def ai_daily_limit_reached(bot: dict, user_id: int, now=None) -> bool:
+    """True when this user already used up today's AI replies on
+    this bot. Off (0) or an unknown stored value never limits —
+    existing behaviour. Keywords, custom commands, /start and
+    /help never reach this check (only AI-chat replies do)."""
+    limit = bot.get("daily_ai_limit")
+    if limit not in DAILY_AI_LIMIT_OPTIONS or not limit:
+        return False
+    return ai_daily_count(bot.get("id"), user_id, now=now) >= limit
+
+
+def remove_bot_user(store: Store, bot: dict, user_id: int) -> tuple:
+    """Remove one user from a child bot (v1.1.16): the users list,
+    the Top-users count (user_msgs) and blocked_ids (when present).
+    Stats totals (msg_count etc.) are NOT changed. The bot owner
+    can never be removed. Returns (ok, message)."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return False, "User nahi mila."
+    if user_id == bot.get("owner_id"):
+        return False, "Bot ke owner ko nahi hata sakte 🙂"
+    users = bot.get("users", []) or []
+    found = any(
+        (u.get("id") if isinstance(u, dict) else u) == user_id
+        for u in users)
+    if not found:
+        return False, "Ye user is bot me nahi hai."
+    bot["users"] = [
+        u for u in users
+        if (u.get("id") if isinstance(u, dict) else u) != user_id
+    ]
+    msgs = bot.get("user_msgs") or {}
+    if isinstance(msgs, dict):
+        msgs.pop(str(user_id), None)
+    blocked = bot.get("blocked_ids") or []
+    if user_id in blocked:
+        bot["blocked_ids"] = [u for u in blocked if u != user_id]
+    store.set_bot(bot)
+    return True, f"User hata diya ✅ (`{user_id}`)"
+
+
+# --------------------------------------------------------------------------
 # v1.1.11 — per-bot AI reply length, AI in groups, usage summary,
 # per-bot DM to one user. Pure helpers (no network) except the one
 # async sender, which is best-effort like the v1.1.9 new-user alert.
@@ -2604,9 +2875,12 @@ def record_bot_message(bot: dict, text: str, now=None,
     bot["user_msgs"] (the Top users leaderboard) — at this same
     point, so quiet-hours / banned-word / blocked messages (which
     return before this call) never count anywhere.
+    (v1.1.16) Every message also rolls bot["weekly_msgs"] forward
+    (count for this week, IST, Monday–Sunday).
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     record_daily_msg(bot, now=now)
+    record_weekly_msg(bot, now=now)
     if user_id is not None:
         record_user_msg(bot, user_id)
     stripped = (text or "").strip()
@@ -2653,6 +2927,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
+        f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -3465,7 +3740,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
     the default group rules — the Welcome template's /rules text);
     /joke rotates through the bot's fixed joke list by message count
     (a bot without a joke list falls through to its /joke command
-    text, then to custom commands)."""
+    text, then to custom commands). (v1.1.16) /dice rotates through
+    the bot's fixed dice faces the same way (a bot without a dice
+    list falls through to its /dice command text)."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -3518,6 +3795,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if jokes:
                 idx = bot.get("msg_count", 0) % len(jokes)
                 return {"text": jokes[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/dice":
+            # v1.1.16: Game Bot's /dice rotates through the bot's
+            # fixed dice faces (by message count — every /dice is a
+            # message, so consecutive /dices differ). A bot with no
+            # dice list falls through to its /dice command text.
+            faces = [d for d in (bot.get("dice") or [])
+                     if isinstance(d, str) and d.strip()]
+            if faces:
+                idx = bot.get("msg_count", 0) % len(faces)
+                return {"text": faces[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -3673,6 +3961,9 @@ def manage_kb(bot):
         # v1.1.15: AI creativity picker.
         [_btn(f"🌡️ AI Creativity: {ai_creativity_label(bot)}",
               f"aicreat:{bot['id']}")],
+        # v1.1.16: daily AI limit picker.
+        [_btn(f"⏳ Daily AI limit: {daily_ai_limit_label(bot)}",
+              f"ailimit:{bot['id']}")],
         # v1.1.14: group welcome toggle + text editor, rules editor.
         [_btn(gwelcome_toggle, f"gwelcome:{bot['id']}"),
          _btn("👋 Group welcome text", f"gwtext:{bot['id']}")],
@@ -3736,6 +4027,10 @@ def botuser_kb(bot, user_id):
         rows.append([_btn(label, f"buserblock:{bot['id']}:{user_id}")])
         rows.append([_btn("✉️ Message bhejo",
                           f"busermsg:{bot['id']}:{user_id}")])
+        # v1.1.16: remove this user from the bot entirely (users
+        # list + Top-users count + block list; stats untouched).
+        rows.append([_btn("🗑️ User hatao",
+                          f"buserdel:{bot['id']}:{user_id}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -3804,6 +4099,19 @@ def aicreat_kb(bot):
     for key, label in AI_CREATIVITY_LABELS.items():
         mark = "✅ " if key == cur else ""
         rows.append([_btn(mark + label, f"aicreat_set:{key}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def ailimit_kb(bot):
+    """Daily AI limit picker keyboard (v1.1.16): Off / 10 / 25 / 50
+    replies per user per IST day, current value marked."""
+    cur = bot.get("daily_ai_limit") or 0
+    rows = []
+    for limit, label in DAILY_AI_LIMIT_OPTIONS.items():
+        mark = "✅ " if limit == cur else ""
+        rows.append([_btn(f"{mark}{label} replies",
+                          f"ailimit_set:{limit}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -4037,7 +4345,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "📝 Help text, 🔄 Restart, ✂️ AI Length, "
             "👥 AI in Groups, 🌙 Quiet Hours, 📝 Note, "
             "🎭 AI Tone, 🚫 Banned words, 📤 Users export, "
-            "🌡️ AI Creativity, "
+            "🌡️ AI Creativity, ⏳ Daily AI limit, 🗑️ User hatao, "
             "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
             "🤖 Bot kholo, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
@@ -4075,7 +4383,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI tone: {ai_tone_label(bot)} | "
                 f"Banned words: {len(bot.get('banned_words') or [])}/"
                 f"{MAX_BANNED_WORDS_PER_BOT}\n"
-                f"AI creativity: {ai_creativity_label(bot)}\n"
+                f"AI creativity: {ai_creativity_label(bot)} | "
+                f"Daily AI limit: {daily_ai_limit_label(bot)}\n"
                 f"Group welcome: {'ON ✅' if is_group_welcome_enabled(bot) else 'OFF ⛔'} | "
                 f"Rules: {'Set ✅' if (bot.get('rules_text') or '').strip() else 'Default'}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
@@ -4182,6 +4491,18 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 "imaginative aur alag jawab (1.0). "
                 "Ye sirf is bot ki AI chat pe lagega.",
                 aicreat_kb(bot))
+    if screen == "ailimit":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"⏳ **{bot_display_name(bot)} — Daily AI limit**\n\n"
+                f"Abhi ki limit: {daily_ai_limit_label(bot)}\n\n"
+                "Har user ko roz (IST day) itne AI replies milenge — "
+                "limit poori hone pe bot ek polite notice dega aur AI "
+                "call nahi karega. Keywords, commands, /start aur "
+                "/help pe limit kabhi nahi lagti. Off = pehle jaisa "
+                "(koi limit nahi). Badlav turant lagu hota hai.",
+                ailimit_kb(bot))
     if screen == "banned":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -4263,6 +4584,34 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                      "notice milega — koi command, keyword ya AI reply "
                      "nahi. Unblock karne pe sab wapas normal.")
         return text, botuser_kb(bot, uid)
+    if screen == "botuserdel_confirm":
+        # v1.1.16: confirm before removing one user from the bot.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        uid = kw.get("user_id")
+        try:
+            uid = int(uid)
+        except (TypeError, ValueError):
+            return "User nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        if uid == bot.get("owner_id"):
+            return ("Bot ke owner ko nahi hata sakte 🙂",
+                    InlineKeyboardMarkup([[_back_btn()]]))
+        name = "—"
+        for u in bot.get("users", []) or []:
+            if isinstance(u, dict) and u.get("id") == uid:
+                name = (u.get("name") or "—").strip() or "—"
+                break
+            if u == uid:
+                break
+        return (f"🗑️ **{name}** (`{uid}`) ko is bot se hata dun?\n\n"
+                "User list, Top users count aur block list se hat "
+                "jayega. Stats (messages etc.) waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🗑️ Haan, hatao",
+                          f"buserdel_yes:{kw.get('bot_id', '')}:{uid}")],
+                    [_back_btn()],
+                ]))
     if screen == "restart_confirm":
         # v1.1.10: confirm before restarting one child bot.
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -4708,6 +5057,8 @@ def _register_child_handlers(client: Client, bot_id: str):
                     sent += 1
                 except Exception:
                     continue
+            # v1.1.16: record it in this bot's broadcast history.
+            record_bot_broadcast(bot, sent)
             log_event(store, bot_id, f"broadcast: {sent} users ko bheja")
             await msg.reply_text(f"📣 Broadcast ho gaya — {sent} users ko bheja.")
             return
@@ -4737,7 +5088,17 @@ def _register_child_handlers(client: Client, bot_id: str):
                     await msg.reply_text(
                         "AI abhi available nahi hai 🙂")
                 return
+            # v1.1.16: per-bot daily AI limit per user — when the
+            # user already used up today's AI replies, one polite
+            # notice and NO AI call. Keywords/commands never reach
+            # here, so they are never limited. A limit change takes
+            # effect immediately (the in-memory counts are keyed
+            # per day, so the very next AI reply re-checks).
+            if ai_daily_limit_reached(bot, user.id):
+                await msg.reply_text(AI_DAILY_LIMIT_NOTICE)
+                return
             reply = await _child_ai_reply(bot, text, store)
+            record_ai_reply(bot["id"], user.id)
             if reply:
                 await msg.reply_text(reply)
             else:
@@ -5771,6 +6132,42 @@ def register_master_handlers(app: Client):
                                 + f": {uid}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.16: per-bot remove user (confirm screen) -----
+            if data.startswith("buserdel:"):
+                parts = data[len("buserdel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    if bot and bot["owner_id"] == user_id \
+                            and uid != bot.get("owner_id"):
+                        nav.push("botuserdel_confirm", bot_id=parts[0],
+                                 user_id=uid)
+                        await show_screen(query, store, sess)
+                return
+            if data.startswith("buserdel_yes:"):
+                parts = data[len("buserdel_yes:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    info = ""
+                    if bot and bot["owner_id"] == user_id:
+                        ok, info = remove_bot_user(store, bot, uid)
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"user hatao: {uid}")
+                    # Back to the user list (pop past the confirm +
+                    # user screens), with a confirmation line on top.
+                    while len(nav.stack) > 1 \
+                            and nav.current()[0] != "botusers":
+                        nav.back()
+                    bot = store.get_bot(parts[0])
+                    if bot:
+                        await query.message.edit_text(
+                            f"{info}\n\n{bot_users_text(bot)}"
+                            if info else bot_users_text(bot),
+                            reply_markup=bot_users_kb(bot),
+                        )
+                return
             # -- v1.1.11: DM one user from the child bot ------------
             if data.startswith("busermsg:"):
                 parts = data[len("busermsg:"):].rsplit(":", 1)
@@ -6285,6 +6682,23 @@ def register_master_handlers(app: Client):
                                   f"AI creativity: {key}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.16: per-bot daily AI limit picker --------------
+            if data.startswith("ailimit:"):
+                nav.push("ailimit", bot_id=data[len("ailimit:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("ailimit_set:"):
+                raw = data[len("ailimit_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_ai_daily_limit(store, bot, raw)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"daily AI limit: {raw}")
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.13: per-bot banned words -----------------------
             if data.startswith("banned:"):
                 nav.push("banned", bot_id=data[len("banned:"):])
@@ -6358,7 +6772,8 @@ def register_master_handlers(app: Client):
                     f"📣 **{bot_display_name(bot)}** — Broadcast\n\n"
                     f"{len(bot_user_ids(bot))} users ko jayega.\n"
                     f"Jo message bhejna hai, wo likho "
-                    f"(max {MAX_BOT_BROADCAST_LEN} chars):",
+                    f"(max {MAX_BOT_BROADCAST_LEN} chars):\n\n"
+                    f"{bot_broadcast_history_text(bot)}",
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
                 return
@@ -6376,6 +6791,9 @@ def register_master_handlers(app: Client):
                     return
                 recipients = bot_user_ids(bot)
                 sent = await send_bot_broadcast(_c, bot, body)
+                # v1.1.16: record it in this bot's broadcast history.
+                record_bot_broadcast(bot, sent)
+                store.set_bot(bot)
                 sess["pending_bbc"] = None
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
