@@ -18,6 +18,7 @@ Run:  MASTER_BOT_TOKEN=... OPENROUTER_API_KEY=... API_ID=... API_HASH=... \
 """
 
 import asyncio
+import copy
 import io
 import json
 import logging
@@ -38,7 +39,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.21"
+VERSION = "1.1.22"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -198,6 +199,15 @@ QUOTES = [
     "📖 \"Sapne wo nahi jo neend me aaye — sapne wo hain jo neend uda de.\"",
     "📖 \"Haar tab nahi hoti jab tum gir jate ho — haar tab hoti hai jab tum uthna chhod dete ho.\"",
     "📖 \"Chhoti soch se bade sapne kabhi poore nahi hote — soch badi rakho, kadam chhote rakho.\"",
+]
+# v1.1.22: fixed facts for the Fact Bot template — /fact rotates
+# through these (by message count), like /quote rotates through QUOTES.
+FACTS = [
+    "🧠 Rochak tathya: Madhumakkhi (honey bee) ek din me 5,000 tak phoolon par ja sakti hai — aur uske pankh ek second me 200 baar phadphadate hain!",
+    "🧠 Rochak tathya: Octopus ke 3 dil hote hain — aur uska khoon neela hota hai, kyunki usme copper-based hemocyanin hota hai!",
+    "🧠 Rochak tathya: Bharat me duniya ka sabse bada dak (postal) network hai — 1.5 lakh se zyada post offices!",
+    "🧠 Rochak tathya: Chandrama (Moon) har saal Dharti se 3.8 cm door ja raha hai — bahut dheere, par har saal!",
+    "🧠 Rochak tathya: Aapki naak 1 trillion alag-alag khushbu pehchan sakti hai — insaan ki soonghne ki shakti bahut tez hoti hai!",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -562,6 +572,9 @@ class Store:
             # Fixed quotes (v1.1.21): the Quote template's list —
             # /quote rotates through these. [] for every other bot.
             "quotes": [],
+            # Fixed facts (v1.1.22): the Fact template's list —
+            # /fact rotates through these. [] for every other bot.
+            "facts": [],
             # Favourite (v1.1.21): the owner can star a bot — it
             # shows first in My Bots (marked ⭐). Default False.
             "favourite": False,
@@ -1003,6 +1016,15 @@ def _normalize_bot_fields(bot: dict) -> None:
         bot["favourite"] = False
     if not isinstance(bot.get("private_mode"), bool):
         bot["private_mode"] = False
+    # (v1.1.22): fixed fact list — same shape as quotes, so a
+    # damaged facts list is reset to empty (only non-empty strings
+    # survive) and pre-v1.1.22 bots behave like new ones.
+    facts = bot.get("facts")
+    if not isinstance(facts, list):
+        bot["facts"] = []
+    else:
+        bot["facts"] = [f for f in facts
+                        if isinstance(f, str) and f.strip()]
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1575,6 +1597,25 @@ TEMPLATES = {
             "quotes": QUOTES,
         },
     },
+    "fact": {
+        "label": "🧠 Fact Bot",
+        "desc": "Rochak tathya aur facts wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🧠 Main tumhara fact bot hoon — rochak tathya sunna ho to /fact likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🧠 Main tumhara fact bot hoon — rochak tathya sunna ho to /fact likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/fact — aaj ka rochak tathya\n\nKeywords: fact, tathya, rochak", "buttons": []},
+                "/fact": {"text": FACTS[0], "buttons": []},
+            },
+            "keywords": {
+                "fact": "🧠 Rochak tathya sunna hai? /fact likho 🙂",
+                "tathya": "🧠 Tathya sunna hai to /fact likho — rochak baat suno!",
+                "rochak": "🧠 Rochak tathya ke liye /fact likho 🙂",
+            },
+            "facts": FACTS,
+        },
+    },
 }
 
 
@@ -1601,6 +1642,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /quote never answers on a bot
     # that was re-templated away from Quote Bot.
     bot["quotes"] = list(patch.get("quotes", []))
+    # v1.1.22: same for the Fact template's fixed fact list — any
+    # other template clears it, so /fact never answers on a bot
+    # that was re-templated away from Fact Bot.
+    bot["facts"] = list(patch.get("facts", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2645,6 +2690,10 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.21) Average messages/day over the days in the
         # 7-day history — "—" when nothing has been counted yet.
         f"Aust (pichle 7 din): {avg_msgs_per_day_text(bot)}",
+        # (v1.1.22) Best day + active users (7 din) — same values
+        # as the Stats screen, "—" when there is no history yet.
+        f"Sabse zyada: {best_msg_day_text(bot)}",
+        f"Active users (7 din): {active_users_7d_count(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
     # at least one message has been counted).
@@ -3422,6 +3471,8 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Aakhri message: {last_msg_text(bot)}\n"
         f"{history_block}"
         f"Aust: {avg_msgs_per_day_text(bot)} (pichle 7 din)\n"
+        f"Sabse zyada: {best_msg_day_text(bot)}\n"
+        f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -4445,6 +4496,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(quotes)
                 return {"text": quotes[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/fact":
+            # v1.1.22: Fact Bot's /fact rotates through the bot's
+            # fixed fact list (by message count — every /fact is a
+            # message, so consecutive /facts differ). A bot with no
+            # fact list falls through to its /fact command text.
+            facts = [f for f in (bot.get("facts") or [])
+                     if isinstance(f, str) and f.strip()]
+            if facts:
+                idx = bot.get("msg_count", 0) % len(facts)
+                return {"text": facts[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -4796,6 +4858,64 @@ def bot_ai_key_masked(bot: dict, provider: str = "openrouter") -> str:
     return f"✅ Key set hai (…{key[-4:]})"
 
 
+def aikey_kb(bot):
+    """AI Key screen keyboard (v1.1.22): test the stored key with
+    one tiny AI call, remove it, or go back."""
+    return InlineKeyboardMarkup([
+        [_btn("🔑 Key test karo", f"aikey_test:{bot['id']}")],
+        [_btn("❌ AI Key hatao", f"aikey_rm:{bot['id']}")],
+        [_back_btn()],
+    ])
+
+
+async def test_bot_ai_key(bot: dict, store=None, _post=None) -> tuple:
+    """Test a child bot's OWN per-bot AI key with ONE tiny AI call
+    (v1.1.22). Only the bot's stored key is ever sent — the master's
+    env keys are NEVER read here (bot_ai_key reads bot["ai_keys"]
+    only, and the call goes through _ai_post_with_key with that
+    explicit key). Returns (ok, message): success, a short real
+    error, or "key not set" — and NO call at all when no usable key
+    is stored (a wrong-format key reads as not set, same as the
+    masked status). The key value is never returned, logged or
+    displayed. _post injects the HTTP call for tests (same
+    signature as _ai_post_with_key)."""
+    global _AI_LAST_POST_ERROR
+    provider = next(
+        (p for p in AI_PROVIDER_ORDER if bot_ai_key(bot, p)), None)
+    if not provider:
+        return False, "❌ Key set nahi hai — pehle key add karo"
+    key = bot_ai_key(bot, provider)
+    # Skip models in a 429 cooldown — a rate-limited model cannot
+    # tell us whether the key works.
+    models = [m for m in child_model_order(provider, bot, store)
+              if time.time() - _AI_LAST_429.get(m, 0)
+              >= _AI_COOLDOWN_SECS]
+    if not models:
+        return False, (
+            "⏳ Abhi rate limit hai — thodi der me dobara try karo")
+    post = _post or _ai_post_with_key
+    _AI_LAST_POST_ERROR = ""
+    try:
+        out = await asyncio.to_thread(
+            post, provider, models[0],
+            [{"role": "user", "content": "hi"}],
+            key, max_tokens=10, temperature=0.7)
+    except Exception:
+        out = None
+    if out and str(out).strip():
+        return True, "✅ Key kaam kar rahi hai"
+    err = (_AI_LAST_POST_ERROR or "fail").strip()
+    if err.startswith("429"):
+        # A 429 means the key was accepted but the free limit hit —
+        # that is not a bad key, so say so plainly instead.
+        return False, (
+            "⏳ Rate limit hai (429) — key check nahi hui, "
+            "thodi der me dobara try karo")
+    if len(err) > 120:
+        err = err[:117] + "..."
+    return False, f"❌ Key kaam nahi kar rahi: {err}"
+
+
 # --------------------------------------------------------------------------
 # v1.1.21 — Quote Bot template, keyword reply edit, favourite bot,
 # Stats average messages/day, per-bot private mode. Pure helpers (no
@@ -4855,6 +4975,90 @@ def avg_msgs_per_day_text(bot: dict) -> str:
     if avg is None:
         return "—"
     return f"{avg:.1f}".rstrip("0").rstrip(".") + "/day"
+
+
+# --------------------------------------------------------------------------
+# v1.1.22 — Stats best day + active users (7 din), Fact Bot template,
+# per-bot AI key test, clone settings from another bot. Pure helpers
+# (no network) except test_bot_ai_key, which makes ONE tiny AI call
+# with the bot's OWN per-bot key. None of these touch the master's keys.
+# --------------------------------------------------------------------------
+
+def best_msg_day(bot: dict):
+    """The best day in bot["msg_history"] (v1.1.22): (date, count)
+    with the highest count, or None when there is no history.
+    Ties go to the EARLIEST date, so the answer is deterministic.
+    Pure — computed from the existing history, no new stored field."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return None
+    items = [(d, n) for d, n in hist.items()
+             if isinstance(d, str) and isinstance(n, int) and n > 0]
+    if not items:
+        return None
+    return sorted(items, key=lambda item: (-item[1], item[0]))[0]
+
+
+def best_msg_day_text(bot: dict) -> str:
+    """The best day as shown on Stats + the stats export (v1.1.22):
+    "7 msgs (06 Dec)", or "—" when there is no history yet."""
+    best = best_msg_day(bot)
+    if not best:
+        return "—"
+    date_str, count = best
+    try:
+        label = datetime.strptime(date_str, "%Y-%m-%d").strftime("%d %b")
+    except ValueError:
+        label = date_str
+    return f"{count} msgs ({label})"
+
+
+def active_users_7d_count(bot: dict, now=None) -> int:
+    """How many of this bot's users were active in the last 7 days
+    (v1.1.22): reuses bot_active_user_ids (v1.1.17) — a user's
+    last_seen IST date within the window (today included) counts;
+    users without a last_seen stamp count as not active. Pure —
+    computed from the existing user list, no new stored field."""
+    return len(bot_active_user_ids(bot, now=now))
+
+
+# Settings fields copied by "Settings copy karo" (v1.1.22): only
+# behaviour/config — never identity, stats, schedules, keys or
+# favourites. See copy_bot_settings for the never-copied list.
+CLONE_SETTINGS_FIELDS = (
+    "welcome", "welcome_enabled", "welcome_buttons",
+    "group_welcome_enabled", "group_welcome_text",
+    "keywords", "keyword_hits", "custom_commands",
+    "ai_enabled", "ai_model", "ai_lang", "ai_tone",
+    "ai_max_tokens", "ai_creativity", "ai_system_prompt",
+    "ai_fallback", "about_text", "help_text", "rules_text",
+    "cooldown_sec", "quiet_hours", "banned_words",
+    "ai_in_groups", "ai_mention_only", "group_flood",
+    "private_mode", "first_greeting", "new_user_alert",
+    "daily_ai_limit",
+)
+
+
+def copy_bot_settings(store: Store, target: dict, source: dict) -> str:
+    """Copy ONLY the settings in CLONE_SETTINGS_FIELDS from one of
+    the owner's bots to another (v1.1.22). NEVER copied: token,
+    username, owner, stats (msg_count, cmd_count, users, user
+    lists, msg_history, hour counts...), schedules, AI key,
+    favourite, owner_note. Values are deep-copied, so a later edit
+    to one bot never leaks into the other. A field the source does
+    not have is left alone on the target. The /start text mirrors
+    the copied welcome, like set_bot_welcome does. Saves and
+    returns the confirmation text with the source bot's name."""
+    for field in CLONE_SETTINGS_FIELDS:
+        if field in source:
+            target[field] = copy.deepcopy(source[field])
+    if "welcome" in source:
+        target.setdefault("commands", {}).setdefault(
+            "/start", {"text": "", "buttons": []})["text"] = (
+                target.get("welcome") or "")
+    store.set_bot(target)
+    return (f"Settings copy ho gayi ✅ "
+            f"({bot_display_name(source)} se)")
 
 
 def edit_bot_keyword_reply(store: Store, bot: dict, keyword: str,
@@ -5027,6 +5231,8 @@ def manage_kb(bot):
         [_btn("📜 Rules", f"rules:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
+        # v1.1.22: copy this bot's settings from another of my bots.
+        [_btn("📋 Settings copy karo", f"cloneset:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
     ]
     # v1.1.13: open-bot link — a URL button (not a callback) to the
@@ -5497,7 +5703,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "🤖 Bot kholo, ✍️ AI Prompt, 🎛️ AI sirf mention pe, "
             "👋 First greeting, 🛡️ Group Flood, 🧹 Users saaf karo, "
             "⭐ Favourite, 🔒 Private mode, ✏️ Keyword reply edit, "
-            "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
+            "📋 Settings copy karo, "
+            "API Key, 🔑 AI Key (🔑 Key test ke saath), Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
         )
@@ -5841,6 +6048,43 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 InlineKeyboardMarkup([
                     [_btn("🧹 Haan, reset karo",
                           f"resetstats_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
+    if screen == "cloneset":
+        # v1.1.22: pick one of MY OTHER bots as the settings source.
+        target = store.get_bot(kw.get("bot_id", ""))
+        if not target:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        others = [b for b in store.user_bots(user_id)
+                  if b["id"] != target["id"]]
+        if not others:
+            return (f"📋 **{bot_display_name(target)}** — Settings copy\n\n"
+                    "Koi aur bot nahi hai 🙂",
+                    InlineKeyboardMarkup([[_back_btn()]]))
+        rows = [[_btn(f"📋 {bot_display_name(b)} (@{b.get('username')})",
+                       f"cloneset_pick:{target['id']}:{b['id']}")]
+                for b in others]
+        rows.append([_back_btn()])
+        return (f"📋 **{bot_display_name(target)}** — Settings copy\n\n"
+                "Kis bot ki settings copy karni hai?",
+                InlineKeyboardMarkup(rows))
+    if screen == "cloneset_confirm":
+        # v1.1.22: confirm before overwriting the target's settings —
+        # the never-copied list is named here so the owner knows.
+        target = store.get_bot(kw.get("bot_id", ""))
+        source = store.get_bot(kw.get("source_id", ""))
+        if not target or not source:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"📋 **{bot_display_name(target)}** — Settings copy\n\n"
+                f"'{bot_display_name(source)}' ki settings copy kar dun?\n\n"
+                "Welcome, keywords, AI settings, group welcome, rules, "
+                "cooldown, quiet hours, banned words aur baaki settings "
+                "copy hongi.\n"
+                "Token, username, stats, schedules, AI key aur favourite "
+                "copy NAHI honge.",
+                InlineKeyboardMarkup([
+                    [_btn("📋 Haan, copy karo",
+                          f"cloneset_do:{target['id']}:{source['id']}")],
                     [_back_btn()],
                 ]))
     if screen == "clearusers_confirm":
@@ -7145,11 +7389,22 @@ def register_master_handlers(app: Client):
                     "master ki key kabhi is bot me nahi lagti.\n"
                     "Key save hogi, kabhi poori dikhayi nahi jayegi — "
                     "sirf aakhri 4 characters dikhte hain.",
-                    reply_markup=InlineKeyboardMarkup([
-                        [_btn("❌ AI Key hatao",
-                              f"aikey_rm:{bot['id']}")],
-                        [_back_btn()],
-                    ]),
+                    reply_markup=aikey_kb(bot),
+                )
+                return
+            if data.startswith("aikey_test:"):
+                # v1.1.22: one tiny AI call with ONLY this bot's own
+                # per-bot key — never the master's key.
+                bot_id = data[len("aikey_test:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                ok, info = await test_bot_ai_key(bot, store)
+                await query.message.edit_text(
+                    f"🔑 **{bot['name']}** — AI Key test\n\n"
+                    f"{bot_ai_key_masked(bot)}\n\n"
+                    f"{info}",
+                    reply_markup=aikey_kb(bot),
                 )
                 return
             if data.startswith("aikey_rm:"):
@@ -7167,6 +7422,49 @@ def register_master_handlers(app: Client):
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
                 await show_screen(query, store, sess)
+                return
+            # -- v1.1.22: clone settings from another of my bots ------
+            if data.startswith("cloneset:"):
+                bot_id = data[len("cloneset:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                nav.push("cloneset", bot_id=bot_id)
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("cloneset_pick:"):
+                rest = data[len("cloneset_pick:"):]
+                target_id, _, source_id = rest.partition(":")
+                target = store.get_bot(target_id)
+                source = store.get_bot(source_id)
+                if (not target or not source
+                        or target["owner_id"] != user_id
+                        or source["owner_id"] != user_id
+                        or target_id == source_id):
+                    return
+                nav.push("cloneset_confirm", bot_id=target_id,
+                         source_id=source_id)
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("cloneset_do:"):
+                rest = data[len("cloneset_do:"):]
+                target_id, _, source_id = rest.partition(":")
+                target = store.get_bot(target_id)
+                source = store.get_bot(source_id)
+                if (not target or not source
+                        or target["owner_id"] != user_id
+                        or source["owner_id"] != user_id
+                        or target_id == source_id):
+                    return
+                info = copy_bot_settings(store, target, source)
+                log_event(store, target["id"],
+                          f"Settings copy ki @{source['username']}")
+                await maybe_auto_backup(
+                    _c, store, f"Settings copy @{target['username']}")
+                await query.message.edit_text(
+                    f"📋 **{bot_display_name(target)}**\n\n{info}",
+                    reply_markup=manage_kb(target),
+                )
                 return
             # -- v1.1.5: per-bot Welcome / Stats / Keywords ------------
             if data.startswith("welcome:"):

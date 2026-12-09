@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -8395,7 +8396,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 15)
+        self.assertEqual(len(bm.TEMPLATES), 16)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8703,7 +8704,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 15)
+        self.assertEqual(len(bm.TEMPLATES), 16)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9861,7 +9862,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 15)
+        self.assertEqual(len(bm.TEMPLATES), 16)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10284,6 +10285,429 @@ class TestV1121Flows(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(texts[0].startswith("⭐"))
             self.assertIn("Second Bot", texts[0])
             self.assertIn("Test Bot", texts[1])
+
+
+class TestV1122(unittest.TestCase):
+    """v1.1.22: 🧠 Fact Bot template (16th), 📊 Stats best day,
+    📊 Stats active users (7 din), 🔑 per-bot AI key test,
+    📋 clone settings from another bot."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Fact Bot template --------------------------------------
+    def test_fact_template_is_16th(self):
+        self.assertEqual(len(bm.TEMPLATES), 16)
+        tpl = bm.TEMPLATES["fact"]
+        self.assertEqual(tpl["label"], "🧠 Fact Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"fact", "tathya", "rochak"})
+        self.assertIn("/fact", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["facts"]), 5)
+
+    def test_apply_fact_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "fact"))
+        self.assertEqual(self.bot["facts"], bm.FACTS)
+        self.assertEqual(self.bot["commands"]["/fact"]["text"],
+                         bm.FACTS[0])
+        self.assertEqual(self.bot["keywords"]["tathya"],
+                         "🧠 Tathya sunna hai to /fact likho — rochak baat suno!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_facts(self):
+        bm.apply_template(self.bot, "fact")
+        self.assertEqual(len(self.bot["facts"]), 5)
+        bm.apply_template(self.bot, "quote")
+        self.assertEqual(self.bot["facts"], [])
+        self.assertEqual(len(self.bot["quotes"]), 5)
+
+    def test_fact_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "fact")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/fact", 555)["text"],
+            bm.FACTS[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/fact", 555)["text"],
+            bm.FACTS[1])
+        # Wraps around after the 5th fact.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/fact", 555)["text"],
+            bm.FACTS[0])
+
+    def test_fact_falls_through_without_list(self):
+        self.bot["commands"]["/fact"] = {
+            "text": "Fixed fact yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/fact", 555)
+        self.assertEqual(r["text"], "Fixed fact yahan")
+
+    def test_fact_keywords_route(self):
+        bm.apply_template(self.bot, "fact")
+        r = bm.route_child_message(self.bot, "koi rochak tathya sunao", 555)
+        self.assertIn("/fact", r["text"])
+        r = bm.route_child_message(self.bot, "fact", 555)
+        self.assertIn("/fact", r["text"])
+
+    def test_fact_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("facts", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["facts"], [])
+        # A damaged facts value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["facts"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["facts"], [])
+
+    def test_fact_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "fact")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["facts"], bm.FACTS)
+
+    # -- (b) Stats best day -----------------------------------------
+    def test_best_msg_day(self):
+        self.bot["msg_history"] = {
+            "2026-12-05": 3, "2026-12-06": 7, "2026-12-07": 7}
+        # Tie between 06 and 07 Dec — the earliest date wins.
+        self.assertEqual(bm.best_msg_day(self.bot), ("2026-12-06", 7))
+        self.assertEqual(bm.best_msg_day_text(self.bot), "7 msgs (06 Dec)")
+
+    def test_best_msg_day_empty_history(self):
+        self.assertIsNone(bm.best_msg_day(self.bot))
+        self.assertEqual(bm.best_msg_day_text(self.bot), "—")
+        self.bot["msg_history"] = {"2026-12-05": 0}
+        self.assertIsNone(bm.best_msg_day(self.bot))
+        self.assertEqual(bm.best_msg_day_text(self.bot), "—")
+
+    def test_stats_screen_and_export_show_best_day(self):
+        self.bot["msg_history"] = {"2026-12-06": 7, "2026-12-07": 7}
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Sabse zyada: 7 msgs (06 Dec)", text)
+        self.assertIn("Sabse zyada: 7 msgs (06 Dec)",
+                      bm.build_stats_export_text(self.bot))
+        # A fresh bot shows "—" on both.
+        self.bot["msg_history"] = {}
+        self.assertIn("Sabse zyada: —",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("Sabse zyada: —",
+                      bm.build_stats_export_text(self.bot))
+
+    # -- (c) Stats active users (7 din) ------------------------------
+    def test_active_users_7d_count(self):
+        today = bm.today_ist_str()
+        base = datetime.strptime(today, "%Y-%m-%d")
+        six_ago = (base - timedelta(days=6)).strftime("%Y-%m-%d")
+        seven_ago = (base - timedelta(days=7)).strftime("%Y-%m-%d")
+        eight_ago = (base - timedelta(days=8)).strftime("%Y-%m-%d")
+        self.bot["users"] = [
+            {"id": 1, "name": "A", "last_seen": today},
+            {"id": 2, "name": "B", "last_seen": six_ago},
+            {"id": 3, "name": "C"},  # no stamp — not active
+            {"id": 4, "name": "D", "last_seen": seven_ago},  # 8th day — no
+            {"id": 5, "name": "E", "last_seen": eight_ago},
+            6,  # legacy plain-int entry — not active
+        ]
+        # Today + 6 days ago = the 7-day window, inclusive of today.
+        self.assertEqual(bm.active_users_7d_count(self.bot), 2)
+
+    def test_stats_screen_and_export_show_active_users(self):
+        today = bm.today_ist_str()
+        self.bot["users"] = [{"id": 1, "name": "A", "last_seen": today}]
+        self.assertIn("Active users (7 din): 1",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("Active users (7 din): 1",
+                      bm.build_stats_export_text(self.bot))
+
+    # -- (e) Clone settings ------------------------------------------
+    def _make_source(self):
+        src = _make_bot(self.store)
+        src["display_name"] = "Source Bot"
+        src["welcome"] = "Source welcome"
+        src["welcome_enabled"] = False
+        src["welcome_buttons"] = [
+            {"text": "Join", "url": "https://t.me/x"}]
+        src["group_welcome_enabled"] = True
+        src["group_welcome_text"] = "Group welcome!"
+        src["keywords"] = {"price": "100"}
+        src["keyword_hits"] = {"price": 5}
+        src["custom_commands"] = {"/vip": "VIP reply"}
+        src["ai_enabled"] = False
+        src["ai_model"] = bm.AI_PROVIDERS["openrouter"]["models"][0]
+        src["ai_lang"] = "hindi"
+        src["ai_tone"] = "funny"
+        src["ai_max_tokens"] = 800
+        src["ai_creativity"] = "creative"
+        src["ai_system_prompt"] = "Be nice"
+        src["ai_fallback"] = "Fallback!"
+        src["about_text"] = "About src"
+        src["help_text"] = "Help src"
+        src["rules_text"] = "Rules src"
+        src["cooldown_sec"] = 30
+        src["quiet_hours"] = "22-08"
+        src["banned_words"] = ["spam"]
+        src["ai_in_groups"] = False
+        src["ai_mention_only"] = True
+        src["group_flood"] = "5"
+        src["private_mode"] = True
+        src["first_greeting"] = False
+        src["new_user_alert"] = False
+        src["daily_ai_limit"] = 25
+        # Never-copied: identity, stats, schedules, key, favourite, note.
+        src["msg_count"] = 42
+        src["cmd_count"] = 7
+        src["users"] = [{"id": 9, "name": "U", "last_seen": "2026-12-09"}]
+        src["schedules"] = [{"id": "s1", "time": "09:30", "text": "Hi",
+                             "last_sent": ""}]
+        src["ai_keys"] = {"openrouter": "sk-or-sourcekey1234"}
+        src["favourite"] = True
+        src["owner_note"] = "Source note"
+        self.store.set_bot(src)
+        return src
+
+    def test_copy_bot_settings_copies_only_settings(self):
+        src = self._make_source()
+        self.bot["welcome"] = "Old welcome"
+        self.bot["msg_count"] = 9
+        self.bot["favourite"] = False
+        self.bot["owner_note"] = "Target note"
+        self.bot["ai_keys"] = {}
+        info = bm.copy_bot_settings(self.store, self.bot, src)
+        self.assertIn("Settings copy ho gayi ✅", info)
+        self.assertIn("Source Bot", info)
+        got = self.store.get_bot(self.bot["id"])
+        for field in bm.CLONE_SETTINGS_FIELDS:
+            self.assertEqual(got[field], src[field],
+                             f"field {field} not copied")
+        # /start mirrors the copied welcome.
+        self.assertEqual(got["commands"]["/start"]["text"],
+                         "Source welcome")
+        # Never copied: token, username, stats, schedules, key,
+        # favourite, owner note — the target keeps its own.
+        self.assertEqual(got["token"], "TOKEN-x")
+        self.assertEqual(got["username"], "testbot")
+        self.assertEqual(got["msg_count"], 9)
+        self.assertEqual(got["cmd_count"], 0)
+        self.assertEqual(got["users"], [])
+        self.assertEqual(got["schedules"], [])
+        self.assertEqual(got["ai_keys"], {})
+        self.assertFalse(got["favourite"])
+        self.assertEqual(got["owner_note"], "Target note")
+        # Deep-copied: later edits to the source never leak over.
+        src["keywords"]["price"] = "changed"
+        src["banned_words"].append("junk")
+        self.assertEqual(got["keywords"], {"price": "100"})
+        self.assertEqual(got["banned_words"], ["spam"])
+
+    def test_copy_bot_settings_missing_source_field_left_alone(self):
+        src = self._make_source()
+        src.pop("private_mode", None)
+        src.pop("keyword_hits", None)
+        self.bot["private_mode"] = True
+        self.bot["keyword_hits"] = {"old": 3}
+        bm.copy_bot_settings(self.store, self.bot, src)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertTrue(got["private_mode"])
+        self.assertEqual(got["keyword_hits"], {"old": 3})
+
+    def test_manage_kb_has_clone_button(self):
+        callbacks = _kb_callbacks(bm.manage_kb(self.bot))
+        self.assertIn(f"cloneset:{self.bot['id']}", callbacks)
+
+    def test_cloneset_screen_no_other_bot(self):
+        nav = bm.NavStack()
+        nav.push("cloneset", bot_id=self.bot["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Koi aur bot nahi hai", text)
+
+    def test_cloneset_screen_lists_other_bots(self):
+        src = self._make_source()
+        nav = bm.NavStack()
+        nav.push("cloneset", bot_id=self.bot["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        callbacks = _kb_callbacks(kb)
+        pick = [c for c in callbacks if c.startswith("cloneset_pick:")]
+        self.assertEqual(len(pick), 1)
+        self.assertTrue(pick[0].endswith(src["id"]))
+        nav.push("cloneset_confirm", bot_id=self.bot["id"],
+                 source_id=src["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("copy kar dun", text)
+        self.assertIn("Token", text)  # never-copied list is named
+        do = [c for c in _kb_callbacks(kb)
+              if c.startswith("cloneset_do:")]
+        self.assertEqual(len(do), 1)
+
+
+class TestV1122KeyTest(unittest.IsolatedAsyncioTestCase):
+    """(d) Per-bot AI key test — one tiny call, the bot's OWN key only."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+        self._old_429 = dict(bm._AI_LAST_429)
+        self._old_err = bm._AI_LAST_POST_ERROR
+
+    def tearDown(self):
+        bm._AI_LAST_429.clear()
+        bm._AI_LAST_429.update(self._old_429)
+        bm._AI_LAST_POST_ERROR = self._old_err
+
+    def _fake_post_ok(self, calls):
+        def fake(provider, model, messages, key, **kw):
+            calls.append((provider, model, key, kw))
+            return "hello"
+        return fake
+
+    async def test_no_key_makes_no_call(self):
+        calls = []
+        ok, info = await bm.test_bot_ai_key(
+            self.bot, self.store, _post=self._fake_post_ok(calls))
+        self.assertFalse(ok)
+        self.assertEqual(info, "❌ Key set nahi hai — pehle key add karo")
+        self.assertEqual(calls, [])
+
+    async def test_wrong_format_key_makes_no_call(self):
+        self.bot["ai_keys"] = {"openrouter": "badkey"}
+        calls = []
+        ok, info = await bm.test_bot_ai_key(
+            self.bot, self.store, _post=self._fake_post_ok(calls))
+        self.assertFalse(ok)
+        self.assertEqual(info, "❌ Key set nahi hai — pehle key add karo")
+        self.assertEqual(calls, [])
+
+    async def test_success_uses_only_bot_key(self):
+        ok, _info = bm.set_bot_ai_key(
+            self.store, self.bot, "openrouter", "sk-or-testkey1234")
+        self.assertTrue(ok)
+        calls = []
+        ok, info = await bm.test_bot_ai_key(
+            self.bot, self.store, _post=self._fake_post_ok(calls))
+        self.assertTrue(ok)
+        self.assertEqual(info, "✅ Key kaam kar rahi hai")
+        self.assertEqual(len(calls), 1)
+        provider, _model, key, kw = calls[0]
+        self.assertEqual(provider, "openrouter")
+        # The bot's OWN key — and only that key — is sent.
+        self.assertEqual(key, "sk-or-testkey1234")
+        self.assertEqual(kw.get("max_tokens"), 10)
+
+    async def test_failure_reports_real_error(self):
+        bm.set_bot_ai_key(
+            self.store, self.bot, "openrouter", "sk-or-testkey1234")
+
+        def fake_fail(provider, model, messages, key, **kw):
+            bm._AI_LAST_POST_ERROR = "401 (galat key?)"
+            return None
+
+        ok, info = await bm.test_bot_ai_key(
+            self.bot, self.store, _post=fake_fail)
+        self.assertFalse(ok)
+        self.assertEqual(info, "❌ Key kaam nahi kar rahi: 401 (galat key?)")
+
+    async def test_rate_limit_is_not_a_bad_key(self):
+        bm.set_bot_ai_key(
+            self.store, self.bot, "openrouter", "sk-or-testkey1234")
+
+        def fake_429(provider, model, messages, key, **kw):
+            bm._AI_LAST_POST_ERROR = "429 (free limit)"
+            return None
+
+        ok, info = await bm.test_bot_ai_key(
+            self.bot, self.store, _post=fake_429)
+        self.assertFalse(ok)
+        self.assertIn("Rate limit", info)
+        self.assertNotIn("kaam nahi kar rahi", info)
+
+    async def test_all_models_in_cooldown_reports_wait(self):
+        bm.set_bot_ai_key(
+            self.store, self.bot, "openrouter", "sk-or-testkey1234")
+        for m in bm.AI_PROVIDERS["openrouter"]["models"]:
+            bm._AI_LAST_429[m] = time.time()
+        calls = []
+        ok, info = await bm.test_bot_ai_key(
+            self.bot, self.store, _post=self._fake_post_ok(calls))
+        self.assertFalse(ok)
+        self.assertIn("rate limit", info.lower())
+        self.assertEqual(calls, [])
+
+    def test_aikey_kb_has_test_button(self):
+        callbacks = _kb_callbacks(bm.aikey_kb(self.bot))
+        self.assertIn(f"aikey_test:{self.bot['id']}", callbacks)
+        self.assertIn(f"aikey_rm:{self.bot['id']}", callbacks)
+
+
+class TestV1122Flows(unittest.IsolatedAsyncioTestCase):
+    """(d)+(e) through the real master-bot callback handler."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    async def test_aikey_test_flow_success(self):
+        bm.set_bot_ai_key(
+            self.store, self.bot, "openrouter", "sk-or-testkey1234")
+        with mock.patch.object(bm, "_ai_post_with_key",
+                               return_value="hello") as fake:
+            async with _MasterHarness(self.store) as h:
+                q = await h.callback(f"aikey_test:{self.bot['id']}")
+                text = q.message.edited[-1][0]
+                self.assertIn("✅ Key kaam kar rahi hai", text)
+                self.assertIn("…1234", text)  # masked status still shown
+        # The call went out with the bot's OWN key only.
+        self.assertEqual(fake.call_args.args[3], "sk-or-testkey1234")
+
+    async def test_aikey_test_flow_no_key(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"aikey_test:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Key set nahi hai", text)
+
+    async def test_cloneset_flow_copies_settings(self):
+        src = _make_bot(self.store)
+        src["display_name"] = "Source Bot"
+        src["welcome"] = "Source welcome"
+        src["keywords"] = {"price": "100"}
+        src["ai_tone"] = "funny"
+        src["msg_count"] = 42
+        src["favourite"] = True
+        self.store.set_bot(src)
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"cloneset:{self.bot['id']}")
+            pick = [c for c in _kb_callbacks(q.message.edited[-1][1])
+                    if c.startswith("cloneset_pick:")]
+            self.assertEqual(len(pick), 1)
+            q = await h.callback(pick[0])
+            self.assertIn("copy kar dun", q.message.edited[-1][0])
+            do = [c for c in _kb_callbacks(q.message.edited[-1][1])
+                  if c.startswith("cloneset_do:")]
+            self.assertEqual(len(do), 1)
+            q = await h.callback(do[0])
+            self.assertIn("Settings copy ho gayi ✅",
+                          q.message.edited[-1][0])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["welcome"], "Source welcome")
+        self.assertEqual(got["keywords"], {"price": "100"})
+        self.assertEqual(got["ai_tone"], "funny")
+        # Stats + favourite untouched on the target.
+        self.assertEqual(got["msg_count"], 0)
+        self.assertFalse(got["favourite"])
 
 
 if __name__ == "__main__":

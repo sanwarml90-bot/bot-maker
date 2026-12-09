@@ -1,7 +1,51 @@
-# Bot Creater v1.1.21 🤖
+# Bot Creater v1.1.22 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.22 — Fact Bot template, Stats best day, Stats active users (7 din), per-bot AI key test, clone settings (2026-12-09)
+
+Cycle 18 of the 30-min improvement loop.
+
+- **🧠 New template: Fact Bot** — New Bot picker me solahvaan
+  template. Rochak tathya wala welcome, keywords (`fact`, `tathya`,
+  `rochak` — har ek pe chhoti Hinglish reply) aur `/fact` command jo
+  5 fixed facts me se ek dikhata hai — har /fact pe agla fact
+  (message count se rotate, Quote Bot ke /quote ki tarah). AI chat
+  OFF rehta hai — ye template Joke/Shayari/Study/Music/Game/News/
+  Dice/Poll/Quote template ki tarah fixed replies se chalta hai.
+  Doosra template lagane pe facts clear ho jate hain, to /fact
+  galat bot pe kabhi nahi chalta. Purane bots ke liye backfill `[]`
+  hota hai; export/import me round-trip karta hai.
+- **📊 Stats — Best day (Sabse zyada)** — Stats screen pe nayi line
+  "Sabse zyada: N msgs (DD Mon)": pichle 7 din ki history
+  (`msg_history`) me jis din sabse zyada messages aaye; tie ho to
+  pehli (earliest) date. Koi history na ho to "—". Koi naya stored
+  field nahi hai; ye line stats export file me bhi aati hai.
+- **📊 Stats — Active users (7 din)** — Stats screen pe nayi line
+  "Active users (7 din): N": jin users ki `last_seen` IST date
+  aaj samet pichle 7 din me hai (broadcast wale active-users target
+  jaisa hi hisaab); bina `last_seen` wale users active nahi gine
+  jate. Koi naya stored field nahi hai; ye line stats export file
+  me bhi aati hai.
+- **🔑 Per-bot AI key test** — My Bots → bot → 🔑 AI Key screen pe
+  ab "🔑 Key test karo" button hai: bot ki APNI stored key se ek
+  chhoti AI call karke batata hai — "✅ Key kaam kar rahi hai" ya
+  "❌ Key kaam nahi kar rahi: <asli error>". Key set nahi hai (ya
+  format galat hai) to koi call hoti hi nahi — "❌ Key set nahi hai
+  — pehle key add karo". Rate limit (429) ko galat key nahi bataya
+  jata — wo alag se "⏳ Rate limit hai" kehta hai. Master ki key
+  kabhi use nahi hoti; poori key kabhi dikhayi ya log nahi hoti —
+  screen pe sirf aakhri 4 characters dikhte hain, jaise pehle.
+- **📋 Clone settings from another bot** — My Bots → bot →
+  "📋 Settings copy karo": apne kisi DOOSRE bot ko source chuno
+  (picker me sirf apne baaki bots; koi aur bot na ho to "Koi aur
+  bot nahi hai 🙂"), Confirm karo — welcome, keywords, AI settings,
+  group welcome, rules, cooldown, quiet hours, banned words aur
+  baaki settings copy ho jati hain ("Settings copy ho gayi ✅").
+  Copy NAHI hote: token, username, stats, schedules, AI key,
+  favourite, owner note. /start ka text copied welcome jaisa ho
+  jata hai; copy ke baad data save + auto-backup hota hai.
 
 ## v1.1.21 — Quote Bot template, keyword reply edit, favourite bot, Stats average/day, per-bot private mode (2026-12-09)
 
