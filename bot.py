@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.42"
+VERSION = "1.1.43"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -106,6 +106,8 @@ MAX_FEEDBACK_LEN = 300
 MAX_USER_MESSAGE_LEN = 300
 # v1.1.12 limits: per-bot owner note (My Bots -> Note), free text.
 MAX_OWNER_NOTE_LEN = 200
+# v1.1.43: per-user owner note (My Bots -> Users -> user) — same cap.
+MAX_USER_NOTE_LEN = 200
 # v1.1.13 limits: per-bot banned words (My Bots -> Banned words).
 MAX_BANNED_WORDS_PER_BOT = 10
 MAX_BANNED_WORD_LEN = 30
@@ -451,6 +453,20 @@ FESTIVAL_WISHES = [
     "🎨 Holi ki shubhkamnayein! Rangon ka tyohar aapki zindagi me khushiyan bhare — Happy Holi! 🌈",
     "🎄 Merry Christmas! Santa aapke liye khushiyan aur tohfe laye — Christmas ki shubhkamnayein! 🎅",
     "🎀 Raksha Bandhan ki shubhkamnayein! Bhai-behen ka pyaar hamesha bana rahe — Happy Rakhi! 🤗",
+]
+# v1.1.43: fixed animal facts for the Pet Bot template — /pet
+# rotates through these (by message count), like /wish rotates
+# through FESTIVAL_WISHES. PET_FACTS[0] is the same fact the
+# welcome text mentions (kutta — wafadar dost), so the first /pet
+# matches the greeting. NOTE: this is NOT a rebuild of any earlier
+# template — no earlier template covers pet/animal facts (/pet is
+# a new command, and pet / janwar / kutta / billi are new keywords).
+PET_FACTS = [
+    "🐶 Kutta duniya ka sabse wafadar dost hai — woh apne malik ki khushboo 10,000 guna behtar soongh sakta hai! 👃",
+    "🐱 Billi din me 16 ghante tak soti hai — aur woh apni moonchhon se ye naap leti hai ki kisi jagah se guzar sakti hai ya nahi! 😴",
+    "🐘 Haathi apne pairon se zameen ke halke kampan mehsus kar sakta hai — kilometres door se bhi! 👣",
+    "🐬 Dolphin apna naam rakhti hai — har dolphin ki ek khaas seeti hoti hai jisse use bulaya jata hai! 🌊",
+    "🦉 Ullu apna sir 270 degree tak ghuma sakta hai — isiliye use raat ka raja kehte hain! 🌙",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1631,6 +1647,57 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["festival_wishes"] = [w for w in fwishes
                                  if isinstance(w, str) and w.strip()]
+    # (v1.1.43): fixed pet-fact list for the Pet Bot template. A
+    # damaged pet_facts is reset to empty (only non-empty strings
+    # survive) — so pre-v1.1.43 bots behave like new ones (their
+    # fixed /pet text still answers, the rotation just has no list
+    # to rotate).
+    pfacts = bot.get("pet_facts")
+    if not isinstance(pfacts, list):
+        bot["pet_facts"] = []
+    else:
+        bot["pet_facts"] = [f for f in pfacts
+                            if isinstance(f, str) and f.strip()]
+    # (v1.1.43): per-group message counts — bot["per_group_msgs"]
+    # is {"<chat_id>": count} for GROUP messages only (the
+    # "Sabse active group" stat). NOTE: bot["group_msgs"] is
+    # already the total group count (an int, v1.1.26) — this dict
+    # is a different field on purpose, so the old int is never
+    # disturbed. A damaged dict is reset to empty (only
+    # negative-int keys with non-negative int counts survive);
+    # pre-v1.1.43 bots start empty (their old group messages stay
+    # in group_msgs only, never split per group).
+    pgm = bot.get("per_group_msgs")
+    if not isinstance(pgm, dict):
+        bot["per_group_msgs"] = {}
+    else:
+        clean = {}
+        for gid, n in pgm.items():
+            try:
+                gid_int = int(gid)
+            except (TypeError, ValueError):
+                continue
+            if gid_int < 0 and isinstance(n, int) and n >= 0:
+                clean[str(gid_int)] = n
+        bot["per_group_msgs"] = clean
+    # (v1.1.43): per-user owner notes — bot["user_notes"] is
+    # {"<user_id>": text ≤ 200 chars}, owner-only (never shown to
+    # the user). A damaged dict is reset to empty (only non-empty
+    # strings ≤ 200 chars survive); pre-v1.1.43 bots start empty.
+    notes = bot.get("user_notes")
+    if not isinstance(notes, dict):
+        bot["user_notes"] = {}
+    else:
+        clean_notes = {}
+        for uid, note in notes.items():
+            try:
+                uid_int = int(uid)
+            except (TypeError, ValueError):
+                continue
+            if (isinstance(note, str) and note.strip()
+                    and len(note.strip()) <= MAX_USER_NOTE_LEN):
+                clean_notes[str(uid_int)] = note.strip()
+        bot["user_notes"] = clean_notes
     # (v1.1.41): per-bot daily report to the owner ("Rozana
     # report"). A non-bool daily_report reads as False (OFF) —
     # pre-v1.1.41 bots keep exactly their old behaviour (no daily
@@ -2809,6 +2876,33 @@ TEMPLATES = {
             "festival_wishes": FESTIVAL_WISHES,
         },
     },
+    # (v1.1.43) Pet Bot — 35th template, same fixed-reply shape
+    # as the Festival Bot (v1.1.42): AI chat OFF, one fixed /pet
+    # text, /about, pet keywords. /pet rotates through the fixed
+    # PET_FACTS list by msg_count (see route_child_message),
+    # so PET_FACTS[0] is the /pet command text AND the fact
+    # the welcome mentions (kutta — wafadar dost).
+    "pet": {
+        "label": "🐾 Pet Bot",
+        "desc": "Janwaron ke mazedaar facts",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🐾 Main tumhara Pet bot hoon — kutte, billi, haathi, dolphin, ullu — har janwar ke mazedaar facts yahin milege! Pehla fact: 🐶 Kutta duniya ka sabse wafadar dost hai — woh apne malik ki khushboo 10,000 guna behtar soongh sakta hai! 👃 Agla fact chahiye to /pet likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🐾 Main tumhara Pet bot hoon — kutte, billi, haathi, dolphin, ullu — har janwar ke mazedaar facts yahin milege! Pehla fact: 🐶 Kutta duniya ka sabse wafadar dost hai — woh apne malik ki khushboo 10,000 guna behtar soongh sakta hai! 👃 Agla fact chahiye to /pet likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/pet — janwar ka fact\n/about — bot ke baare me\n\nKeywords: pet, janwar, kutta, billi", "buttons": []},
+                "/pet": {"text": PET_FACTS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Har janwar ke mazedaar facts yahin milege!", "buttons": []},
+            },
+            "keywords": {
+                "pet": "🐾 Pet ki baat hai? /pet likho — janwar ka mazedaar fact milega!",
+                "janwar": "🐾 Janwar ke baare me jaanna hai? /pet likho — mazedaar fact milega!",
+                "kutta": "🐶 Kutta sabse wafadar dost hai! /pet likho — aur facts milege!",
+                "billi": "🐱 Billi din me 16 ghante soti hai! /pet likho — aur facts milege!",
+            },
+            "pet_facts": PET_FACTS,
+        },
+    },
 }
 
 
@@ -2907,6 +3001,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /wish never rotates on a
     # bot that was re-templated away from Festival Bot.
     bot["festival_wishes"] = list(patch.get("festival_wishes", []))
+    # v1.1.43: same for the Pet template's fixed fact list — any
+    # other template clears it, so /pet never rotates on a bot
+    # that was re-templated away from Pet Bot.
+    bot["pet_facts"] = list(patch.get("pet_facts", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4063,6 +4161,9 @@ def build_stats_export_text(bot: dict) -> str:
         # values as the Stats screen.
         f"AI success: {ai_success_rate_text(bot)}",
         f"Sabse active user: {most_active_user_text(bot)}",
+        # (v1.1.43) Sabse active group — same value as the Stats
+        # screen.
+        f"Sabse active group: {most_active_group_text(bot)}",
         # (v1.1.37) Today's most active user — same value as the
         # Stats screen.
         f"Aaj ka sabse active user: {daily_top_user_text(bot)}",
@@ -4871,6 +4972,27 @@ def most_active_user_text(bot: dict) -> str:
     return f"{name} ({best_n} msgs)"
 
 
+def most_active_group_text(bot: dict) -> str:
+    """The bot's single most active group (v1.1.43): the top entry
+    of bot["per_group_msgs"] by count; ties go to the earliest-
+    added group (dict order — a strict > keeps the first max),
+    the same tie rule as most_active_user_text. Groups have no
+    stored name, so the id is shown: "<id> (N msgs)". "—" when
+    no group message has been counted yet. Pure — computed, no
+    new stored field."""
+    counts = bot.get("per_group_msgs") or {}
+    if not isinstance(counts, dict):
+        return "—"
+    best_gid = None
+    best_n = 0
+    for gid, n in counts.items():
+        if isinstance(gid, str) and isinstance(n, int) and n > best_n:
+            best_gid, best_n = gid, n
+    if best_gid is None:
+        return "—"
+    return f"{best_gid} ({best_n} msgs)"
+
+
 def ai_daily_limit_reached(bot: dict, user_id: int, now=None) -> bool:
     """True when this user already used up today's AI replies on
     this bot. Off (0) or an unknown stored value never limits —
@@ -4906,6 +5028,12 @@ def remove_bot_user(store: Store, bot: dict, user_id: int) -> tuple:
     msgs = bot.get("user_msgs") or {}
     if isinstance(msgs, dict):
         msgs.pop(str(user_id), None)
+    # (v1.1.43) The removed user's owner note goes too — the note
+    # belongs to the user, and a removed user has no detail screen
+    # to show it on.
+    notes = bot.get("user_notes") or {}
+    if isinstance(notes, dict):
+        notes.pop(str(user_id), None)
     blocked = bot.get("blocked_ids") or []
     if user_id in blocked:
         bot["blocked_ids"] = [u for u in blocked if u != user_id]
@@ -5303,8 +5431,25 @@ def group_msgs_total(bot: dict) -> int:
     return count if isinstance(count, int) else 0
 
 
+def record_group_chat_msg(bot: dict, chat_id: int) -> None:
+    """Tick one counted GROUP message for its chat id (v1.1.43):
+    bot["per_group_msgs"] is {"<chat_id>": count} — the "Sabse
+    active group" stat. Only negative int ids count (real group
+    chats); anything else is ignored. Pure — the caller saves
+    the bot."""
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        return
+    counts = bot.get("per_group_msgs")
+    if not isinstance(counts, dict):
+        counts = bot["per_group_msgs"] = {}
+    key = str(chat_id)
+    n = counts.get(key)
+    counts[key] = (n + 1) if isinstance(n, int) else 1
+
+
 def record_bot_message(bot: dict, text: str, now=None,
-                       user_id: int = None, is_group: bool = False) -> None:
+                       user_id: int = None, is_group: bool = False,
+                       chat_id: int = None) -> None:
     """Count one incoming message for a child bot: every message bumps
     msg_count; a message starting with '/' also bumps cmd_count
     (commands served). (v1.1.9) The exact command is also counted in
@@ -5342,10 +5487,18 @@ def record_bot_message(bot: dict, text: str, now=None,
     (today's per-user counts) at this same point — so the "Aaj
     ka sabse active user" stat never counts a message that was
     ignored for every other stat either.
+    (v1.1.43) A GROUP message also ticks bot["per_group_msgs"]
+    for its chat id (chat_id param) — the "Sabse active group"
+    stat. Same point, so quiet-hours / banned-word / blocked /
+    private-mode group messages never count.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     if is_group:
         bot["group_msgs"] = group_msgs_total(bot) + 1
+        # (v1.1.43) Per-group counts, same point — only when the
+        # chat id is known (a real group chat id).
+        if chat_id is not None:
+            record_group_chat_msg(bot, chat_id)
     else:
         bot["dm_msgs"] = dm_msgs_total(bot) + 1
     record_daily_msg(bot, now=now)
@@ -5525,6 +5678,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         # "—" when there is nothing to count yet.
         f"AI success: {ai_success_rate_text(bot)}\n"
         f"Sabse active user: {most_active_user_text(bot)}\n"
+        # (v1.1.43) Sabse active group — same value as the stats
+        # export file, "—" when no group message counted yet.
+        f"Sabse active group: {most_active_group_text(bot)}\n"
         # (v1.1.37) Today's most active user — same value as the
         # stats export file, "—" when nobody messaged today.
         f"Aaj ka sabse active user: {daily_top_user_text(bot)}\n"
@@ -5928,7 +6084,72 @@ def bot_user_detail(bot: dict, user_id: int):
         "messages": count if isinstance(count, int) else 0,
         "last_seen": last_seen,
         "blocked": is_bot_user_blocked(bot, user_id),
+        # (v1.1.43) The owner's private note for this user ("" when
+        # none) — shown on the user-detail screen, never to the user.
+        "note": bot_user_note(bot, user_id),
     }
+
+
+def bot_user_note(bot: dict, user_id: int) -> str:
+    """The owner's private note for one user (v1.1.43): the text
+    from bot["user_notes"] ({"<user_id>": text}), "" when none.
+    A damaged stored value reads as "" — never crashes. Pure."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return ""
+    notes = bot.get("user_notes") or {}
+    if not isinstance(notes, dict):
+        return ""
+    note = notes.get(str(user_id))
+    return note if isinstance(note, str) else ""
+
+
+def set_bot_user_note(store: Store, bot: dict, user_id: int,
+                      text: str) -> tuple:
+    """Save the owner's private note for one user (v1.1.43):
+    max MAX_USER_NOTE_LEN chars, empty rejected (clearing is a
+    separate button — "🗑️ Note hatao"). The user must be on this
+    bot. Returns (ok, message)."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return False, "User nahi mila."
+    found = any(
+        (u.get("id") if isinstance(u, dict) else u) == user_id
+        for u in (bot.get("users", []) or []))
+    if not found:
+        return False, "User nahi mila."
+    text = (text or "").strip()
+    if not text:
+        return False, "Note khaali hai — kuch likho 🙂"
+    if len(text) > MAX_USER_NOTE_LEN:
+        return False, (
+            f"Note bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_USER_NOTE_LEN} chars."
+        )
+    notes = bot.get("user_notes")
+    if not isinstance(notes, dict):
+        notes = bot["user_notes"] = {}
+    notes[str(user_id)] = text
+    store.set_bot(bot)
+    return True, "Note save ho gaya ✅"
+
+
+def clear_bot_user_note(store: Store, bot: dict,
+                        user_id: int) -> tuple:
+    """Clear the owner's private note for one user (v1.1.43): no
+    confirm step — one tap, like clearing the bot owner note.
+    Returns (ok, message); no note reads as already clear."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return False, "User nahi mila."
+    notes = bot.get("user_notes")
+    if isinstance(notes, dict):
+        notes.pop(str(user_id), None)
+    store.set_bot(bot)
+    return True, "Note hata diya ✅"
 
 
 def search_bot_users(bot: dict, query: str, limit: int = 10) -> list:
@@ -6003,6 +6224,32 @@ def build_keywords_export_text(bot: dict) -> str:
     lines = []
     for word in sorted(kws):
         lines.append(f"{word} → {_export_reply_text(kws[word])}")
+    return "\n".join(lines)
+
+
+def build_schedules_export_text(bot: dict) -> str:
+    """The bot's schedules as a plain-text file body (v1.1.43):
+    one schedule per line, "HH:MM [Repeat] [Target] — message"
+    with the message truncated to 40 chars — in the same
+    sorted-by-time order as the Schedules screen
+    (sorted_schedule_indices). Empty when the bot has no
+    schedules (the caller shows the polite message instead of
+    sending an empty file). The raw message is shown as stored —
+    placeholders are NOT filled here (they are filled per
+    recipient at send time)."""
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(scheds, list) or not scheds:
+        return ""
+    lines = []
+    for i in sorted_schedule_indices(bot):
+        sched = scheds[i]
+        if not isinstance(sched, dict):
+            continue
+        lines.append(
+            f"{sched.get('time', '?')} "
+            f"[{schedule_repeat_label(sched)}] "
+            f"[{schedule_target_label(sched)}] — "
+            f"{(sched.get('text') or '')[:40]}")
     return "\n".join(lines)
 
 
@@ -6606,6 +6853,36 @@ def schedule_recipients(bot: dict, sched: dict) -> list:
     return bot_user_ids(bot)
 
 
+def schedule_recipient_name(bot: dict, uid) -> str:
+    """The {name} for one schedule recipient (v1.1.43): the
+    recipient's stored name from bot["users"], or "dost" when
+    unknown. Groups (negative ids) have no stored name, so they
+    always read as "dost" — unless the id is somehow in the user
+    list, which never happens (user ids are positive). The owner
+    target reads the owner's stored name the same way (the owner
+    is in bot["users"] once they have messaged the child bot).
+    Pure."""
+    if not isinstance(uid, int) or uid < 0:
+        return "dost"
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and u.get("id") == uid:
+            return (u.get("name") or "").strip() or "dost"
+    return "dost"
+
+
+def schedule_send_text(bot: dict, sched: dict, uid,
+                       now=None) -> str:
+    """One schedule's message filled in for ONE recipient
+    (v1.1.43): {name} / {date} / {time} through the shared
+    fill_placeholders helper — the same helper keyword replies,
+    the welcome text and the group-welcome text already use, so
+    all three placeholders behave the same everywhere. A message
+    without placeholders comes back exactly as-is. Pure."""
+    return fill_placeholders(
+        (sched or {}).get("text", ""),
+        name=schedule_recipient_name(bot, uid), now=now)
+
+
 def set_bot_schedule_target(store: Store, bot: dict, index: int,
                             target: str) -> tuple:
     """Set one schedule's target (v1.1.31): all / users / groups.
@@ -6757,9 +7034,12 @@ async def run_schedule_tick(store: Store, now=None) -> int:
         # (v1.1.31) The schedule's target decides the recipients
         # (users / groups / both) — the same helper "Abhi bhejo"
         # uses, so the two paths can never disagree.
+        # (v1.1.43) {name} / {date} / {time} are filled per
+        # recipient at send time (schedule_send_text).
         for uid in schedule_recipients(bot, sched):
             try:
-                await client.send_message(uid, sched["text"])
+                await client.send_message(
+                    uid, schedule_send_text(bot, sched, uid, now=now))
             except Exception:
                 continue
         # (v1.1.37) Count this send — the per-schedule sent count,
@@ -6916,10 +7196,14 @@ async def send_schedule_now(client, store: Store, bot: dict,
             "Bot ON karo, phir dobara try karo.")
     sent = 0
     # (v1.1.31) The schedule's target decides the recipients —
-    # the same helper the 60s loop uses.
+    # the same helper the 60s loop uses. (v1.1.43) {name} /
+    # {date} / {time} are filled per recipient at send time, the
+    # same as the loop — so a manual send and a loop send of the
+    # same schedule never differ.
     for uid in schedule_recipients(bot, sched):
         try:
-            await client.send_message(uid, sched.get("text", ""))
+            await client.send_message(
+                uid, schedule_send_text(bot, sched, uid))
             sent += 1
         except Exception:
             continue
@@ -7574,6 +7858,9 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["ai_errors"] = 0
     bot["dm_msgs"] = 0
     bot["group_msgs"] = 0
+    # (v1.1.43) The per-group counts go back to empty too, so the
+    # "Sabse active group" line reads "—" after a reset.
+    bot["per_group_msgs"] = {}
     # (v1.1.28) The hour buckets go back to all zeros too.
     # (v1.1.17's hour_counts was NOT reset before — same precedent
     # as daily_msgs — but the v1.1.28 merge makes it the single
@@ -8548,6 +8835,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(wishes)
                 return {"text": wishes[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/pet":
+            # v1.1.43: Pet Bot's /pet rotates through the bot's
+            # fixed pet-fact list (by message count — every /pet
+            # is a message, so consecutive /pets differ). A bot
+            # with no fact list falls through to its /pet
+            # command text.
+            facts = [f for f in (bot.get("pet_facts") or [])
+                     if isinstance(f, str) and f.strip()]
+            if facts:
+                idx = bot.get("msg_count", 0) % len(facts)
+                return {"text": facts[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -8679,6 +8978,9 @@ def clear_bot_users(store: Store, bot: dict) -> int:
     n = len(users)
     bot["users"] = []
     bot["user_msgs"] = {}
+    # (v1.1.43) Clearing all users clears their owner notes too —
+    # the notes belong to the removed users.
+    bot["user_notes"] = {}
     bot["daily_new_users"] = {
         "date": today_ist_str(),
         "count": 0,
@@ -9594,6 +9896,13 @@ def botuser_kb(bot, user_id):
         # list + Top-users count + block list; stats untouched).
         rows.append([_btn("🗑️ User hatao",
                           f"buserdel:{bot['id']}:{user_id}")])
+        # (v1.1.43) Owner note for this user — write one, and
+        # remove it (one tap, no confirm) when one exists.
+        rows.append([_btn("📝 Note likho",
+                          f"bunote:{bot['id']}:{user_id}")])
+        if bot_user_note(bot, user_id):
+            rows.append([_btn("🗑️ Note hatao",
+                              f"bunotedel:{bot['id']}:{user_id}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -9975,6 +10284,10 @@ def schedules_kb(bot):
                      f"schedtgt:{bot['id']}:{i}:owner"),
             ])
     rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
+    # (v1.1.43) Export the schedules as a text file — same shape
+    # as the keywords/commands/banned-words exports.
+    rows.append([_btn("📤 Schedules export karo",
+                      f"schedexp:{bot['id']}")])
     # (v1.1.33) Clear-all, only when there is something to clear —
     # the Confirm step lives in the callback handler below.
     if scheds:
@@ -10441,8 +10754,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         uid = detail["id"]
         name = detail["name"]
         blocked = detail["blocked"]
-        text = (f"👤 **{name}** (`{uid}`)\n\n"
-                f"Bot: {bot.get('name')}\n"
+        # (v1.1.43) The owner's private note sits right under the
+        # user's name — owner-only, never shown to the user.
+        note = detail["note"]
+        text = (f"👤 **{name}** (`{uid}`)\n"
+                + (f"📝 Note: {note}\n" if note else "")
+                + f"\nBot: {bot.get('name')}\n"
                 f"Messages: {detail['messages']}\n"
                 f"Last seen: {detail['last_seen'] or '—'}\n"
                 f"Status: {'🚫 Blocked' if blocked else '✅ Allowed'}\n")
@@ -11299,6 +11616,7 @@ def _register_child_handlers(client: Client, bot_id: str):
         # "Groups only" broadcast target sends to it. Only counted
         # messages reach here, so quiet-hours / banned-word /
         # blocked messages never add a group.
+        chat_id = None
         if _msg_is_group(msg):
             chat_id = getattr(getattr(msg, "chat", None), "id", None)
             if chat_id is not None:
@@ -11313,9 +11631,12 @@ def _register_child_handlers(client: Client, bot_id: str):
         # v1.1.15: the user_id goes along, so the per-user count
         # (Top users) ticks at the same point as msg_count.
         # (v1.1.26) is_group goes along too, so the DM/group split
-        # ticks at the same point as msg_count.
+        # ticks at the same point as msg_count. (v1.1.43) chat_id
+        # goes along too, so the per-group counts tick at the same
+        # point (group messages only).
         record_bot_message(bot, text, user_id=user.id,
-                           is_group=_msg_is_group(msg))
+                           is_group=_msg_is_group(msg),
+                           chat_id=chat_id)
         store.set_bot(bot)
         # v1.1.9: first-time user → DM the owner (best-effort, never
         # blocks the reply). The master bot's client sends it when
@@ -12776,7 +13097,9 @@ def register_master_handlers(app: Client):
                     f"Jaise: `09:30 | Good morning dost! 🌞`\n"
                     f"Bot roz {MAX_SCHEDULE_TEXT_LEN} chars tak ka ye "
                     "message us time (IST) pe apne users ko bhejega.\n"
-                    f"Max {MAX_SCHEDULES_PER_BOT} schedules per bot.",
+                    f"Max {MAX_SCHEDULES_PER_BOT} schedules per bot.\n\n"
+                    "💡 {name} {date} {time} use kar sakte ho — har "
+                    "user ko uska naam, aaj ki date aur time milega.",
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
                 return
@@ -12918,7 +13241,10 @@ def register_master_handlers(app: Client):
                                 f"Naya message bhejo (max "
                                 f"{MAX_SCHEDULE_TEXT_LEN} chars). "
                                 "Time, repeat aur pause state waise hi "
-                                "rahenge.",
+                                "rahenge.\n\n"
+                                "💡 {name} {date} {time} use kar sakte "
+                                "ho — har user ko uska naam, aaj ki "
+                                "date aur time milega.",
                                 reply_markup=InlineKeyboardMarkup(
                                     [[_back_btn()]]),
                             )
@@ -13255,6 +13581,39 @@ def register_master_handlers(app: Client):
                         reply_markup=keywords_kb(bot),
                     )
                 return
+            # -- v1.1.43: per-bot schedules export (text file) -----
+            if data.startswith("schedexp:"):
+                bot_id = data[len("schedexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                scheds = bot.get("schedules", []) or []
+                if not scheds:
+                    await query.message.edit_text(
+                        "Abhi koi schedule nahi hai 🙂",
+                        reply_markup=schedules_kb(bot),
+                    )
+                    return
+                body = build_schedules_export_text(bot)
+                filename = f"{bot.get('name')}-schedules.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Schedules** "
+                            f"({len(scheds)} schedules)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"schedules export bheja "
+                              f"({len(scheds)} schedules)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=schedules_kb(bot),
+                    )
+                return
             # -- v1.1.32: per-bot custom-commands export (text file) -
             if data.startswith("cmdexp:"):
                 bot_id = data[len("cmdexp:"):]
@@ -13553,6 +13912,50 @@ def register_master_handlers(app: Client):
                     )
                 return
             # -- v1.1.11: DM one user from the child bot ------------
+            # -- v1.1.43: owner note for one user ------------------
+            if data.startswith("bunote:"):
+                parts = data[len("bunote:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    if bot and bot["owner_id"] == user_id:
+                        if uid == bot.get("owner_id"):
+                            await query.message.edit_text(
+                                "Owner ke liye note nahi likh sakte 🙂",
+                                reply_markup=botuser_kb(bot, uid),
+                            )
+                            return
+                        name = "—"
+                        for u in bot.get("users", []) or []:
+                            if isinstance(u, dict) and u.get("id") == uid:
+                                name = (u.get("name") or "—").strip() or "—"
+                                break
+                        sess["mode"] = "user_note"
+                        sess["bot_id"] = bot["id"]
+                        sess["bunote_uid"] = uid
+                        await query.message.edit_text(
+                            f"📝 **{name}** (`{uid}`) ke liye note "
+                            f"likho\n\n"
+                            f"Bot: {bot.get('name')}\n\n"
+                            f"Note likho (max {MAX_USER_NOTE_LEN} "
+                            "chars). Note sirf tumhe dikhega — user "
+                            "ko nahi.",
+                            reply_markup=InlineKeyboardMarkup(
+                                [[_back_btn()]]),
+                        )
+                return
+            if data.startswith("bunotedel:"):
+                parts = data[len("bunotedel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    if bot and bot["owner_id"] == user_id:
+                        ok, info = clear_bot_user_note(store, bot, uid)
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"user note hataya: {uid}")
+                        await show_screen(query, store, sess)
+                return
             if data.startswith("busermsg:"):
                 parts = data[len("busermsg:"):].rsplit(":", 1)
                 if len(parts) == 2 and parts[1].lstrip("-").isdigit():
@@ -14857,6 +15260,35 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}",
                 reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "user_note":
+            # v1.1.43: owner note for one user — save it, then show
+            # the user-detail screen again with the note visible.
+            bot_id = sess.get("bot_id")
+            uid = sess.get("bunote_uid")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot or uid is None:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_user_note(store, bot, uid, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], f"user note save ki: {uid}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["bunote_uid"] = None
+            detail = bot_user_detail(bot, uid)
+            name = detail["name"] if detail else "—"
+            await msg.reply_text(
+                f"✅ {info}\n\n👤 **{name}** (`{uid}`)\n"
+                f"📝 Note: {bot_user_note(bot, uid)}",
+                reply_markup=botuser_kb(bot, uid),
             )
             return
         if mode == "aiprompt":

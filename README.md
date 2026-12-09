@@ -1,7 +1,60 @@
-# Bot Creater v1.1.42 🤖
+# Bot Creater v1.1.43 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.43 — Pet Bot template, Stats Sabse active group, schedule {name}/{date}/{time}, per-user owner notes, schedules export (2026-12-09)
+
+Cycle 39 of the 30-min improvement loop.
+
+- **🐾 Pet Bot template (35th)** — New Bot picker me 35th
+  template: fixed-reply bot, AI chat OFF — Festival Bot
+  (v1.1.42) ki shape pe. Welcome text, `/pet` command jo 5
+  fixed animal facts me se rotate karta hai (msg_count se, `/wish`
+  ke pattern pe — pehla fact wahi hai jo welcome me likha hai:
+  kutta — wafadar dost, khushboo 10,000 guna behtar), `/about`,
+  aur keywords pet / janwar / kutta / billi with short Hinglish
+  replies. Kisi aur template pe switch karne se pet_facts list
+  clear ho jati hai (baaki rotation lists ki tarah).
+- **📊 Stats — Sabse active group: \<id\> (N msgs)** — Har counted
+  group message ab apne group ke hisab se bhi tick hota hai
+  (`per_group_msgs` {\"\<chat_id\>\" : count}) — `record_bot_message`
+  me, msg_count wale counting point pe hi, isliye quiet-hours /
+  banned-word / blocked / private-mode group messages kabhi count
+  nahi hote. Stats screen pe "Sabse active user" line ke bagal
+  me, aur stats export me bhi; khaali ho to "—", tie hone par
+  pehle add hua group. Reset stats ise zero karta hai. Backfill +
+  export/import round-trip hai. Note: brief ne is dict ko
+  `bot["group_msgs"]` kaha tha, lekin wo key pehle se total group
+  count hai (ek int, v1.1.26) — isliye dict ka naam
+  `per_group_msgs` hai, purana int kabhi disturb nahi hota (v1.1.42
+  wali monthly_msgs brief-vs-shape note jaisa precedent).
+- **⏰ Schedule {name} / {date} / {time}** — Schedule message me
+  ab ye teen placeholders likh sakte ho — wahi shared
+  `fill_placeholders` helper jo keyword replies / welcome /
+  group-welcome pehle se use karte hain, isliye behaviour ek jaisa
+  hai. 60s loop aur "Abhi bhejo" dono har recipient ke liye send
+  time pe fill karte hain: {name} = recipient ka stored naam
+  ("dost" jab naam na ho — groups hamesha "dost", owner-target
+  ko owner ka naam), {date} = aaj ki IST date, {time} = current
+  IST time. Add-schedule aur edit-schedule screens pe hint line
+  hai ("{name} {date} {time} use kar sakte ho"). Koi naya stored
+  field nahi; preview screens raw text hi dikhate hain.
+- **📝 Per-user owner note** — My Bots → Users → user detail pe
+  "Note likho" button: 200 chars tak ki private note (khaali ya
+  zyada lambi reject hoti hai), user ke naam ke neeche dikhti hai
+  — sirf owner ko, user ko kabhi nahi. Note ho to "Note hatao"
+  button bhi (ek tap, confirm nahi — owner-note clear jaisa).
+  User hatane pe uski note bhi jati hai; "Saare users saaf karo"
+  saari notes saaf karta hai. Backfill + export/import round-trip
+  hai.
+- **📤 Per-bot schedules export** — Schedules screen pe "Schedules
+  export karo" button: `\<botname\>-schedules.txt` bhejta hai, ek
+  line per schedule — "HH:MM [Repeat] [Target] — message" (message
+  40 chars tak), Schedules screen wali sorted-by-time order me.
+  Koi schedule na ho to "Abhi koi schedule nahi hai 🙂", file
+  nahi bhejta. Keywords/commands/banned-words export wali pattern
+  ka mirror hai.
 
 ## v1.1.42 — Festival Bot template, Stats Is saal + Is mahine naye users, Owner Panel Saare users, per-bot user search (2026-12-09)
 
@@ -1940,7 +1993,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**835 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**1326 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
