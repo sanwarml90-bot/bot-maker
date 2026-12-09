@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.50"
+VERSION = "1.1.51"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -918,6 +918,12 @@ class Store:
             # blocked user gets one polite notice per message and no
             # other handling. The bot's owner can never be blocked.
             "blocked_ids": [],
+            # Per-bot blocked users, owner-side (v1.1.51): the same
+            # [user_id, ...] shape as blocked_ids, but filled by the
+            # child bot's own /block command (the owner blocks from
+            # inside the child bot). is_bot_user_blocked reads both
+            # lists, so either route blocks the same way.
+            "blocked_users": [],
             # Per-bot AI reply length (v1.1.11): max_tokens for the
             # child AI call — 150 (Short), 400 (Medium, default),
             # 800 (Long). Picked in My Bots -> AI Length.
@@ -981,6 +987,11 @@ class Store:
                 "date": datetime.now(IST).strftime("%Y-%m-%d"),
                 "count": 0,
             },
+            # Command history (v1.1.51): {"YYYY-MM-DD": count} for
+            # the last 8 days — the "Is hafte ke commands" stat
+            # sums the last 7. Maintained by record_daily_cmd at
+            # the same point as daily_cmds.
+            "cmd_history": {},
             # Messages yesterday (v1.1.18): the previous IST day's
             # count, stored when daily_msgs rolls over (see
             # record_daily_msg) — shown as "Kal: N msgs" on Stats.
@@ -1330,6 +1341,15 @@ def _normalize_bot_fields(bot: dict) -> None:
         bot["blocked_ids"] = []
     else:
         bot["blocked_ids"] = [u for u in blocked if isinstance(u, int)]
+    # (v1.1.51) Owner-side block list (child /block): same shape
+    # and same damage rule as blocked_ids — a non-list resets to
+    # [], non-int entries are dropped, never trusted blindly.
+    blocked_users = bot.get("blocked_users")
+    if not isinstance(blocked_users, list):
+        bot["blocked_users"] = []
+    else:
+        bot["blocked_users"] = [u for u in blocked_users
+                                if isinstance(u, int)]
     if not isinstance(bot.get("feedback_count"), int):
         bot["feedback_count"] = 0
     daily = bot.get("daily_msgs")
@@ -1366,6 +1386,21 @@ def _normalize_bot_fields(bot: dict) -> None:
             "date": datetime.now(IST).strftime("%Y-%m-%d"),
             "count": 0,
         }
+    # (v1.1.51): Command history — {"YYYY-MM-DD": count} for the
+    # last 8 days. A damaged cmd_history (not a dict, bad dates or
+    # non-int counts) is cleaned to only valid entries, so
+    # pre-v1.1.51 bots behave like new ones.
+    chist = bot.get("cmd_history")
+    if not isinstance(chist, dict):
+        bot["cmd_history"] = {}
+    else:
+        clean = {d: n for d, n in chist.items()
+                 if isinstance(d, str)
+                 and re.match(r"^\d{4}-\d{2}-\d{2}$", d)
+                 and isinstance(n, int)}
+        if len(clean) > 8:
+            clean = dict(sorted(clean.items())[-8:])
+        bot["cmd_history"] = clean
     # (v1.1.18): messages yesterday — a damaged value (not an int)
     # is reset to 0, so pre-v1.1.18 bots behave like new ones.
     if not isinstance(bot.get("prev_day_msgs"), int):
@@ -2161,6 +2196,54 @@ def export_single_bot_caption(bot: dict, size_bytes: int) -> str:
         "⚠️ Isme bot token + AI keys hain — "
         "kisi ko forward mat karo.\n"
         "Import karne par saara data replace ho jayega."
+    )
+
+
+def export_bot_data_bytes(bot: dict) -> bytes:
+    """One bot's DATA as JSON (v1.1.51): name, welcome, commands,
+    custom commands, keywords, schedules, group notes and stats
+    counters — built from an explicit allowlist, so NO token and
+    NO AI key can ever land in the file (unlike the v1.1.39 full
+    bot export, which keeps the token + keys for /import). Safe
+    to forward. Pure — the bot record is never mutated."""
+    data = {
+        "name": bot.get("name"),
+        "username": bot.get("username"),
+        "welcome": bot.get("welcome"),
+        "commands": bot.get("commands") or {},
+        "custom_commands": bot.get("custom_commands") or {},
+        "keywords": bot.get("keywords") or {},
+        "schedules": bot.get("schedules") or [],
+        "notes": bot.get("notes") or {},
+        "blocked_users": [u for u in (bot.get("blocked_users") or [])
+                          if isinstance(u, int)],
+        "stats": {
+            "msg_count": bot.get("msg_count", 0)
+            if isinstance(bot.get("msg_count"), int) else 0,
+            "cmd_count": bot.get("cmd_count", 0)
+            if isinstance(bot.get("cmd_count"), int) else 0,
+            "users": len(bot.get("users") or []),
+            "ai_replies": ai_replies_total(bot),
+            "feedback_count": bot.get("feedback_count", 0)
+            if isinstance(bot.get("feedback_count"), int) else 0,
+            "aaj_ke_commands": daily_cmds_today(bot),
+            "is_hafte_ke_commands": weekly_cmds(bot),
+        },
+    }
+    return json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def export_bot_data_caption(bot: dict, size_bytes: int) -> str:
+    """Caption for a bot-data export (v1.1.51): bot name + file
+    size (KB), and the honest note that this file has NO token
+    and NO AI keys — it is data only, it cannot re-create the
+    bot on import (use the full "Is bot ko export karo" file
+    for that)."""
+    return (
+        f"📤 **{bot.get('name')} — Bot data** "
+        f"({size_bytes / 1024:.1f} KB)\n"
+        "Isme koi token ya AI key nahi hai — sirf bot ka data "
+        "(commands, keywords, schedules, stats)."
     )
 
 
@@ -3498,6 +3581,27 @@ TEMPLATES = {
             "anime_lines": ANIME_LINES,
         },
     },
+    "exam": {
+        "label": "📝 Exam Bot",
+        "desc": "Exam countdown, revision tips aur timetable wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 📝 Main tumhara exam bot hoon — revision, timetable aur study tips ke liye /exam likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 📝 Main tumhara exam bot hoon — revision, timetable aur study tips ke liye /exam likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/exam — exam revision guide\n/tip — aaj ki padhai tip\n/timetable — sample study timetable\n\nKeywords: exam, padhai, revision, timetable", "buttons": []},
+                "/exam": {"text": "📝 Exam ki taiyaari:\n\n• Revision > naya padhna — purane notes dobara padho\n• Har subject ke important topics ki ek list banao\n• Roz ek mock test / purana paper solve karo\n• Raat ko jaldi so jao — neend me yaadein pakki hoti hain 🙂\n\nAll the best! 💪", "buttons": []},
+                "/tip": {"text": "📚 Padhai tip:\n\nEk topic padho, phir bina dekhe khud se likh kar samjhao — jo likh nahi paye, wahi dobara padho. Active recall hi asli revision hai 🙂", "buttons": []},
+                "/timetable": {"text": "⏰ Sample study timetable:\n\n🌅 Subah 6–8: tough subject (fresh dimaag)\n☀️ Dopahar 12–2: revision + notes\n🌆 Shaam 5–7: naya topic + practice questions\n🌙 Raat 9–10: din bhar ka quick revision\n\n3 fixed slots nibhao — consistency hi topper banati hai 🙂", "buttons": []},
+            },
+            "keywords": {
+                "exam": "📝 Exam ki taiyaari karni hai? /exam likho — revision guide milega!",
+                "padhai": "📚 Padhai ka best time wahi hai jab tum shuru karte ho — /tip likho, aaj ki tip lo! 🙂",
+                "revision": "📝 Revision ke liye /exam likho — purane notes dobara padhne ka plan milega!",
+                "timetable": "⏰ Timetable chahiye? /timetable likho — sample study timetable dekho!",
+            },
+        },
+    },
 }
 
 
@@ -4406,6 +4510,10 @@ def help_text(bot: dict) -> str:
     # bot, so they are listed too.
     cmds.add("/coin")
     cmds.add("/poll")
+    # v1.1.51: /rps is a built-in child command for every bot, so
+    # it is listed too. /block + /unblock are owner-only and stay
+    # out of the public list (no owner section in /help).
+    cmds.add("/rps")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -4451,6 +4559,10 @@ def stats_text(bot: dict) -> str:
         # daily_cmds_today the Stats screen and the stats export
         # show; counted at the exact same point as cmd_count.
         f"Aaj ke commands: {daily_cmds_today(bot)}\n"
+        # (v1.1.51) Commands served in the last 7 days incl. today
+        # (IST) — the same weekly_cmds the Stats screen and the
+        # stats export show; summed from cmd_history.
+        f"Is hafte ke commands: {weekly_cmds(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
         # (v1.1.46) Today's new users + new groups (IST) — the same
@@ -5028,6 +5140,10 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.50) Commands served today (IST) — same value as
         # the Stats screen and the child /stats.
         f"Aaj ke commands: {daily_cmds_today(bot)}",
+        # (v1.1.51) Commands served in the last 7 days incl. today
+        # (IST) — same value as the Stats screen and the child
+        # /stats (weekly_cmds, from cmd_history).
+        f"Is hafte ke commands: {weekly_cmds(bot)}",
         # (v1.1.32) Total keyword replies — same value as the Stats
         # screen (sum of keyword_hits).
         f"Keyword replies: {keyword_replies_total(bot)}",
@@ -6676,6 +6792,10 @@ def bot_detail_stats_text(bot: dict) -> str:
         # (v1.1.50) Commands served today (IST) — the same value
         # as the child /stats and the stats export.
         f"Aaj ke commands: {daily_cmds_today(bot)}\n"
+        # (v1.1.51) Commands served in the last 7 days incl. today
+        # (IST) — the same value as the child /stats and the stats
+        # export (weekly_cmds, from cmd_history).
+        f"Is hafte ke commands: {weekly_cmds(bot)}\n"
         # (v1.1.32) Total keyword replies — the sum of every
         # keyword's hits, same value as the stats export file.
         f"Keyword replies: {keyword_replies_total(bot)}\n"
@@ -8363,6 +8483,93 @@ def parse_poll_text(text: str) -> tuple:
     return True, question, options, ""
 
 
+# (v1.1.51) /rps — rock-paper-scissors vs the bot. The three
+# moves with their display labels, and every accepted spelling:
+# English (stone/paper/scissors + r/p/s) and Hindi
+# (patthar/kaagaz/kainchi). Pure — no network, no state.
+RPS_MOVES = {
+    "stone": "🪨 Stone",
+    "paper": "📄 Paper",
+    "scissors": "✂️ Scissors",
+}
+RPS_ALIASES = {
+    "stone": "stone", "patthar": "stone", "r": "stone",
+    "paper": "paper", "kaagaz": "paper", "p": "paper",
+    "scissors": "scissors", "kainchi": "scissors", "s": "scissors",
+}
+RPS_USAGE_TEXT = (
+    "Usage: /rps <stone|paper|scissors>\n"
+    "Jaise: /rps stone 🙂 (patthar / kaagaz / kainchi bhi chalega)"
+)
+# stone beats scissors, scissors beats paper, paper beats stone.
+_RPS_BEATS = {"stone": "scissors", "scissors": "paper",
+              "paper": "stone"}
+
+
+def rps_result(user_move: str, bot_move: str) -> str:
+    """Rock-paper-scissors outcome (v1.1.51): "win", "lose" or
+    "draw" from the USER's side. Unknown moves read as a draw —
+    the router only ever passes validated moves, so this is a
+    safety net, never the normal path. Pure."""
+    if user_move == bot_move:
+        return "draw"
+    if _RPS_BEATS.get(user_move) == bot_move:
+        return "win"
+    if _RPS_BEATS.get(bot_move) == user_move:
+        return "lose"
+    return "draw"
+
+
+def rps_reply_text(user_move: str, bot_move: str) -> str:
+    """The /rps reply (v1.1.51): both moves + win/lose/draw in
+    Hinglish. Pure — the router picks the bot's move."""
+    result = rps_result(user_move, bot_move)
+    line = (f"Tum: {RPS_MOVES.get(user_move, user_move)}\n"
+            f"Bot: {RPS_MOVES.get(bot_move, bot_move)}\n")
+    if result == "win":
+        return line + "🎉 Tum jeet gaye!"
+    if result == "lose":
+        return line + "😅 Bot jeet gaya — phir try karo!"
+    return line + "🤝 Draw ho gaya!"
+
+
+def parse_block_target(text: str, reply_to_user_id=None,
+                       resolved_username_id=None) -> tuple:
+    """Parse a /block or /unblock target (v1.1.51): reply to a
+    user's message (reply_to_user_id wins), a numeric user id,
+    or an @username already resolved to an id by the child
+    handler (resolved_username_id — the router is pure, it never
+    calls Telegram itself). Returns (user_id_or_None, error):
+    on failure user_id is None and error is the reply text.
+    Pure — no network, no state."""
+    if reply_to_user_id is not None:
+        try:
+            return int(reply_to_user_id), ""
+        except (TypeError, ValueError):
+            pass
+    parts = (text or "").strip().split()
+    cmd_word = parts[0].split("@")[0].lower() if parts else "/block"
+    if len(parts) < 2:
+        return None, (
+            f"Usage: {cmd_word} <user id ya @username>\n"
+            f"Ya kisi ke message par reply karke {cmd_word} likho 🙂")
+    arg = parts[1].strip()
+    if arg.startswith("@"):
+        if resolved_username_id is not None:
+            try:
+                return int(resolved_username_id), ""
+            except (TypeError, ValueError):
+                pass
+        return None, (
+            "Username se block nahi ho paya — uske message par "
+            "reply karke /block likho, ya user ID bhejo 🙂")
+    try:
+        return int(arg), ""
+    except ValueError:
+        return None, (
+            f"User ID number me likho — jaise {cmd_word} 123456789 🙂")
+
+
 def parse_remind_text(text: str) -> tuple:
     """Parse "/remind <minutes> <text>" (v1.1.45): minutes must be
     an int in REMINDER_MIN_MINUTES–REMINDER_MAX_MINUTES, text
@@ -8678,7 +8885,12 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      "/remind", "/reminders",
                      "/afk", "/pin", "/unpin", "/purge",
                      "/savenote", "/note", "/notes", "/delnote",
-                     "/report", "/coin", "/poll")
+                     "/report", "/coin", "/poll",
+                     # (v1.1.51) /rps + /block + /unblock are
+                     # built-ins too, for the same reason — a custom
+                     # command with one of these names would
+                     # silently never fire.
+                     "/rps", "/block", "/unblock")
 
 
 def validate_custom_command_name(name: str):
@@ -9725,17 +9937,55 @@ def record_daily_cmd(bot: dict, now=None) -> None:
     rollover as record_daily_msg, but with no yesterday storage
     (only today's count is shown). Pure — the caller saves the
     bot. Not reset by Stats reset (daily buckets roll on their
-    own, like daily_msgs — see reset_bot_stats)."""
+    own, like daily_msgs — see reset_bot_stats).
+    (v1.1.51) Also rolls bot["cmd_history"] forward — the same
+    date bumps today's count, a new date starts at 1, keeping
+    only the last 8 dates (like record_msg_history) — the "Is
+    hafte ke commands" stat sums the last 7 of these."""
     today = today_ist_str(now)
     daily = bot.get("daily_cmds")
     if not isinstance(daily, dict) or daily.get("date") != today:
         bot["daily_cmds"] = {"date": today, "count": 1}
-        return
-    count = daily.get("count")
-    bot["daily_cmds"] = {
-        "date": today,
-        "count": (count if isinstance(count, int) else 0) + 1,
-    }
+    else:
+        count = daily.get("count")
+        bot["daily_cmds"] = {
+            "date": today,
+            "count": (count if isinstance(count, int) else 0) + 1,
+        }
+    hist = bot.get("cmd_history")
+    if not isinstance(hist, dict):
+        hist = bot["cmd_history"] = {}
+    hist = {d: n for d, n in hist.items()
+            if isinstance(d, str)
+            and re.match(r"^\d{4}-\d{2}-\d{2}$", d)
+            and isinstance(n, int)}
+    hist[today] = hist.get(today, 0) + 1
+    if len(hist) > 8:
+        hist = dict(sorted(hist.items())[-8:])
+    bot["cmd_history"] = hist
+
+
+def weekly_cmds(bot: dict, now=None) -> int:
+    """Commands this bot served in the last 7 days incl. today
+    (IST) (v1.1.51): the sum of bot["cmd_history"] for today and
+    the 6 days before it. A damaged cmd_history (not a dict, bad
+    dates or non-int counts) reads as 0, never crashes. Pure —
+    computed, no new stored field beyond cmd_history itself."""
+    hist = bot.get("cmd_history")
+    if not isinstance(hist, dict):
+        return 0
+    try:
+        today = datetime.strptime(
+            today_ist_str(now), "%Y-%m-%d").date()
+    except ValueError:
+        return 0
+    days = {(today - timedelta(days=i)).strftime("%Y-%m-%d")
+            for i in range(7)}
+    total = 0
+    for d, n in hist.items():
+        if d in days and isinstance(n, int):
+            total += n
+    return total
 
 
 def record_daily_user_msg(bot: dict, user_id: int, now=None) -> None:
@@ -9901,11 +10151,26 @@ def set_bot_help_text(store: Store, bot: dict, text: str) -> tuple:
 def is_bot_user_blocked(bot: dict, user_id: int) -> bool:
     """True when this user is blocked on THIS child bot (v1.1.10).
     The bot's owner is never blocked. Bots created before v1.1.10
-    have no blocked_ids — they read as unblocked."""
+    have no blocked_ids — they read as unblocked. (v1.1.51) The
+    child bot's own /block command fills bot["blocked_users"]
+    instead — both lists block the same way, so either route
+    works; a damaged entry in either list never crashes."""
     try:
-        return int(user_id) in (bot.get("blocked_ids") or [])
+        uid = int(user_id)
     except (TypeError, ValueError):
         return False
+    if uid == bot.get("owner_id"):
+        return False
+    for key in ("blocked_ids", "blocked_users"):
+        blocked = bot.get(key) or []
+        if not isinstance(blocked, list):
+            continue
+        try:
+            if uid in blocked:
+                return True
+        except TypeError:
+            continue
+    return False
 
 
 def set_bot_user_blocked(store: Store, bot: dict, user_id: int,
@@ -10084,6 +10349,8 @@ CHILD_MENU_COMMANDS = (
     ("/coin", "Coin uchhalo"),
     # (v1.1.50) /poll — real Telegram poll, group-only.
     ("/poll", "Poll banao"),
+    # (v1.1.51) /rps — rock-paper-scissors vs the bot, DM + group.
+    ("/rps", "Stone-Paper-Scissors khelo"),
 )
 
 
@@ -10543,7 +10810,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
                         user_name: str = "",
                         is_reply_to_bot: bool = False,
                         user_username: str = "",
-                        is_group_admin: bool = False) -> dict:
+                        is_group_admin: bool = False,
+                        reply_to_user_id=None,
+                        block_target_id=None) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
     ai=True means: no fixed reply — answer with the bot's AI chat.
@@ -10591,6 +10860,13 @@ def route_child_message(bot: dict, text: str, user_id: int,
     /poll falls through to the bot's own /poll command (the Poll
     Bot template's fixed text), and a bot without one gets the
     usage text instead;
+    (v1.1.51) /rps <stone|paper|scissors> plays rock-paper-
+    scissors vs the bot (Hindi moves + r/p/s accepted), DM +
+    group; /block + /unblock are owner-only — the owner blocks
+    or unblocks a user by reply, numeric id, or an @username
+    the handler resolved (block_target_id); a blocked user is
+    ignored by the child handler (see is_bot_user_blocked) and
+    the owner can never be blocked;
     /start carries "start": True so the handler can add the
     About/Help/Feedback quick buttons in a private chat.
     (v1.1.19) ai_mention_only: in a group, AI chat replies only
@@ -10689,6 +10965,61 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # /coin can never shadow it — see RESERVED_COMMANDS.
             return {"text": f"🪙 {random.choice(['Heads', 'Tails'])}"
                             " aaya!",
+                    "buttons": None, "ai": False}
+        if cmd == "/rps":
+            # v1.1.51: /rps <stone|paper|scissors> — rock-paper-
+            # scissors vs the bot, DM + group. Runs before the
+            # command lookup, so a custom /rps can never shadow
+            # it — see RESERVED_COMMANDS. It IS a counted
+            # command (like /coin), not a utility. Hindi moves
+            # (patthar/kaagaz/kainchi) and r/p/s work too.
+            parts = text.split()
+            arg = parts[1].lower() if len(parts) > 1 else ""
+            move = RPS_ALIASES.get(arg)
+            if move is None:
+                return {"text": RPS_USAGE_TEXT,
+                        "buttons": None, "ai": False}
+            bot_move = random.choice(list(RPS_MOVES))
+            return {"text": rps_reply_text(move, bot_move),
+                    "buttons": None, "ai": False}
+        if cmd in ("/block", "/unblock"):
+            # v1.1.51: /block + /unblock — owner-only, inside the
+            # child bot. The target comes from a reply, a numeric
+            # id, or an @username the handler already resolved
+            # (block_target_id). Blocked users are ignored by the
+            # child handler (is_bot_user_blocked reads
+            # blocked_users); the owner can never be blocked.
+            # The router mutates bot["blocked_users"] — the child
+            # _route saves the bot after routing.
+            if user_id != bot.get("owner_id"):
+                return {"text": "Ye command sirf bot ke owner ke "
+                                "liye hai 🙂",
+                        "buttons": None, "ai": False}
+            target, err = parse_block_target(
+                text, reply_to_user_id=reply_to_user_id,
+                resolved_username_id=block_target_id)
+            if target is None:
+                return {"text": err, "buttons": None, "ai": False}
+            if target == bot.get("owner_id"):
+                return {"text": "Khud ko block nahi kar sakte 🙂",
+                        "buttons": None, "ai": False}
+            blocked = bot.get("blocked_users")
+            if not isinstance(blocked, list):
+                blocked = bot["blocked_users"] = []
+            blocked = [u for u in blocked if isinstance(u, int)]
+            bot["blocked_users"] = blocked
+            if cmd == "/block":
+                if target in blocked:
+                    return {"text": "Ye user pehle se blocked hai 🙂",
+                            "buttons": None, "ai": False}
+                blocked.append(target)
+                return {"text": f"🚫 User {target} block ho gaya.",
+                        "buttons": None, "ai": False}
+            if target not in blocked:
+                return {"text": "Ye user blocked hi nahi hai 🙂",
+                        "buttons": None, "ai": False}
+            blocked.remove(target)
+            return {"text": f"✅ User {target} unblock ho gaya.",
                     "buttons": None, "ai": False}
         if cmd == "/time":
             # v1.1.33: /time works for EVERY bot, DM + group — the
@@ -12198,6 +12529,10 @@ def manage_kb(bot):
         # v1.1.39: export ONLY this bot as a JSON file (same shape
         # /import accepts — importing it replaces all data).
         [_btn("📦 Is bot ko export karo", f"botexp:{bot['id']}")],
+        # v1.1.51: export this bot's DATA as a JSON file — no token
+        # and no AI keys (safe to forward), unlike the full export
+        # above.
+        [_btn("📤 Export data", f"bdataexp:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
     ]
     # v1.1.13: open-bot link — a URL button (not a callback) to the
@@ -14256,13 +14591,34 @@ def _register_child_handlers(client: Client, bot_id: str):
                 st = await _child_chat_member_status(
                     _c, chat_id, user.id)
                 is_group_admin = bool(st and st[0])
+        # (v1.1.51) /block + /unblock target: a reply to a user's
+        # message gives their id directly; an @username arg is
+        # resolved here via the child client (the pure router
+        # never calls Telegram). A failed lookup leaves the id
+        # unset and the router replies with the hint. Only these
+        # two commands pay for the lookup.
+        block_target_id = None
+        first_word = ((text or "").strip().split() or [""])[0] \
+            .split("@")[0].lower()
+        if first_word in ("/block", "/unblock"):
+            parts = (text or "").strip().split()
+            if len(parts) >= 2 and parts[1].startswith("@"):
+                try:
+                    target_user = await _c.get_users(parts[1])
+                    block_target_id = getattr(target_user, "id", None)
+                except Exception:
+                    block_target_id = None
         routed = route_child_message(bot, text, user.id,
                                      is_group=_msg_is_group(msg),
                                      user_name=user.first_name or "",
                                      is_reply_to_bot=is_reply_to_bot,
                                      user_username=(getattr(
                                          user, "username", "") or ""),
-                                     is_group_admin=is_group_admin)
+                                     is_group_admin=is_group_admin,
+                                     reply_to_user_id=(
+                                         reply_user.id
+                                         if reply_user else None),
+                                     block_target_id=block_target_id)
         # (v1.1.20) route_child_message may have ticked a keyword
         # hit count — save it (the pre-route save above ran before
         # routing, so this is what persists the hit).
@@ -16189,6 +16545,31 @@ def register_master_handlers(app: Client):
                             bot, len(raw)),
                     )
                     log_event(store, bot["id"], "bot export bheja")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=manage_kb(bot),
+                    )
+                return
+            # -- v1.1.51: export ONLY this bot's DATA as JSON -----
+            if data.startswith("bdataexp:"):
+                bot_id = data[len("bdataexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                # Data only — built from an allowlist, so no token
+                # and no AI key can ever be in the file. Always
+                # sent, even for a fresh bot with no users yet.
+                raw = export_bot_data_bytes(bot)
+                filename = f"{bot.get('name')}-data.json"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(raw),
+                        file_name=filename,
+                        caption=export_bot_data_caption(
+                            bot, len(raw)),
+                    )
+                    log_event(store, bot["id"], "bot data export bheja")
                 except Exception as exc:
                     await query.message.edit_text(
                         f"❌ Export nahi ho paya — {exc}",

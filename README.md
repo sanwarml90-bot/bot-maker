@@ -1,7 +1,51 @@
-# Bot Creater v1.1.50 🤖
+# Bot Creater v1.1.51 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.51 — Exam Bot template, child-bot /rps, child-bot /block + /unblock, per-bot Export data (no keys), Stats "Is hafte ke commands" (2026-12-10)
+
+Cycle 48 of the 30-min improvement loop.
+
+- **📝 Exam Bot template (43rd)** — New Bot picker me 43rd
+  template: fixed-reply bot, AI chat OFF — Anime Bot (v1.1.50)
+  ki shape pe. Welcome text, `/exam` command (revision guide),
+  `/tip` (active recall tip), `/timetable` (sample study
+  timetable), aur keywords exam / padhai / revision / timetable
+  with short Hinglish replies. Kisi aur template pe switch karne
+  se commands replace ho jate hain (baaki templates ki tarah).
+- **🎮 Child-bot /rps** — Har bot ke liye rock-paper-scissors:
+  `/rps <stone|paper|scissors>` likho, bot random move khelta hai
+  aur dono moves + win/lose/draw Hinglish me batata hai. Hindi
+  moves (patthar / kaagaz / kainchi) aur shorthands (r / p / s)
+  bhi chalte hain. Bina arg ya galat arg pe short usage reply.
+  DM + group dono me, menu + /help me listed hai, custom /rps
+  banane se reserved hai. Counted command hai (jaise /coin).
+- **🚫 Child-bot /block + /unblock** — Sirf bot ke owner ke
+  liye, child bot ke andar se: `/block <user id ya @username>`
+  ya kisi ke message par reply karke `/block` — user
+  `blocked_users` list me add ho jata hai, aur child handler
+  uske har message ko ek short "blocked" notice ke saath ignore
+  karta hai (/start bhi). `/unblock` se wapas hatao. Owner khud
+  ko block nahi kar sakta, aur owner kabhi blocked nahi hota.
+  Master Panel wali `blocked_ids` list bhi waise hi kaam karti
+  hai — dono lists block karti hain. Dono commands public menu
+  aur /help se bahar hain (owner-only), custom /block ya /unblock
+  banane se reserved hain.
+- **📤 My Bots → per-bot "Export data"** — Bot detail screen me
+  naya button: sirf us bot ka data `.json` file ke roop me owner
+  ko DM karta hai (naam, welcome, commands, custom commands,
+  keywords, schedules, notes, blocked users, stats counters).
+  File ek allowlist se banti hai — isme koi token ya AI key nahi
+  hoti, isliye forward karna safe hai (full "Is bot ko export
+  karo" file me token + keys hote hain, ye usse alag hai).
+- **📊 Stats — "Is hafte ke commands"** — Har bot ab
+  `cmd_history` {YYYY-MM-DD: count} rakhta hai (aakhri 8 din,
+  `record_daily_cmd` wali jagah maintain hota hai — `daily_cmds`
+  ke saath, same point). Stats screen, child `/stats` aur stats
+  export — teeno me "Is hafte ke commands: N" line hai (aakhri 7
+  din, aaj samet). Damaged history 0 padhti hai, kabhi crash
+  nahi karti.
 
 ## v1.1.50 — Anime Bot template, Stats "Aaj ke commands", Owner Panel "Saare notes", child-bot /poll, child-bot /coin (2026-12-10)
 
