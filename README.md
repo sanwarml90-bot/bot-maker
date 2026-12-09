@@ -1,7 +1,58 @@
-# Bot Creater v1.1.45 🤖
+# Bot Creater v1.1.46 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.46 — Child-bot /afk, /pin /unpin /purge, group notes, Stats Aaj ke naye users/groups (2026-12-10)
+
+Cycle 42 of the 30-min improvement loop.
+
+- **😴 Child-bot /afk** — `/afk [reason]` (jaise `/afk khaana kha
+  raha) — group + DM dono me chalta hai. Jab tak AFK ho, group me
+  koi tumhe reply kare ya @mention kare to bot ek baar per asker
+  batata hai: "😴 Rahul abhi AFK hai — khaana kha raha 🙂".
+  `/afk off` se AFK band hota hai; aur tumhara agla khud ka
+  message bhi AFK clear kar deta hai — bot batata hai tum kitni
+  der door the aur kis-kis ne tumhe poocha tha ("👋 Wapas aa gaye!
+  Tum 1 ghante 5 min AFK the. Asha, Neha ne tumhe yaad kiya. 🙂").
+  AFK status sirf memory me rehta hai (restart pe clear, kabhi
+  data.json me save nahi hota).
+- **📌 Child-bot /pin aur /unpin** — Sirf group me, sirf group
+  admin ke liye. `/pin` kisi message pe reply karke pin karta hai;
+  `/unpin` replied message ka pin hatata hai, aur bina reply ke
+  sabse recent pinned message ka pin hatata hai. Bot khud bhi
+  group admin hona chahiye (Pin Messages right ke saath) — right
+  na ho ya user admin na ho to imaandaar error milta hai, kuch
+  pin/unpin nahi hota.
+- **🧹 Child-bot /purge <N>** — Sirf group me, sirf group admin
+  ke liye. Group ke aakhri N messages delete karta hai (N 1–50;
+  50 se zyada likho to 50 pe clamp ho jata hai; 0, negative ya
+  non-numeric pe usage hint). `/purge` command message khud bhi
+  delete hota hai jab possible ho. Bot ko Delete Messages right
+  chahiye — na ho to imaandaar error aur kuch delete nahi hota.
+  Jo messages Telegram delete karne se mana kare (bahut purane),
+  wo chupchaap skip ho jate hain.
+- **📝 Child-bot group notes** — Group me notes save karo:
+  `/savenote <naam> <text>` (sirf bot owner ya group admin),
+  `/note <naam>` (koi bhi — note ka text milta hai), `/notes`
+  (saved notes ki list), `/delnote <naam>` (sirf owner/admin).
+  Naam lowercase, ek word, max 20 chars; text max 500 chars;
+  max 50 notes per bot. Notes bot ke data me save hote hain —
+  export/import ke saath round-trip karte hain (purane bots ke
+  liye backfill `{}`).
+- **📊 Stats — "Aaj ke naye users" aur "Aaj ke naye groups"** —
+  Child-bot `/stats` screen aur stats export dono me do nayi
+  lines: "Aaj ke naye users: N" (aaj pehli baar dikhe users,
+  `daily_new_users` se) aur "Aaj ke naye groups: N" (aaj pehli
+  baar dikhe groups, v1.1.45 wali `group_first_seen` map se — koi
+  naya storage field nahi). Ye "Is hafte naye users/groups" wali
+  week lines se alag hain (aaj vs pichle 7 din).
+- **🔒 Naye commands reserved hain** — `/afk`, `/pin`, `/unpin`,
+  `/purge`, `/savenote`, `/note`, `/notes`, `/delnote` ab
+  reserved built-ins hain (owner in naamon se custom command
+  nahi bana sakta — warna wo kabhi fire nahi hota), aur `/help`
+  me list hote hain. Koi template nahi badla; two-phase New Bot
+  flow, Edit flow, auto-backup/export/import sab pehle jaise hain.
 
 ## v1.1.45 — Fitness Bot template, Countdown Bot template, broadcast preview (users + groups), Stats Is hafte naye groups, child-bot /remind (2026-12-10)
 

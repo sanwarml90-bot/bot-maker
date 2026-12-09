@@ -22234,5 +22234,642 @@ class TestV1145Flows(unittest.IsolatedAsyncioTestCase):
                 1)
 
 
+# --------------------------------------------------------------------------
+# v1.1.46 regression tests: child-bot /afk, /pin /unpin /purge,
+# group notes (/savenote /note /notes /delnote), /stats "Aaj ke
+# naye users/groups".
+# --------------------------------------------------------------------------
+
+class TestV1146(unittest.TestCase):
+    """v1.1.46 pure tests: AFK set/mention/clear, pin/unpin/purge
+    routing + purge clamping, group notes (save/fetch/list/delete
+    + permission gates), stats today-lines (distinct from the
+    weekly lines), reserved commands + /help listing."""
+
+    # Fixed "now" for AFK math: Wed 2026-12-10 10:00 IST.
+    NOW_UTC = datetime(2026, 12, 10, 4, 30, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+        bm._AFK.clear()
+
+    def tearDown(self):
+        bm._AFK.clear()
+
+    def _today(self):
+        return bm.today_ist_str()
+
+    def _date(self, days_ago):
+        today = datetime.strptime(
+            bm.today_ist_str(), "%Y-%m-%d").date()
+        return (today - timedelta(days=days_ago)).isoformat()
+
+    # -- (a) AFK ------------------------------------------------------
+    def test_afk_duration_text(self):
+        self.assertEqual(bm.afk_duration_text(45), "45 sec")
+        self.assertEqual(bm.afk_duration_text(300), "5 min")
+        self.assertEqual(bm.afk_duration_text(2 * 3600 + 10 * 60),
+                         "2 ghante 10 min")
+        self.assertEqual(bm.afk_duration_text(3600), "1 ghante")
+        self.assertEqual(bm.afk_duration_text(27 * 3600),
+                         "1 din 3 ghante")
+
+    def test_afk_set_mention_clear(self):
+        bid = self.bot["id"]
+        since = self.NOW_UTC - timedelta(minutes=65)
+        reply = bm.set_afk(bid, 555, reason="khaana kha raha",
+                           username="rahul_bhai", name="Rahul",
+                           now=since)
+        self.assertIn("AFK ho gaye", reply)
+        self.assertIn("khaana kha raha", reply)
+        self.assertTrue(bm.is_afk(bid, 555))
+        self.assertFalse(bm.is_afk(bid, 777))
+        self.assertEqual(bm.afk_username_map(bid),
+                         {"rahul_bhai": 555})
+        # First mention by Asha: a notice with name + reason.
+        notice = bm.afk_mention_reply(bid, 555, 777, "Asha")
+        self.assertIn("Rahul", notice)
+        self.assertIn("AFK hai", notice)
+        self.assertIn("khaana kha raha", notice)
+        # Same asker again: nothing (once per asker).
+        self.assertIsNone(bm.afk_mention_reply(bid, 555, 777, "Asha"))
+        # A different asker still gets one.
+        self.assertIsNotNone(bm.afk_mention_reply(bid, 555, 888, "Neha"))
+        # Asking about yourself: nothing.
+        self.assertIsNone(bm.afk_mention_reply(bid, 555, 555, "Rahul"))
+        # Clearing reports the duration + who asked.
+        back = bm.clear_afk(bid, 555, now=self.NOW_UTC)
+        self.assertIn("Wapas aa gaye", back)
+        self.assertIn("1 ghante 5 min", back)
+        self.assertIn("Asha", back)
+        self.assertIn("Neha", back)
+        self.assertFalse(bm.is_afk(bid, 555))
+        # Clearing again: nothing.
+        self.assertIsNone(bm.clear_afk(bid, 555, now=self.NOW_UTC))
+
+    def test_afk_set_without_reason_and_off(self):
+        bid = self.bot["id"]
+        self.assertIn("AFK ho gaye",
+                      bm.set_afk(bid, 555, name="Rahul"))
+        self.assertIsNotNone(
+            bm.afk_mention_reply(bid, 555, 777, "Asha"))
+        back = bm.clear_afk(bid, 555)
+        self.assertIn("Wapas aa gaye", back)
+        self.assertIn("Asha", back)
+
+    def test_afk_mention_target_ids(self):
+        bid = self.bot["id"]
+        bm.set_afk(bid, 555, reason="so raha", username="rahul_bhai",
+                   name="Rahul")
+        # @username mention finds the AFK user; the sender never
+        # counts, and a non-AFK @name finds nobody.
+        msg = SimpleNamespace(
+            text="@rahul_bhai kahan ho?", caption=None,
+            reply_to_message=None, entities=None)
+        self.assertEqual(bm._afk_mention_target_ids(bid, msg, 777),
+                         [555])
+        self.assertEqual(bm._afk_mention_target_ids(bid, msg, 555), [])
+        msg2 = SimpleNamespace(
+            text="@kisi_aur hello", caption=None,
+            reply_to_message=None, entities=None)
+        self.assertEqual(bm._afk_mention_target_ids(bid, msg2, 777), [])
+        # A reply to the AFK user's message finds them too.
+        target_msg = SimpleNamespace(
+            from_user=SimpleNamespace(id=555))
+        msg3 = SimpleNamespace(
+            text="kahan ho?", caption=None,
+            reply_to_message=target_msg, entities=None)
+        self.assertEqual(bm._afk_mention_target_ids(bid, msg3, 777),
+                         [555])
+
+    def test_afk_route_set_and_off(self):
+        r = bm.route_child_message(self.bot, "/afk khaana kha raha",
+                                   555, user_name="Rahul",
+                                   user_username="rahul_bhai")
+        self.assertIn("AFK ho gaye", r["text"])
+        self.assertIn("khaana kha raha", r["text"])
+        self.assertTrue(bm.is_afk(self.bot["id"], 555))
+        # DM works too (group + DM).
+        r2 = bm.route_child_message(self.bot, "/afk off", 555)
+        self.assertIn("AFK band ho gaya", r2["text"])
+        self.assertFalse(bm.is_afk(self.bot["id"], 555))
+        # Off when not AFK: a polite line, not an error.
+        r3 = bm.route_child_message(self.bot, "/afk off", 555)
+        self.assertIn("the hi nahi", r3["text"])
+
+    # -- (b) pin / unpin / purge routing ------------------------------
+    def test_purge_count_parse(self):
+        self.assertEqual(bm.parse_purge_count("/purge 10"),
+                         (True, 10, None))
+        self.assertEqual(bm.parse_purge_count("/purge 1"),
+                         (True, 1, None))
+        # Above 50 clamps to 50 instead of erroring.
+        self.assertEqual(bm.parse_purge_count("/purge 99"),
+                         (True, 50, None))
+        self.assertEqual(bm.parse_purge_count("/purge 50"),
+                         (True, 50, None))
+        ok, _n, err = bm.parse_purge_count("/purge 0")
+        self.assertFalse(ok)
+        self.assertIn("1 se 50", err)
+        ok, _n, err = bm.parse_purge_count("/purge -5")
+        self.assertFalse(ok)
+        ok, _n, err = bm.parse_purge_count("/purge abc")
+        self.assertFalse(ok)
+        self.assertIn("Number me", err)
+        ok, _n, err = bm.parse_purge_count("/purge")
+        self.assertFalse(ok)
+        self.assertIn("Usage", err)
+
+    def test_pin_unpin_purge_router_group_only(self):
+        # DM: refused, no admin_action.
+        r = bm.route_child_message(self.bot, "/pin", 555)
+        self.assertIn("sirf group me", r["text"])
+        self.assertNotIn("admin_action", r)
+        # Group: an admin_action dict for the child _route to run.
+        r = bm.route_child_message(self.bot, "/pin", 555, is_group=True)
+        self.assertEqual(r.get("admin_action"), {"action": "pin"})
+        self.assertIsNone(r["text"])
+        r = bm.route_child_message(self.bot, "/unpin", 555,
+                                   is_group=True)
+        self.assertEqual(r.get("admin_action"), {"action": "unpin"})
+        r = bm.route_child_message(self.bot, "/purge 5", 555,
+                                   is_group=True)
+        self.assertEqual(r.get("admin_action"),
+                         {"action": "purge", "count": 5})
+        # Bad count: a usage hint, no admin_action.
+        r = bm.route_child_message(self.bot, "/purge abc", 555,
+                                   is_group=True)
+        self.assertIn("Number me", r["text"])
+        self.assertNotIn("admin_action", r)
+
+    # -- (c) group notes ----------------------------------------------
+    def test_note_name_validation(self):
+        self.assertEqual(bm.validate_note_name("Rules"), "rules")
+        self.assertEqual(bm.validate_note_name("  my_note1 "), "my_note1")
+        self.assertIsNone(bm.validate_note_name("my note"))
+        self.assertIsNone(bm.validate_note_name("my-note"))
+        self.assertIsNone(bm.validate_note_name("x" * 21))
+        self.assertIsNone(bm.validate_note_name(""))
+        self.assertIsNone(bm.validate_note_name(None))
+
+    def test_notes_save_fetch_list_delete(self):
+        # Non-admin, non-owner cannot save.
+        ok, msg = bm.save_group_note(self.bot, "rules", "Be nice",
+                                     can_manage=False)
+        self.assertFalse(ok)
+        self.assertIn("admin", msg)
+        # Owner saves; name normalizes to lowercase.
+        ok, msg = bm.save_group_note(self.bot, "Rules", "Be nice 🙂",
+                                     can_manage=True)
+        self.assertTrue(ok)
+        self.assertIn("rules", msg)
+        self.assertEqual(bm.get_group_note(self.bot, "RULES"),
+                         "Be nice 🙂")
+        self.assertEqual(bm.list_group_note_names(self.bot), ["rules"])
+        # Empty text / bad name / overlong text are refused.
+        ok, _m = bm.save_group_note(self.bot, "x", "   ",
+                                    can_manage=True)
+        self.assertFalse(ok)
+        ok, _m = bm.save_group_note(self.bot, "my note", "hi",
+                                    can_manage=True)
+        self.assertFalse(ok)
+        ok, _m = bm.save_group_note(self.bot, "big", "x" * 501,
+                                    can_manage=True)
+        self.assertFalse(ok)
+        # Non-admin cannot delete; admin can.
+        ok, _m = bm.delete_group_note(self.bot, "rules",
+                                      can_manage=False)
+        self.assertFalse(ok)
+        self.assertEqual(bm.get_group_note(self.bot, "rules"),
+                         "Be nice 🙂")
+        ok, msg = bm.delete_group_note(self.bot, "rules",
+                                       can_manage=True)
+        self.assertTrue(ok)
+        self.assertIsNone(bm.get_group_note(self.bot, "rules"))
+        self.assertEqual(bm.list_group_note_names(self.bot), [])
+        # Deleting a missing note is an honest error.
+        ok, msg = bm.delete_group_note(self.bot, "rules",
+                                       can_manage=True)
+        self.assertFalse(ok)
+        self.assertIn("koi note nahi", msg)
+
+    def test_notes_router_flow(self):
+        # DM: notes are group-only.
+        r = bm.route_child_message(self.bot, "/notes", 555)
+        self.assertIn("sirf group me", r["text"])
+        # A non-admin member cannot save; the owner can.
+        r = bm.route_child_message(self.bot,
+                                   "/savenote rules Be nice 🙂",
+                                   999, is_group=True)
+        self.assertIn("admin", r["text"])
+        r = bm.route_child_message(self.bot,
+                                   "/savenote rules Be nice 🙂",
+                                   111, is_group=True)
+        self.assertIn("save ho gaya", r["text"])
+        # Anyone in the group can fetch; the list shows the name.
+        r = bm.route_child_message(self.bot, "/note rules", 999,
+                                   is_group=True)
+        self.assertEqual(r["text"], "Be nice 🙂")
+        r = bm.route_child_message(self.bot, "/notes", 999,
+                                   is_group=True)
+        self.assertIn("rules", r["text"])
+        r = bm.route_child_message(self.bot, "/note missing", 999,
+                                   is_group=True)
+        self.assertIn("koi note nahi", r["text"])
+        # Group admin (is_group_admin) can delete; a member cannot.
+        r = bm.route_child_message(self.bot, "/delnote rules", 999,
+                                   is_group=True)
+        self.assertIn("admin", r["text"])
+        r = bm.route_child_message(self.bot, "/delnote rules", 999,
+                                   is_group=True, is_group_admin=True)
+        self.assertIn("delete ho gaya", r["text"])
+        r = bm.route_child_message(self.bot, "/notes", 999,
+                                   is_group=True)
+        self.assertIn("koi note nahi", r["text"])
+
+    def test_notes_backfill_and_export_roundtrip(self):
+        # A bot without notes backfills to {}.
+        self.bot.pop("notes", None)
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["notes"], {})
+        ok, _m = bm.save_group_note(self.bot, "rules", "Be nice 🙂",
+                                    can_manage=True)
+        self.assertTrue(ok)
+        self.store.set_bot(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        self.assertEqual(exported["bots"][self.bot["id"]]["notes"],
+                         {"rules": "Be nice 🙂"})
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["notes"], {"rules": "Be nice 🙂"})
+        # A damaged notes dict backfills clean (bad names dropped).
+        got["notes"] = {"ok": "fine", "bad name": "x",
+                        "alsobad!": "y", "toolongname12345678901": "z"}
+        bm._normalize_bot_fields(got)
+        self.assertEqual(got["notes"], {"ok": "fine"})
+
+    # -- (d) stats today-lines -----------------------------------------
+    def test_new_groups_today(self):
+        today = self._today()
+        self.bot["group_first_seen"] = {
+            "-100": today, "-200": today, "-300": self._date(1),
+            "-400": "not-a-date",
+        }
+        self.assertEqual(bm.new_groups_today(self.bot), 2)
+        self.bot["group_first_seen"] = {}
+        self.assertEqual(bm.new_groups_today(self.bot), 0)
+        self.bot.pop("group_first_seen", None)
+        self.assertEqual(bm.new_groups_today(self.bot), 0)
+
+    def test_stats_today_lines_distinct_from_weekly(self):
+        today = self._today()
+        self.bot["daily_new_users"] = {"date": today, "count": 2}
+        self.bot["new_users_history"] = {today: 2,
+                                         self._date(1): 3}
+        self.bot["group_first_seen"] = {
+            "-100": today, "-200": today, "-300": self._date(2)}
+        text = bm.stats_text(self.bot)
+        self.assertIn("Aaj ke naye users: 2", text)
+        self.assertIn("Aaj ke naye groups: 2", text)
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Aaj ke naye users: 2", body)
+        self.assertIn("Aaj ke naye groups: 2", body)
+        # The weekly lines are still there — with DIFFERENT values,
+        # so the new today-lines are not a relabel of the week.
+        self.assertIn("Is hafte naye users: 5", body)
+        self.assertIn("Is hafte naye groups: 3", body)
+
+    def test_stats_today_lines_zero(self):
+        text = bm.stats_text(self.bot)
+        self.assertIn("Aaj ke naye users: 0", text)
+        self.assertIn("Aaj ke naye groups: 0", text)
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Aaj ke naye users: 0", body)
+        self.assertIn("Aaj ke naye groups: 0", body)
+
+    # -- reserved + /help ----------------------------------------------
+    def test_new_commands_reserved(self):
+        for cmd in ("/afk", "/pin", "/unpin", "/purge",
+                    "/savenote", "/note", "/notes", "/delnote"):
+            self.assertIn(cmd, bm.RESERVED_COMMANDS)
+            self.assertIsNone(bm.validate_custom_command_name(cmd))
+        self.assertEqual(bm.validate_custom_command_name("/hello"),
+                         "/hello")
+
+    def test_help_lists_new_commands(self):
+        r = bm.route_child_message(self.bot, "/help", 999)
+        for cmd in ("/afk", "/pin", "/unpin", "/purge",
+                    "/savenote", "/note", "/notes", "/delnote"):
+            self.assertIn(cmd, r["text"])
+
+
+class TestV1146Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.46 flows through the real child _route: /pin /unpin /
+    purge with a mocked client (permission + success paths), the
+    /savenote admin gate, and AFK set / mention / clear."""
+
+    BOT_ID = 424242
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = False
+        self.store.set_bot(self.bot)
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+        bm._AFK.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+        bm._AFK.clear()
+
+    class _FakeAdminClient:
+        """Stands in for the child Pyrogram client for admin
+        actions: get_chat_member / get_me / pin / unpin / history /
+        delete, all recorded."""
+
+        def __init__(self, admin_ids=(), bot_status="administrator",
+                     bot_can_pin=True, bot_can_delete=True,
+                     history_ids=None, fail_delete=False,
+                     fail_pin=False, bot_id=424242):
+            self.admin_ids = set(admin_ids)
+            self.bot_status = bot_status
+            self.bot_can_pin = bot_can_pin
+            self.bot_can_delete = bot_can_delete
+            self.history_ids = list(history_ids or [])
+            self.fail_delete = fail_delete
+            self.fail_pin = fail_pin
+            self.bot_id = bot_id
+            self.pinned = []
+            self.unpinned = []
+            self.deleted_calls = []
+            self.history_calls = []
+            self.member_calls = []
+
+        async def get_chat_member(self, chat_id, user_id):
+            self.member_calls.append((chat_id, user_id))
+            if user_id == self.bot_id:
+                st = self.bot_status
+                priv = SimpleNamespace(
+                    can_pin_messages=self.bot_can_pin,
+                    can_delete_messages=self.bot_can_delete)
+            elif user_id in self.admin_ids:
+                st = "administrator"
+                priv = SimpleNamespace(can_pin_messages=True,
+                                       can_delete_messages=True)
+            else:
+                st = "member"
+                priv = None
+            return SimpleNamespace(
+                status=SimpleNamespace(name=st.upper()),
+                privileges=priv)
+
+        async def get_me(self):
+            return SimpleNamespace(id=self.bot_id)
+
+        async def pin_chat_message(self, chat_id, message_id,
+                                   disable_notification=False, **_kw):
+            if self.fail_pin:
+                raise RuntimeError("pin fail")
+            self.pinned.append((chat_id, message_id))
+
+        async def unpin_chat_message(self, chat_id, message_id=0,
+                                     **_kw):
+            self.unpinned.append((chat_id, message_id))
+
+        async def get_chat_history(self, chat_id, limit=0, **_kw):
+            self.history_calls.append((chat_id, limit))
+            for mid in self.history_ids[:limit]:
+                yield SimpleNamespace(id=mid)
+
+        async def delete_messages(self, chat_id, message_ids, **_kw):
+            self.deleted_calls.append((chat_id, message_ids))
+            if self.fail_delete:
+                raise RuntimeError("delete fail")
+            if isinstance(message_ids, int):
+                return 1
+            return len(message_ids)
+
+    class _FakeChildChat:
+        def __init__(self, ctype, cid):
+            self.type = ctype
+            self.id = cid
+
+    class _FakeChildUser:
+        def __init__(self, uid, name, username=None):
+            self.id = uid
+            self.first_name = name
+            self.username = username
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, ctype="group", cid=-100,
+                     mid=99, username=None, reply_to=None):
+            self.from_user = TestV1146Flows._FakeChildUser(
+                uid, name, username)
+            self.text = text
+            self.caption = None
+            self.id = mid
+            self.reply_to_message = reply_to
+            self.entities = None
+            self.chat = TestV1146Flows._FakeChildChat(ctype, cid)
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    def _msg(self, uid, name, text, **kw):
+        return self._FakeChildMsg(uid, name, text, **kw)
+
+    # -- (b) pin / unpin / purge ---------------------------------------
+    async def test_pin_admin_success(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={555})
+            target = self._msg(777, "Asha", "hello", mid=42)
+            msg = self._msg(555, "Rahul", "/pin", reply_to=target)
+            await route(client, msg)
+            self.assertEqual(client.pinned, [(-100, 42)])
+            self.assertIn("Pin ho gaya", msg.replied[-1])
+
+    async def test_pin_non_admin_refused(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={111})
+            target = self._msg(777, "Asha", "hello", mid=42)
+            msg = self._msg(555, "Rahul", "/pin", reply_to=target)
+            await route(client, msg)
+            self.assertEqual(client.pinned, [])
+            self.assertIn("Sirf group admin", msg.replied[-1])
+
+    async def test_pin_bot_without_pin_right(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={555},
+                                           bot_can_pin=False)
+            target = self._msg(777, "Asha", "hello", mid=42)
+            msg = self._msg(555, "Rahul", "/pin", reply_to=target)
+            await route(client, msg)
+            self.assertEqual(client.pinned, [])
+            self.assertIn("Pin Messages", msg.replied[-1])
+
+    async def test_pin_no_reply_usage(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={555})
+            msg = self._msg(555, "Rahul", "/pin")
+            await route(client, msg)
+            self.assertEqual(client.pinned, [])
+            self.assertIn("reply karke /pin", msg.replied[-1])
+
+    async def test_unpin_no_reply_unpins_recent(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={555})
+            msg = self._msg(555, "Rahul", "/unpin")
+            await route(client, msg)
+            # No message id = the most recent pinned message.
+            self.assertEqual(client.unpinned, [(-100, 0)])
+            self.assertIn("Pin hat gaya", msg.replied[-1])
+
+    async def test_unpin_reply_unpins_that_message(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={555})
+            target = self._msg(777, "Asha", "hello", mid=42)
+            msg = self._msg(555, "Rahul", "/unpin", reply_to=target)
+            await route(client, msg)
+            self.assertEqual(client.unpinned, [(-100, 42)])
+            self.assertIn("Pin hat gaya", msg.replied[-1])
+
+    async def test_purge_deletes_last_n(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(
+                admin_ids={555}, history_ids=[50, 49, 48, 47])
+            msg = self._msg(555, "Rahul", "/purge 3", mid=99)
+            await route(client, msg)
+            self.assertEqual(client.history_calls, [(-100, 3)])
+            # Last 3 history messages + the /purge command itself.
+            self.assertEqual(client.deleted_calls,
+                             [(-100, [50, 49, 48, 99])])
+            self.assertIn("4 messages delete ho gaye", msg.replied[-1])
+
+    async def test_purge_clamped_to_50(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(
+                admin_ids={555}, history_ids=[50, 49, 48])
+            msg = self._msg(555, "Rahul", "/purge 99", mid=99)
+            await route(client, msg)
+            self.assertEqual(client.history_calls, [(-100, 50)])
+
+    async def test_purge_non_admin_refused(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(
+                admin_ids={111}, history_ids=[50, 49])
+            msg = self._msg(555, "Rahul", "/purge 2", mid=99)
+            await route(client, msg)
+            self.assertEqual(client.deleted_calls, [])
+            self.assertIn("Sirf group admin", msg.replied[-1])
+
+    async def test_purge_bot_without_delete_right(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(
+                admin_ids={555}, bot_can_delete=False,
+                history_ids=[50, 49])
+            msg = self._msg(555, "Rahul", "/purge 2", mid=99)
+            await route(client, msg)
+            self.assertEqual(client.deleted_calls, [])
+            self.assertIn("Delete Messages", msg.replied[-1])
+
+    async def test_purge_delete_failure_is_honest(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(
+                admin_ids={555}, history_ids=[50, 49],
+                fail_delete=True)
+            msg = self._msg(555, "Rahul", "/purge 2", mid=99)
+            await route(client, msg)
+            self.assertIn("delete nahi hua", msg.replied[-1])
+
+    # -- (c) notes admin gate ------------------------------------------
+    async def test_savenote_admin_gate_via_route(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient(admin_ids={556})
+            # A plain member cannot save.
+            msg = self._msg(555, "Rahul",
+                            "/savenote rules Be nice 🙂")
+            await route(client, msg)
+            self.assertIn("admin", msg.replied[-1])
+            self.assertEqual(self.store.get_bot(
+                self.bot["id"]).get("notes", {}), {})
+            # A group admin can — and anyone can then fetch it.
+            msg2 = self._msg(556, "Asha",
+                             "/savenote rules Be nice 🙂")
+            await route(client, msg2)
+            self.assertIn("save ho gaya", msg2.replied[-1])
+            self.assertEqual(self.store.get_bot(
+                self.bot["id"])["notes"], {"rules": "Be nice 🙂"})
+            msg3 = self._msg(555, "Rahul", "/note rules")
+            await route(client, msg3)
+            self.assertEqual(msg3.replied[-1], "Be nice 🙂")
+            # A member cannot delete it; the admin can.
+            msg4 = self._msg(555, "Rahul", "/delnote rules")
+            await route(client, msg4)
+            self.assertIn("admin", msg4.replied[-1])
+            msg5 = self._msg(556, "Asha", "/delnote rules")
+            await route(client, msg5)
+            self.assertIn("delete ho gaya", msg5.replied[-1])
+            self.assertEqual(self.store.get_bot(
+                self.bot["id"])["notes"], {})
+
+    # -- (a) AFK --------------------------------------------------------
+    async def test_afk_set_mention_clear_via_route(self):
+        async with _ChildHarness(self.store, self.bot["id"]) as h:
+            route = h.cbs["_route"]
+            client = self._FakeAdminClient()
+            # Rahul goes AFK with a reason.
+            msg = self._msg(555, "Rahul", "/afk khaana kha raha",
+                            username="rahul_bhai")
+            await route(client, msg)
+            self.assertIn("AFK ho gaye", msg.replied[-1])
+            self.assertTrue(bm.is_afk(self.bot["id"], 555))
+            # Asha replies to Rahul's message: one AFK notice.
+            target = self._msg(555, "Rahul", "main ja raha", mid=42)
+            msg2 = self._msg(777, "Asha", "kahan ho?",
+                             reply_to=target)
+            await route(client, msg2)
+            self.assertTrue(any("AFK hai" in t for t in msg2.replied))
+            self.assertTrue(any("khaana kha raha" in t
+                                for t in msg2.replied))
+            # Asha asks again: no second notice.
+            msg3 = self._msg(777, "Asha", "kahan ho? phir",
+                             reply_to=target)
+            await route(client, msg3)
+            self.assertFalse(any("AFK hai" in t for t in msg3.replied))
+            # A @username mention from someone else still notifies.
+            msg4 = self._msg(888, "Neha", "@rahul_bhai kahan ho?")
+            await route(client, msg4)
+            self.assertTrue(any("AFK hai" in t for t in msg4.replied))
+            # Rahul's next own message clears AFK — welcome-back
+            # names who asked, and the message still routes.
+            msg5 = self._msg(555, "Rahul", "wapas aa gaya")
+            await route(client, msg5)
+            self.assertFalse(bm.is_afk(self.bot["id"], 555))
+            self.assertIn("Wapas aa gaye", msg5.replied[0])
+            self.assertIn("Asha", msg5.replied[0])
+            self.assertIn("Neha", msg5.replied[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

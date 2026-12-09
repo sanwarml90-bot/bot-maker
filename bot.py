@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.45"
+VERSION = "1.1.46"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -102,6 +102,13 @@ REMINDER_MAX_MINUTES = 1440
 MAX_REMINDER_TEXT_LEN = 300
 REMINDER_EXPIRY_HOURS = 24
 MAX_REMINDERS_PER_BOT = 100
+# v1.1.46 limits: child-bot /afk reason, /purge count, group notes
+# (name length, text length, notes kept per bot).
+MAX_AFK_REASON_LEN = 100
+MAX_PURGE_COUNT = 50
+MAX_NOTE_NAME_LEN = 20
+MAX_NOTE_TEXT_LEN = 500
+MAX_NOTES_PER_BOT = 50
 # v1.1.24 limits: owner broadcast templates kept, max chars each.
 MAX_BROADCAST_TEMPLATES = 3
 MAX_BROADCAST_TEMPLATE_LEN = 500
@@ -1767,6 +1774,31 @@ def _normalize_bot_fields(bot: dict) -> None:
                     and d >= cutoff:
                 clean_gfs[str(gid_int)] = d
         bot["group_first_seen"] = clean_gfs
+    # (v1.1.46): group notes — bot["notes"] is {"name": text} for
+    # the /savenote /note /notes /delnote group commands. A damaged
+    # dict is reset to empty (only lowercase single-word names up
+    # to MAX_NOTE_NAME_LEN with non-empty text up to
+    # MAX_NOTE_TEXT_LEN survive, capped at MAX_NOTES_PER_BOT);
+    # pre-v1.1.46 bots start empty. Export/import round-trips the
+    # whole bot dict, so notes travel with the rest of the data.
+    gn = bot.get("notes")
+    if not isinstance(gn, dict):
+        bot["notes"] = {}
+    else:
+        clean_notes = {}
+        for name, ntext in gn.items():
+            if not isinstance(name, str):
+                continue
+            nn = name.strip().lower()
+            if not nn or len(nn) > MAX_NOTE_NAME_LEN \
+                    or not re.fullmatch(r"[a-z0-9_]+", nn):
+                continue
+            if isinstance(ntext, str) and ntext.strip() \
+                    and len(ntext.strip()) <= MAX_NOTE_TEXT_LEN:
+                clean_notes[nn] = ntext.strip()
+            if len(clean_notes) >= MAX_NOTES_PER_BOT:
+                break
+        bot["notes"] = clean_notes
     # (v1.1.45): child-bot reminders — bot["reminders"] is a list
     # of {"user_id": int, "text": str, "due_iso": str (UTC),
     # "id": str}. A damaged list is reset to empty; damaged
@@ -4078,6 +4110,10 @@ def help_text(bot: dict) -> str:
     # for every bot (DM reminders), so they are listed too.
     cmds.add("/remind")
     cmds.add("/reminders")
+    # v1.1.46: /afk, /pin, /unpin, /purge and the group notes are
+    # built-in child commands for every bot, so they are listed too.
+    cmds.update(["/afk", "/pin", "/unpin", "/purge",
+                 "/savenote", "/note", "/notes", "/delnote"])
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -4107,6 +4143,11 @@ def stats_text(bot: dict) -> str:
         f"AI replies: {ai_replies_total(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
+        # (v1.1.46) Today's new users + new groups (IST) — the same
+        # values as the stats export; the weekly "Is hafte naye
+        # users/groups" lines live on the Stats screen, not here.
+        f"Aaj ke naye users: {daily_new_users_today(bot)}\n"
+        f"Aaj ke naye groups: {new_groups_today(bot)}\n"
         f"Status: {'ON' if bot.get('on') else 'OFF'}"
     )
 
@@ -4574,6 +4615,24 @@ def new_groups_week_total(bot: dict, now=None) -> int:
     return n
 
 
+def new_groups_today(bot: dict, now=None) -> int:
+    """Groups first seen TODAY (IST, v1.1.46): the count of
+    bot["group_first_seen"] entries dated today — the mirror of
+    daily_new_users_today, but for groups (a date map, not a count
+    map, so each group counts once). Reuses the v1.1.45 map — no new
+    storage field. A bot with no history reads as 0. Pure —
+    computed, no new counting anywhere."""
+    hist = bot.get("group_first_seen") or {}
+    if not isinstance(hist, dict):
+        return 0
+    today = today_ist_str(now)
+    n = 0
+    for d in hist.values():
+        if isinstance(d, str) and d == today:
+            n += 1
+    return n
+
+
 def msgs_last_7d_total(bot: dict) -> int:
     """Messages this bot got in the last 7 stored days (v1.1.33):
     the sum of bot["msg_history"] — the rolling 7-day total, NOT
@@ -4626,6 +4685,11 @@ def build_stats_export_text(bot: dict) -> str:
         # screen (sum of keyword_hits).
         f"Keyword replies: {keyword_replies_total(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
+        # (v1.1.46) Today's new users + new groups (IST) — same
+        # values as the child-bot /stats screen, distinct from the
+        # "Is hafte naye users/groups" week lines below.
+        f"Aaj ke naye users: {daily_new_users_today(bot)}",
+        f"Aaj ke naye groups: {new_groups_today(bot)}",
         # (v1.1.31) New users this week — same value as the Stats
         # screen (sum of the stored 7 days).
         f"Is hafte naye users: {new_users_week_total(bot)}",
@@ -8022,9 +8086,15 @@ _CUSTOM_CMD_RE = re.compile(r"^/[a-z0-9_]{1,31}$")
 # stops an owner adding a custom /rules that silently never fires.
 # (v1.1.45) /remind + /reminders (DM reminders, served for every
 # bot) are built-ins too, for the same reason.
+# (v1.1.46) /afk, /pin, /unpin, /purge and the group notes
+# (/savenote /note /notes /delnote) are built-ins too, for the
+# same reason — a custom command with one of these names would
+# silently never fire.
 RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      "/id", "/roll", "/time", "/rules",
-                     "/remind", "/reminders")
+                     "/remind", "/reminders",
+                     "/afk", "/pin", "/unpin", "/purge",
+                     "/savenote", "/note", "/notes", "/delnote")
 
 
 def validate_custom_command_name(name: str):
@@ -9227,10 +9297,389 @@ async def sync_child_commands_menu(client, store: Store,
     return True, "Menu sync ho gaya ✅"
 
 
+# --------------------------------------------------------------------------
+# v1.1.46 — child-bot /afk, group notes (/savenote /note /notes
+# /delnote), /pin /unpin /purge (group admin actions), /stats
+# "Aaj ke naye users/groups". AFK state lives ONLY in memory
+# (a restart clears it, it never lands in data.json); notes live
+# on the bot record (export/import round-trips them, backfilled
+# in _normalize_bot_fields). None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+_AFK = {}  # bot_id -> {user_id: AFK entry} (memory only, v1.1.46)
+
+
+def afk_duration_text(seconds: float) -> str:
+    """An AFK stretch as short Hinglish: "45 sec", "5 min",
+    "2 ghante 10 min", "1 din 3 ghante". Pure."""
+    secs = max(0, int(seconds or 0))
+    if secs < 60:
+        return f"{secs} sec"
+    mins, _s = divmod(secs, 60)
+    if mins < 60:
+        return f"{mins} min"
+    hours, mins = divmod(mins, 60)
+    if hours < 24:
+        return f"{hours} ghante" + (f" {mins} min" if mins else "")
+    days, hours = divmod(hours, 24)
+    return f"{days} din" + (f" {hours} ghante" if hours else "")
+
+
+def set_afk(bot_id: str, user_id: int, reason: str = "",
+            username: str = "", name: str = "", now=None) -> str:
+    """Mark a user AFK for one child bot (v1.1.46): in-memory only —
+    a restart clears it, and it never lands in data.json. Setting
+    AFK again refreshes the reason; who already asked stays. The
+    @username (when known) is kept so @mentions can be matched.
+    Returns the confirmation reply. Pure (no network)."""
+    entries = _AFK.setdefault(bot_id, {})
+    old = entries.get(user_id) or {}
+    asked = old.get("asked") or []
+    reason = (reason or "").strip()[:MAX_AFK_REASON_LEN]
+    entries[user_id] = {
+        "since": _as_utc_dt(now),
+        "reason": reason,
+        "username": (username or "").strip().lower(),
+        "name": (name or "").strip(),
+        "asked": asked,
+    }
+    if reason:
+        return f"😴 AFK ho gaye — {reason}"
+    return "😴 AFK ho gaye — koi poochhega to bata dunga 🙂"
+
+
+def is_afk(bot_id: str, user_id: int) -> bool:
+    """True when this user is AFK on this bot (v1.1.46). Pure."""
+    return user_id in (_AFK.get(bot_id) or {})
+
+
+def clear_afk(bot_id: str, user_id: int, now=None):
+    """Clear a user's AFK status (v1.1.46): the welcome-back reply
+    with how long they were away and who asked about them, or None
+    when they were not AFK. Pure."""
+    entries = _AFK.get(bot_id) or {}
+    entry = entries.pop(user_id, None)
+    if entry is None:
+        return None
+    if not entries:
+        _AFK.pop(bot_id, None)
+    since = entry.get("since")
+    dur = ""
+    if isinstance(since, datetime):
+        dur = afk_duration_text(
+            (_as_utc_dt(now) - since).total_seconds())
+    asked = []
+    for item in (entry.get("asked") or []):
+        if isinstance(item, (list, tuple)) and len(item) == 2 \
+                and isinstance(item[1], str) and item[1].strip():
+            asked.append(item[1].strip())
+    text = "👋 Wapas aa gaye!"
+    if dur:
+        text += f" Tum {dur} AFK the."
+    if len(asked) == 1:
+        text += f" {asked[0]} ne tumhe poocha tha."
+    elif len(asked) > 1:
+        text += f" {', '.join(asked)} ne tumhe yaad kiya."
+    return text + " 🙂"
+
+
+def afk_mention_reply(bot_id: str, target_id: int, asker_id: int,
+                      asker_name: str = "", now=None):
+    """The once-per-asker AFK notice (v1.1.46): the first time this
+    asker mentions/replies to an AFK user, the reply text ("😴 X
+    abhi AFK hai — reason"); the same asker asking again gets None,
+    and asking about yourself gets None. Pure."""
+    if asker_id == target_id:
+        return None
+    entry = (_AFK.get(bot_id) or {}).get(target_id)
+    if entry is None:
+        return None
+    asked = entry.setdefault("asked", [])
+    for item in asked:
+        if isinstance(item, (list, tuple)) and len(item) == 2 \
+                and item[0] == asker_id:
+            return None
+    asked.append([asker_id, (asker_name or "").strip() or "Kisi ne"])
+    name = (entry.get("name") or "").strip() or "Ye user"
+    reason = (entry.get("reason") or "").strip()
+    if reason:
+        return f"😴 {name} abhi AFK hai — {reason} 🙂"
+    return f"😴 {name} abhi AFK hai 🙂"
+
+
+def afk_username_map(bot_id: str) -> dict:
+    """{lowercase @username: user_id} for this bot's AFK users
+    (v1.1.46) — so a group @mention can find its AFK target. Pure."""
+    out = {}
+    for uid, entry in (_AFK.get(bot_id) or {}).items():
+        uname = (entry.get("username") or "").strip().lower()
+        if uname:
+            out[uname] = uid
+    return out
+
+
+def _afk_mention_target_ids(bot_id: str, msg, sender_id: int) -> list:
+    """User ids of AFK users this group message mentions or replies
+    to (v1.1.46): a reply to their message, an @username in the
+    text, or a TEXT_MENTION entity. The sender themself never
+    counts. Pure (reads only the in-memory AFK map)."""
+    targets = []
+    reply_to = getattr(msg, "reply_to_message", None)
+    ru = getattr(reply_to, "from_user", None) if reply_to else None
+    rid = getattr(ru, "id", None) if ru is not None else None
+    if isinstance(rid, int) and rid != sender_id and is_afk(bot_id, rid):
+        targets.append(rid)
+    text = (getattr(msg, "text", None)
+            or getattr(msg, "caption", None) or "")
+    if isinstance(text, str) and text:
+        by_name = afk_username_map(bot_id)
+        for m in re.finditer(r"@([A-Za-z0-9_]{5,32})", text):
+            uid = by_name.get(m.group(1).lower())
+            if uid is not None and uid != sender_id \
+                    and uid not in targets:
+                targets.append(uid)
+    for ent in (getattr(msg, "entities", None) or []):
+        etype = getattr(ent, "type", None)
+        tname = (getattr(etype, "name", None)
+                 or str(etype or "")).lower()
+        if not tname.endswith("text_mention"):
+            continue
+        uid = getattr(getattr(ent, "user", None), "id", None)
+        if isinstance(uid, int) and uid != sender_id \
+                and uid not in targets and is_afk(bot_id, uid):
+            targets.append(uid)
+    return targets
+
+
+def validate_note_name(name) -> str:
+    """A group-note name, normalized: lowercase, one word
+    (letters/digits/underscore), max MAX_NOTE_NAME_LEN chars.
+    None when the name is unusable. Pure."""
+    name = (name or "").strip().lower()
+    if not name or len(name) > MAX_NOTE_NAME_LEN:
+        return None
+    if not re.fullmatch(r"[a-z0-9_]+", name):
+        return None
+    return name
+
+
+def save_group_note(bot: dict, name: str, text: str,
+                    can_manage: bool) -> tuple:
+    """Save one group note (v1.1.46): bot["notes"][name] = text.
+    Only the bot owner or a group admin may save (the caller
+    passes can_manage). Returns (ok, message). Pure — the caller
+    saves the bot (the child _route saves after routing)."""
+    if not can_manage:
+        return False, ("Sirf group admin ya bot owner note save kar "
+                       "sakta hai 🙂")
+    nn = validate_note_name(name)
+    if nn is None:
+        return False, ("Note ka naam ek word me likho (a-z, 0-9, _) — "
+                       f"max {MAX_NOTE_NAME_LEN} chars 🙂")
+    text = (text or "").strip()
+    if not text:
+        return False, "Note ka text khaali hai — kuch likho 🙂"
+    if len(text) > MAX_NOTE_TEXT_LEN:
+        return False, (f"Note bahut lamba hai ({len(text)} chars) — "
+                       f"max {MAX_NOTE_TEXT_LEN} chars.")
+    notes = bot.get("notes")
+    if not isinstance(notes, dict):
+        notes = bot["notes"] = {}
+    if nn not in notes and len(notes) >= MAX_NOTES_PER_BOT:
+        return False, (f"Max {MAX_NOTES_PER_BOT} notes — pehle koi "
+                       "delete karo (/delnote)")
+    notes[nn] = text
+    return True, f"📌 Note save ho gaya: {nn}"
+
+
+def get_group_note(bot: dict, name: str):
+    """One saved group note's text, or None (v1.1.46). Pure."""
+    nn = validate_note_name(name)
+    if nn is None:
+        return None
+    notes = bot.get("notes") or {}
+    if not isinstance(notes, dict):
+        return None
+    text = notes.get(nn)
+    return text if isinstance(text, str) else None
+
+
+def list_group_note_names(bot: dict) -> list:
+    """Saved group-note names, sorted (v1.1.46). Pure."""
+    notes = bot.get("notes") or {}
+    if not isinstance(notes, dict):
+        return []
+    return sorted(n for n in notes if isinstance(n, str))
+
+
+def delete_group_note(bot: dict, name: str, can_manage: bool) -> tuple:
+    """Delete one group note (v1.1.46): owner/admin only, same gate
+    as saving. Returns (ok, message). Pure — the caller saves."""
+    if not can_manage:
+        return False, ("Sirf group admin ya bot owner note delete kar "
+                       "sakta hai 🙂")
+    nn = validate_note_name(name)
+    if nn is None:
+        return False, ("Note ka naam ek word me likho (a-z, 0-9, _) — "
+                       f"max {MAX_NOTE_NAME_LEN} chars 🙂")
+    notes = bot.get("notes") or {}
+    if not isinstance(notes, dict) or nn not in notes:
+        return False, "Aisa koi note nahi hai 🙂 /notes se list dekho"
+    del notes[nn]
+    return True, f"Note delete ho gaya ✅ ({nn})"
+
+
+def parse_purge_count(text: str) -> tuple:
+    """Parse "/purge <N>" (v1.1.46): N must be an int, 1 or more —
+    above MAX_PURGE_COUNT it clamps to MAX_PURGE_COUNT instead of
+    erroring. 0, negative or non-numeric N is a short usage hint.
+    Returns (ok, count_or_None, error_or_None). Pure."""
+    parts = (text or "").strip().split()
+    if not parts or parts[0].split("@")[0].lower() != "/purge":
+        return False, None, "Usage: /purge <1-50>"
+    if len(parts) < 2:
+        return False, None, ("Usage: /purge <1-50>\n"
+                             "Jaise: /purge 10")
+    try:
+        n = int(parts[1])
+    except ValueError:
+        return False, None, "Number me likho — jaise /purge 10 🙂"
+    if n < 1:
+        return False, None, "1 se 50 ke beech likho 🙂"
+    if n > MAX_PURGE_COUNT:
+        n = MAX_PURGE_COUNT
+    return True, n, None
+
+
+async def _child_chat_member_status(client, chat_id, user_id):
+    """(is_admin, can_pin, can_delete) for one user in a chat, or
+    None when the check itself fails (network error, user not in
+    the chat, no client). The creator counts as admin with every
+    right; an administrator's rights come from their privileges
+    (a missing privileges block reads as no rights). Never raises."""
+    if client is None or chat_id is None or user_id is None:
+        return None
+    try:
+        member = await client.get_chat_member(chat_id, user_id)
+    except Exception:
+        return None
+    status = getattr(member, "status", None)
+    name = (getattr(status, "name", None) or str(status) or "").lower()
+    if name == "creator":
+        return (True, True, True)
+    if name != "administrator":
+        return (False, False, False)
+    priv = getattr(member, "privileges", None)
+    can_pin = bool(getattr(priv, "can_pin_messages", False)) \
+        if priv is not None else False
+    can_del = bool(getattr(priv, "can_delete_messages", False)) \
+        if priv is not None else False
+    return (True, can_pin, can_del)
+
+
+async def perform_child_admin_action(client, bot: dict, chat_id,
+                                     user_id: int, action: dict,
+                                     reply_to_msg_id=None,
+                                     msg_id=None) -> str:
+    """Run one group admin action for a child bot (v1.1.46): /pin,
+    /unpin or /purge. The user must be a group admin and the bot
+    itself must be an admin with the right the action needs (Pin
+    Messages for pin/unpin, Delete Messages for purge) — otherwise
+    an honest error and nothing happens. /pin needs a replied-to
+    message; /unpin with no reply unpins the most recent pinned
+    message; /purge deletes the last N messages (1–50, clamped),
+    the /purge command message included when possible, skipping
+    per-message failures silently (old messages Telegram refuses).
+    Returns the reply text (always a string). Never raises."""
+    if client is None or chat_id is None:
+        return "Bot abhi ready nahi hai — thodi der baad try karo 🙂"
+    kind = (action or {}).get("action")
+    if kind not in ("pin", "unpin", "purge"):
+        return "Ye command samajh nahi aaya 🙂"
+    if kind == "pin" and not reply_to_msg_id:
+        return "Kisi message pe reply karke /pin likho 🙂"
+    # The user must be a group admin (creator or administrator).
+    user_st = await _child_chat_member_status(client, chat_id, user_id)
+    if user_st is None:
+        return "Admin status check nahi ho paya — phir try karo 🙂"
+    if not user_st[0]:
+        return "Sirf group admin ye command chala sakta hai 🙂"
+    # The bot itself must be an admin with the right for the action.
+    try:
+        me = await client.get_me()
+        bot_id = getattr(me, "id", None)
+    except Exception:
+        return "Bot ka status check nahi ho paya — phir try karo 🙂"
+    bot_st = await _child_chat_member_status(client, chat_id, bot_id)
+    if bot_st is None:
+        return "Bot ka admin status check nahi ho paya — phir try karo 🙂"
+    if not bot_st[0]:
+        return ("Mujhe admin banao pehle 🙂 (group settings me bot ko "
+                "admin banao)")
+    if kind in ("pin", "unpin") and not bot_st[1]:
+        return ("Mujhe pin karne ka right nahi hai — admin settings me "
+                "\"Pin Messages\" ON karo 🙂")
+    if kind == "purge" and not bot_st[2]:
+        return ("Mujhe messages delete karne ka right nahi hai — admin "
+                "settings me \"Delete Messages\" ON karo 🙂")
+    if kind == "pin":
+        try:
+            await client.pin_chat_message(
+                chat_id, reply_to_msg_id, disable_notification=True)
+        except Exception as exc:
+            return f"Pin nahi ho paya — {exc} 🙂"
+        return "📌 Pin ho gaya ✅"
+    if kind == "unpin":
+        try:
+            if reply_to_msg_id:
+                await client.unpin_chat_message(chat_id, reply_to_msg_id)
+            else:
+                await client.unpin_chat_message(chat_id)
+        except Exception:
+            return ("Pin hataya nahi ja saka — shayad kuch pin hi "
+                    "nahi hai 🙂")
+        return "📌 Pin hat gaya ✅"
+    # /purge: the last N messages, the /purge command included.
+    count = (action or {}).get("count") or 0
+    ids = []
+    try:
+        async for m in client.get_chat_history(chat_id, limit=count):
+            mid = getattr(m, "id", None)
+            if isinstance(mid, int):
+                ids.append(mid)
+    except Exception:
+        return "Messages nahi mil paaye — phir try karo 🙂"
+    if msg_id:
+        ids.append(msg_id)
+    ids = list(dict.fromkeys(ids))
+    if not ids:
+        return "Delete karne ke liye koi message nahi mila 🙂"
+    deleted = 0
+    try:
+        deleted = await client.delete_messages(chat_id, ids)
+    except Exception:
+        # Bulk delete failed — try one by one, skipping the ones
+        # Telegram refuses (too old, already gone) silently.
+        deleted = 0
+        for mid in ids:
+            try:
+                await client.delete_messages(chat_id, mid)
+                deleted += 1
+            except Exception:
+                continue
+    if not deleted:
+        return ("Kuch delete nahi hua — shayad messages bahut purane "
+                "hain ya mujhe right nahi hai 🙂")
+    word = "message" if deleted == 1 else "messages"
+    return f"🧹 {deleted} {word} delete ho gaye ✅"
+
+
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None, is_group: bool = False,
                         user_name: str = "",
-                        is_reply_to_bot: bool = False) -> dict:
+                        is_reply_to_bot: bool = False,
+                        user_username: str = "",
+                        is_group_admin: bool = False) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
     ai=True means: no fixed reply — answer with the bot's AI chat.
@@ -9383,6 +9832,91 @@ def route_child_message(bot: dict, text: str, user_id: int,
             return {"text": reminders_list_text(bot, user_id),
                     "buttons": None, "ai": False,
                     "markup": reminders_markup(bot, user_id)}
+        if cmd == "/afk":
+            # v1.1.46: /afk [reason] — group + DM. "/afk off" clears
+            # it (a polite line when the user was not AFK); anything
+            # else sets it with the reason (capped). The AFK map is
+            # in-memory only (set_afk) — never in data.json. The
+            # welcome-back clear on the user's next own message
+            # lives in the child _route, not here.
+            parts = (text or "").strip().split(None, 1)
+            arg = parts[1].strip() if len(parts) > 1 else ""
+            if arg.lower() == "off":
+                back = clear_afk(bot.get("id"), user_id, now=now)
+                if back is None:
+                    return {"text": "Tum AFK pe the hi nahi 🙂",
+                            "buttons": None, "ai": False}
+                return {"text": "AFK band ho gaya ✅ " + back,
+                        "buttons": None, "ai": False}
+            return {"text": set_afk(
+                        bot.get("id"), user_id, reason=arg,
+                        username=user_username, name=user_name, now=now),
+                    "buttons": None, "ai": False}
+        if cmd in ("/pin", "/unpin", "/purge"):
+            # v1.1.46: group admin actions. The pure router only
+            # gates group-only + parses the count — the network
+            # (admin checks, pin/unpin/delete) runs in the child
+            # _route via the "admin_action" key below.
+            if not is_group:
+                return {"text": "Ye command sirf group me chalta hai 🙂",
+                        "buttons": None, "ai": False}
+            if cmd == "/purge":
+                ok, count, err = parse_purge_count(text)
+                if not ok:
+                    return {"text": err, "buttons": None, "ai": False}
+                return {"text": None, "buttons": None, "ai": False,
+                        "admin_action": {"action": "purge",
+                                         "count": count}}
+            return {"text": None, "buttons": None, "ai": False,
+                    "admin_action": {"action": cmd[1:]}}
+        if cmd in ("/savenote", "/note", "/notes", "/delnote"):
+            # v1.1.46: group notes — group only, stored on the bot
+            # record. Saving/deleting needs the bot owner or a group
+            # admin (is_group_admin comes from the child _route,
+            # which checks get_chat_member for these two commands).
+            if not is_group:
+                return {"text": "Notes sirf group me chalte hain 🙂",
+                        "buttons": None, "ai": False}
+            can_manage = (user_id == bot.get("owner_id")
+                          or is_group_admin)
+            if cmd == "/savenote":
+                parts = (text or "").strip().split(None, 2)
+                if len(parts) < 3:
+                    return {"text": "Usage: /savenote <naam> <text>\n"
+                                    "Jaise: /savenote rules Group ke "
+                                    "rules...",
+                            "buttons": None, "ai": False}
+                ok, res = save_group_note(bot, parts[1], parts[2],
+                                          can_manage)
+                return {"text": res, "buttons": None, "ai": False}
+            if cmd == "/note":
+                parts = (text or "").strip().split()
+                if len(parts) < 2:
+                    return {"text": "Usage: /note <naam>\n"
+                                    "Jaise: /note rules",
+                            "buttons": None, "ai": False}
+                note = get_group_note(bot, parts[1])
+                if note is None:
+                    return {"text": "Aisa koi note nahi hai 🙂 "
+                                    "/notes se list dekho",
+                            "buttons": None, "ai": False}
+                return {"text": note, "buttons": None, "ai": False}
+            if cmd == "/notes":
+                names = list_group_note_names(bot)
+                if not names:
+                    return {"text": "Abhi koi note nahi hai 🙂",
+                            "buttons": None, "ai": False}
+                lines = ["📌 Saved notes:"] + \
+                    [f"• {n}" for n in names]
+                return {"text": "\n".join(lines),
+                        "buttons": None, "ai": False}
+            parts = (text or "").strip().split()
+            if len(parts) < 2:
+                return {"text": "Usage: /delnote <naam>\n"
+                                "Jaise: /delnote rules",
+                        "buttons": None, "ai": False}
+            ok, res = delete_group_note(bot, parts[1], can_manage)
+            return {"text": res, "buttons": None, "ai": False}
         if cmd == "/joke":
             # v1.1.14: Joke Bot's /joke rotates through the bot's
             # fixed joke list (by message count — every /joke is a
@@ -12557,6 +13091,21 @@ def _register_child_handlers(client: Client, bot_id: str):
                 and group_flood_applies(bot, text)
                 and not group_flood_allowed(bot, user.id)):
             return
+        # (v1.1.46) AFK: the user's next own message clears their
+        # AFK status — the welcome-back text goes out as an extra
+        # message and the message itself is still routed normally
+        # below. The /afk command itself never clears (the router
+        # handles set/off), and messages ignored above (quiet
+        # hours / banned words / blocked / flood) never reach here,
+        # so they never clear AFK either.
+        if is_afk(bot.get("id"), user.id) \
+                and not (text or "").strip().lower().startswith("/afk"):
+            back = clear_afk(bot.get("id"), user.id)
+            if back is not None:
+                try:
+                    await msg.reply_text(back)
+                except Exception:
+                    pass
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
         record_bot_user(bot, user.id, user.first_name or "")
@@ -12639,14 +13188,47 @@ def _register_child_handlers(client: Client, bot_id: str):
             bot_username and reply_user
             and (getattr(reply_user, "username", "") or "").lower()
             == bot_username)
+        # (v1.1.46) Group-admin status for the note commands: only
+        # /savenote and /delnote need it (the router gates them on
+        # owner-or-admin), so only those two pay for a
+        # get_chat_member call — every other message skips it.
+        # /pin /unpin /purge check adminship inside
+        # perform_child_admin_action instead.
+        is_group_admin = False
+        if _msg_is_group(msg) and chat_id is not None:
+            first = ((text or "").strip().split() or [""])[0] \
+                .split("@")[0].lower()
+            if first in ("/savenote", "/delnote"):
+                st = await _child_chat_member_status(
+                    _c, chat_id, user.id)
+                is_group_admin = bool(st and st[0])
         routed = route_child_message(bot, text, user.id,
                                      is_group=_msg_is_group(msg),
                                      user_name=user.first_name or "",
-                                     is_reply_to_bot=is_reply_to_bot)
+                                     is_reply_to_bot=is_reply_to_bot,
+                                     user_username=(getattr(
+                                         user, "username", "") or ""),
+                                     is_group_admin=is_group_admin)
         # (v1.1.20) route_child_message may have ticked a keyword
         # hit count — save it (the pre-route save above ran before
         # routing, so this is what persists the hit).
         store.set_bot(bot)
+        # (v1.1.46) Group admin actions (/pin /unpin /purge): the
+        # router returned an "admin_action" — run it now (admin
+        # checks + the Telegram call) and reply with the result.
+        # Nothing else runs for these commands.
+        if routed.get("admin_action") is not None:
+            reply_to_id = getattr(
+                getattr(msg, "reply_to_message", None), "id", None)
+            result = await perform_child_admin_action(
+                _c, bot, chat_id, user.id, routed["admin_action"],
+                reply_to_msg_id=reply_to_id,
+                msg_id=getattr(msg, "id", None))
+            try:
+                await msg.reply_text(result)
+            except Exception:
+                pass
+            return
         # (v1.1.19) First-time DM greeting: a brand-new user in a DM
         # gets the bot's welcome text + a /help hint as ONE extra
         # message before the normal reply — never in a group, never
@@ -12673,6 +13255,23 @@ def _register_child_handlers(client: Client, bot_id: str):
             await maybe_send_feedback(
                 sender, store, bot, user.id,
                 user.first_name or "", routed["feedback"])
+        # (v1.1.46) AFK mention: a non-command group message that
+        # replies to or @-mentions an AFK user gets one short notice
+        # per asker (afk_mention_reply) — best-effort, never blocks
+        # the normal reply below. Commands never trigger it, and
+        # the sender themself never counts.
+        if _msg_is_group(msg) \
+                and not (text or "").strip().startswith("/"):
+            for target_id in _afk_mention_target_ids(
+                    bot.get("id"), msg, user.id):
+                notice = afk_mention_reply(
+                    bot.get("id"), target_id, user.id,
+                    user.first_name or "")
+                if notice is not None:
+                    try:
+                        await msg.reply_text(notice)
+                    except Exception:
+                        pass
         if routed.get("ai"):
             if not bot_ai_key(bot):
                 # Bug B: AI needs the OWNER's own key — never fall back
