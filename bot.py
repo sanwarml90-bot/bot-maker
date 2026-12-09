@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.37"
+VERSION = "1.1.38"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -58,12 +58,17 @@ MAX_SCHEDULE_TEXT_LEN = 300
 # v1.1.31: "monthly" = the 1st of the month (IST) only.
 # v1.1.34: "yearly" = 1 January (IST) only — the once-a-year
 # analogue of monthly (no extra stored field needed).
+# v1.1.38: "once" = sirf ek baar — fires at its HH:MM on the next
+# due day, then auto-pauses (enabled=False) in the 60s loop, so it
+# never sends again. A manual "Abhi bhejo" does NOT consume the
+# one shot — it is a preview, like for every other repeat.
 SCHEDULE_REPEAT_OPTIONS = {
     "daily": "Daily",
     "weekdays": "Weekdays",
     "weekend": "Weekend",
     "monthly": "Monthly",
     "yearly": "Yearly",
+    "once": "Ek baar",
 }
 # v1.1.31: per-schedule send target — who gets the scheduled
 # message. "all" = the bot's known users AND its tracked groups
@@ -369,6 +374,18 @@ WEATHER_TIPS = [
     "❄️ Aaj thand badhegi — garam kapde pehno aur adrak wali chai piyo ☕",
     "🌬️ Aaj hawa tez chalegi — kapde sukhane ke liye achha din hai 🙂",
     "🌦️ Mausam badal raha hai — subah thand, dopahar garmi; halki jacket saath rakho!",
+]
+# v1.1.38: fixed bhajan lines for the Bhakti Bot template —
+# /bhajan rotates through these (by message count), like /weather
+# rotates through WEATHER_TIPS. BHAJAN_LINES[0] is the same line
+# the welcome text mentions (Ganesh vandana), so the first
+# /bhajan matches the greeting.
+BHAJAN_LINES = [
+    "🙏 Ganpati Bappa Morya! 🙏\nVakratunda Mahakaya, Surya Koti Samaprabha — Ganesh ji ki kripa sab par bani rahe! 🌺",
+    "🙏 Om Namah Shivaya! 🕉️\nHar Har Mahadev — Bholenath ki kripa se aaj ka din shubh ho! 🌿",
+    "🙏 Jai Shri Krishna! 🦚\nRadhe Radhe — Kanha ji ki bansuri ki dhun man ko shanti de! 💛",
+    "🙏 Jai Mata Di! 🌺\nMaa Durga ki kripa se ghar me sukh-shanti bani rahe! 🔱",
+    "🙏 Ram Ram! 🏹\nJai Shri Ram — Maryada Purushottam ki kripa sab par bani rahe! 🙏",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1347,6 +1364,15 @@ def _normalize_bot_fields(bot: dict) -> None:
         if isinstance(sched, dict) \
                 and not isinstance(sched.get("sent_count"), int):
             sched["sent_count"] = 0
+    # (v1.1.38): a schedule whose last_sent_at is not a non-empty
+    # string reads as None — pre-v1.1.38 schedules never sent
+    # under this field, so they read as "kabhi nahi" until their
+    # next send (loop or "Abhi bhejo") stamps the IST time.
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict) \
+                and not (isinstance(sched.get("last_sent_at"), str)
+                         and sched["last_sent_at"].strip()):
+            sched["last_sent_at"] = None
     # (v1.1.24): fixed story list, messages this month and last
     # month's count. A damaged stories list is reset to empty (only
     # non-empty strings survive); a damaged monthly_msgs (same shape
@@ -1471,6 +1497,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["weather_tips"] = [t for t in tips
                                if isinstance(t, str) and t.strip()]
+    # (v1.1.38): fixed bhajan list for the Bhakti Bot template.
+    # A damaged bhajan_lines is reset to empty (only non-empty
+    # strings survive) — so pre-v1.1.38 bots behave like new ones
+    # (their fixed /bhajan text still answers, the rotation just
+    # has no list to rotate).
+    lines = bot.get("bhajan_lines")
+    if not isinstance(lines, list):
+        bot["bhajan_lines"] = []
+    else:
+        bot["bhajan_lines"] = [ln for ln in lines
+                               if isinstance(ln, str) and ln.strip()]
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -2428,6 +2465,39 @@ TEMPLATES = {
             "weather_tips": WEATHER_TIPS,
         },
     },
+    # (v1.1.38) Bhakti Bot — 30th template, same fixed-reply
+    # shape as the Weather Bot (v1.1.37): AI chat OFF, one fixed
+    # /bhajan text, /about, bhakti keywords. /bhajan rotates
+    # through the fixed BHAJAN_LINES list by msg_count (see
+    # route_child_message), so BHAJAN_LINES[0] is the /bhajan
+    # command text AND the line the welcome mentions (Ganesh
+    # vandana). NOTE on the brief: the briefed Gaming Bot template
+    # was NOT built — the 🎲 Game Bot template (v1.1.16) already
+    # covers the gaming theme with keywords game/khelo (+ /dice),
+    # and a 🎲 Dice Bot exists too, so a Gaming Bot would have
+    # been a near-duplicate; this Bhakti Bot replaces it.
+    "bhakti": {
+        "label": "🙏 Bhakti Bot",
+        "desc": "Bhajan aur bhakti wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🙏 Main tumhara bhakti bot hoon — Ganpati Bappa Morya! Vakratunda Mahakaya, Surya Koti Samaprabha — Ganesh ji ki kripa sab par bani rahe! Aur bhajan ke liye /bhajan likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🙏 Main tumhara bhakti bot hoon — Ganpati Bappa Morya! Vakratunda Mahakaya, Surya Koti Samaprabha — Ganesh ji ki kripa sab par bani rahe! Aur bhajan ke liye /bhajan likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/bhajan — aaj ka bhajan\n/about — bot ke baare me\n\nKeywords: bhakti, bhajan, aarti, mandir, prarthna", "buttons": []},
+                "/bhajan": {"text": BHAJAN_LINES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Bhakti aur shanti, har roz!", "buttons": []},
+            },
+            "keywords": {
+                "bhakti": "🙏 Bhakti ki baat hai? /bhajan likho — aaj ka bhajan milega!",
+                "bhajan": "🙏 Bhajan sunna hai? /bhajan likho — aaj ka bhajan milega!",
+                "aarti": "🪔 Aarti ki baat hai? /bhajan likho — aaj ka bhajan aur shanti milegi!",
+                "mandir": "🛕 Mandir jaana hai? /bhajan likho — pehle aaj ka bhajan sun lo!",
+                "prarthna": "🙏 Prarthna karni hai? /bhajan likho — aaj ka bhajan milega!",
+            },
+            "bhajan_lines": BHAJAN_LINES,
+        },
+    },
 }
 
 
@@ -2506,6 +2576,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /weather never rotates on
     # a bot that was re-templated away from Weather Bot.
     bot["weather_tips"] = list(patch.get("weather_tips", []))
+    # v1.1.38: same for the Bhakti template's fixed bhajan list —
+    # any other template clears it, so /bhajan never rotates on a
+    # bot that was re-templated away from Bhakti Bot.
+    bot["bhajan_lines"] = list(patch.get("bhajan_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3635,6 +3709,9 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.36) Lagatar active din — consecutive active days
         # from the same history, same value as the Stats screen.
         f"Lagatar active din: {active_streak_text(bot)}",
+        # (v1.1.38) Pehla active din — the earliest day in the
+        # same history, same value as the Stats screen.
+        f"Pehla active din: {first_active_day_text(bot)}",
         f"Active users (7 din): {active_users_7d_count(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
@@ -4898,6 +4975,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         # (v1.1.36) Lagatar active din — consecutive active days
         # from msg_history, same value as the stats export.
         f"Lagatar active din: {active_streak_text(bot)}\n"
+        # (v1.1.38) Pehla active din — the earliest day in the
+        # same history, same value as the stats export.
+        f"Pehla active din: {first_active_day_text(bot)}\n"
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"{peak_line}"
@@ -5363,9 +5443,12 @@ def add_bot_schedule(store: Store, bot: dict, time_str: str,
     # v1.1.31: a new schedule targets everyone (users + groups) —
     # the owner can narrow it from the Schedules screen.
     # v1.1.37: a new schedule has never sent (sent_count 0).
+    # v1.1.38: a new schedule has no last-send time either
+    # (last_sent_at None — "Aakhri: kabhi nahi" until it sends).
     scheds.append({"id": sched_id, "time": when, "text": text,
                    "last_sent": "", "enabled": True, "repeat": "daily",
-                   "target": "all", "sent_count": 0})
+                   "target": "all", "sent_count": 0,
+                   "last_sent_at": None})
     store.set_bot(bot)
     return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
 
@@ -5399,7 +5482,9 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
     fresh id. last_sent is
     NOT copied — the copy is sendable from today, like a new
     schedule. (v1.1.37) sent_count is NOT copied either — the copy
-    starts at 0, like a new schedule. The copy is editable
+    starts at 0, like a new schedule. (v1.1.38) last_sent_at is
+    NOT copied either — the copy starts at None ("Aakhri: kabhi
+    nahi"), like a new schedule. The copy is editable
     (message/time/repeat) and sendable ("Abhi bhejo") like any
     schedule. Max MAX_SCHEDULES_PER_BOT per bot; at the cap the
     owner is asked to delete one first. Returns (ok, message)."""
@@ -5428,7 +5513,7 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
                    "last_sent": "",
                    "enabled": sched.get("enabled", True) is not False,
                    "repeat": repeat, "target": target,
-                   "sent_count": 0})
+                   "sent_count": 0, "last_sent_at": None})
     store.set_bot(bot)
     return True, (
         f"Schedule copy ho gaya ✅ — {when} (IST) ka duplicate "
@@ -5441,6 +5526,25 @@ def schedule_sent_count(sched: dict) -> int:
     — never trusted blindly."""
     count = (sched or {}).get("sent_count")
     return count if isinstance(count, int) else 0
+
+
+def schedule_last_sent_at(sched: dict):
+    """When this schedule last sent (v1.1.38): the stored IST
+    string, or None when it never sent (pre-v1.1.38 schedules) or
+    the value is damaged — never trusted blindly. Different from
+    last_sent, which is only a YYYY-MM-DD send-once-a-day guard."""
+    value = (sched or {}).get("last_sent_at")
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
+def schedule_last_sent_text(sched: dict) -> str:
+    """The "last sent" line for one schedule in the Schedule list
+    (v1.1.38): "Aakhri: 09 Dec 2026, 08:21 PM IST" — or "Aakhri:
+    kabhi nahi" when it never sent yet."""
+    stamp = schedule_last_sent_at(sched)
+    return f"Aakhri: {stamp}" if stamp else "Aakhri: kabhi nahi"
 
 
 def schedule_state_label(sched: dict) -> str:
@@ -5497,6 +5601,12 @@ def schedule_repeat_due(sched: dict, now_ist) -> bool:
         return True
     if key == "daily":
         return True
+    # (v1.1.38) "once" is due on any day until it fires — the
+    # send-once-a-day guard (last_sent) stops a second send that
+    # day, and the loop auto-pauses it right after sending, so it
+    # can never fire twice.
+    if key == "once":
+        return True
     # (v1.1.31) "monthly" fires only on the 1st of the month
     # (IST) — the send-once-a-day guard (last_sent) stops a
     # second send that day, exactly like the other repeats.
@@ -5516,7 +5626,8 @@ def next_schedule_run(sched: dict, now=None):
     the schedule's HH:MM on the next day its repeat allows
     (daily = every day, weekdays = Mon–Fri, weekend = Sat–Sun,
     monthly = the 1st of the month — v1.1.31, yearly = 1 January
-    — v1.1.34).
+    — v1.1.34, once = any day — v1.1.38, until it fires and
+    auto-pauses).
     A time already passed today rolls to tomorrow; a damaged
     repeat reads as daily (same rule as schedule_repeat_due).
     None when the time itself is invalid. Pure — no mutation.
@@ -5567,13 +5678,16 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
     line — "Agli baar: <day> <HH:MM>" or "⏸️ paused" for a paused
     schedule. (v1.1.31) When the bot is passed, a target line is
     added too — "🎯 <target>: N recipients" — so the owner sees
-    who the schedule reaches."""
+    who the schedule reaches. (v1.1.38) An "Aakhri: <time> /
+    kabhi nahi" line is added too — when this schedule last sent
+    (loop or "Abhi bhejo")."""
     text = (f"• `{(sched or {}).get('time')}` — "
             f"{((sched or {}).get('text') or '')[:80]} "
             f"({schedule_state_label(sched)} · "
             f"{schedule_repeat_label(sched)}) "
             f"×{schedule_sent_count(sched)} baar\n"
-            f"   {schedule_next_run_text(sched, now=now)}")
+            f"   {schedule_next_run_text(sched, now=now)}\n"
+            f"   {schedule_last_sent_text(sched)}")
     if bot is not None:
         n = len(schedule_recipients(bot, sched))
         text += (f"\n   🎯 {schedule_target_label(sched)}: "
@@ -5603,13 +5717,14 @@ def sorted_schedule_indices(bot: dict) -> list:
 def set_bot_schedule_repeat(store: Store, bot: dict, index: int,
                             repeat: str) -> tuple:
     """Set one schedule's repeat (v1.1.25): daily / weekdays /
-    weekend / monthly (v1.1.31) / yearly (v1.1.34). The time,
+    weekend / monthly (v1.1.31) / yearly (v1.1.34) / once
+    (v1.1.38, "Ek baar" — fires once, then auto-pauses). The time,
     text, last_sent and enabled flag are untouched — only the
     repeat changes. Returns (ok, message)."""
     repeat = (repeat or "").strip().lower()
     if repeat not in SCHEDULE_REPEAT_OPTIONS:
         return False, ("Ye repeat nahi hai — Daily, Weekdays, "
-                    "Weekend, Monthly ya Yearly chuno.")
+                    "Weekend, Monthly, Yearly ya Ek baar chuno.")
     scheds = bot.get("schedules", []) or []
     if not isinstance(index, int) or not 0 <= index < len(scheds):
         return False, "Schedule nahi mila."
@@ -5811,6 +5926,13 @@ async def run_schedule_tick(store: Store, now=None) -> int:
         # shown on the Schedules screen ("×N baar"). Bumped before
         # mark_schedule_sent, so the one save persists both.
         sched["sent_count"] = schedule_sent_count(sched) + 1
+        # (v1.1.38) Stamp when it sent (IST) — shown on the
+        # Schedules screen ("Aakhri: <time>"). An "Ek baar" (once)
+        # schedule auto-pauses right after this send, so it never
+        # fires again — also saved by mark_schedule_sent below.
+        sched["last_sent_at"] = now_ist_str(now)
+        if sched.get("repeat") == "once":
+            sched["enabled"] = False
         mark_schedule_sent(store, bot, sched["id"], today)
         log_event(store, bot["id"],
                   f"scheduled msg bheja ({sched['time']})")
@@ -5826,7 +5948,11 @@ async def send_schedule_now(client, store: Store, bot: dict,
     schedule can still be sent manually — the owner asked for it.
     The schedule's next due time and its send-once-per-day record
     (last_sent) are NEVER touched, so the loop still sends it at
-    its usual time. Returns (ok, sent_count, message)."""
+    its usual time. (v1.1.38) The last-sent stamp IS set, like the
+    loop — an "Abhi bhejo" is a completed send too — but an "Ek
+    baar" (once) schedule is NOT auto-paused by a manual send:
+    the one shot is only consumed by the loop at its usual time.
+    Returns (ok, sent_count, message)."""
     scheds = bot.get("schedules", []) or []
     if not isinstance(index, int) or not 0 <= index < len(scheds):
         return False, 0, "Schedule nahi mila."
@@ -5849,6 +5975,9 @@ async def send_schedule_now(client, store: Store, bot: dict,
     # (v1.1.37) Count this send too — "Abhi bhejo" counts like
     # the 60s loop, so the "×N baar" line counts both paths.
     sched["sent_count"] = schedule_sent_count(sched) + 1
+    # (v1.1.38) Stamp when it sent (IST) — a manual send is a
+    # completed send too, so "Aakhri:" updates here as well.
+    sched["last_sent_at"] = now_ist_str()
     store.set_bot(bot)
     log_event(store, bot["id"],
               f"schedule abhi bheja ({sched.get('time', '?')}) — "
@@ -6264,6 +6393,37 @@ def all_ai_keys_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+def all_ai_models_text(store: Store) -> str:
+    """Owner Panel all-AI-models overview (v1.1.38): read-only list
+    of every child bot's AI model pick — bot display name + picked
+    model label, or "Auto (default)" when the bot has no pick and
+    uses the master's default model, + AI ON/OFF. Capped at 50
+    rows with an "…aur N bots" line, same cap pattern as
+    all_ai_keys_text (v1.1.36). Stored state only — no network
+    calls, no editing from this screen (editing stays in My Bots
+    → AI Model). NOTE on the brief: the briefed "Saare schedules"
+    overview already existed (all_schedules_text, v1.1.29 — same
+    bot + time + repeat + target + state shape), so it was NOT
+    rebuilt; this AI-models overview replaces it. No keys are
+    shown here — only the public model label, never a key value."""
+    bots = [b for b in store.data.get("bots", {}).values()
+            if isinstance(b, dict)]
+    bots.sort(key=lambda b: bot_display_name(b))
+    lines = [f"🧠 **Saare AI models**\n",
+             f"Total bots: {len(bots)}\n"]
+    if not bots:
+        lines.append("Abhi koi bot nahi hai.")
+        return "\n".join(lines)
+    for b in bots[:50]:
+        model = get_bot_ai_model(b)
+        label = _bot_model_label(model) if model else "Auto (default)"
+        ai = "ON" if is_bot_ai_enabled(b) else "OFF"
+        lines.append(f"• {bot_display_name(b)} — {label} (AI {ai})")
+    if len(bots) > 50:
+        lines.append(f"\n…aur {len(bots) - 50} bots")
+    return "\n".join(lines)
+
+
 def bots_health_text(store: Store) -> str:
     """Owner Panel Bots health check (v1.1.28): read-only health
     line per child bot — 🟢 ON / 🔴 OFF, users, messages, last
@@ -6587,6 +6747,18 @@ def today_ist_str(now=None) -> str:
     elif now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     return now.astimezone(IST).strftime("%Y-%m-%d")
+
+
+def now_ist_str(now=None) -> str:
+    """The current moment as an IST string (v1.1.38): "09 Dec 2026,
+    08:21 PM IST" — the same shape as the Stats "Started" line.
+    `now` may be a datetime (naive = UTC) for tests. Used for a
+    schedule's last_sent_at stamp."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST")
 
 
 def daily_msgs_today(bot: dict, now=None) -> int:
@@ -7255,6 +7427,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(tips)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/bhajan":
+            # v1.1.38: Bhakti Bot's /bhajan rotates through the
+            # bot's fixed bhajan list (by message count — every
+            # /bhajan is a message, so consecutive /bhajans
+            # differ). A bot with no bhajan list falls through
+            # to its /bhajan command text.
+            lines = [ln for ln in (bot.get("bhajan_lines") or [])
+                     if isinstance(ln, str) and ln.strip()]
+            if lines:
+                idx = bot.get("msg_count", 0) % len(lines)
+                return {"text": lines[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -7819,6 +8003,41 @@ def best_msg_day_text(bot: dict) -> str:
     except ValueError:
         label = date_str
     return f"{count} msgs ({label})"
+
+
+def first_active_day(bot: dict):
+    """The bot's FIRST active day (v1.1.38): the earliest (date,
+    count) with count > 0 in bot["msg_history"], or None when
+    there is no history. NOTE on the brief: the briefed "Sabse
+    zyada use hua keyword" already existed as Top keyword
+    (top_keyword / top_keyword_text, v1.1.24 — same keyword_hits,
+    same Stats screen + export), so it was NOT rebuilt; this
+    first-active-day replaces it — a different corner of the same
+    history (the earliest date, not the busiest keyword). Pure —
+    computed from the existing history, no new stored field."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return None
+    items = [(d, n) for d, n in hist.items()
+             if isinstance(d, str) and isinstance(n, int) and n > 0]
+    if not items:
+        return None
+    return sorted(items, key=lambda item: item[0])[0]
+
+
+def first_active_day_text(bot: dict) -> str:
+    """The first active day as shown on Stats + the stats export
+    (v1.1.38): "05 Dec 2026" — the year is kept, since the first
+    day can be months back — or "—" when there is no history yet."""
+    first = first_active_day(bot)
+    if not first:
+        return "—"
+    date_str, _count = first
+    try:
+        return datetime.strptime(date_str, "%Y-%m-%d").strftime(
+            "%d %b %Y")
+    except ValueError:
+        return date_str
 
 
 def quietest_msg_day(bot: dict):
@@ -8502,7 +8721,8 @@ def schedules_kb(bot):
             # (v1.1.25) Edit the message text, and pick the repeat:
             # Daily / Weekdays / Weekend / Monthly (current one
             # marked ✅). (v1.1.34) Yearly joins the picker — fires
-            # only on 1 January (IST).
+            # only on 1 January (IST). (v1.1.38) "Ek baar" joins
+            # the picker — fires once at its time, then auto-pauses.
             rows.append([_btn(
                 "✏️ Message badlo — " + str(sched.get("time", "?")),
                 f"schededit:{bot['id']}:{i}")])
@@ -8534,6 +8754,9 @@ def schedules_kb(bot):
                 _btn(("✅ " if current == "Yearly" else "")
                      + "Yearly",
                      f"schedrep:{bot['id']}:{i}:yearly"),
+                _btn(("✅ " if current == "Ek baar" else "")
+                     + "Ek baar",
+                     f"schedrep:{bot['id']}:{i}:once"),
             ])
             # (v1.1.31) Target picker: All (users + groups) /
             # Users only / Groups only (current one marked ✅).
@@ -8659,6 +8882,8 @@ def panel_kb(store=None):
         [_btn("🚫 Saare banned words", "panel_bannedwords")],
         # v1.1.36: read-only overview of every bot's AI key status.
         [_btn("🔑 Saare AI keys", "panel_aikeys")],
+        # v1.1.38: read-only overview of every bot's AI model pick.
+        [_btn("🧠 Saare AI models", "panel_aimodels")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -9360,6 +9585,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # editing stays in My Bots → AI Key. The full key is never
         # shown here.
         return (all_ai_keys_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_aimodels":
+        # v1.1.38: read-only overview of every child bot's AI
+        # model pick — name + model label (or Auto) + AI ON/OFF.
+        # Back only; editing stays in My Bots → AI Model. No keys
+        # are shown here — only the public model label.
+        return (all_ai_models_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bcast_history":
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
@@ -12543,6 +12775,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_aikeys":
                 nav.push("panel_aikeys")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_aimodels":
+                nav.push("panel_aimodels")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_bcast_history":

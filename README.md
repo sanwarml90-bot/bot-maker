@@ -1,7 +1,74 @@
-# Bot Creater v1.1.37 🤖
+# Bot Creater v1.1.38 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.38 — Bhakti Bot template, Stats pehla active din, Owner Panel saare AI models, schedule last sent time, schedule repeat Ek baar (2026-12-09)
+
+Cycle 34 of the 30-min improvement loop.
+
+- **🙏 Bhakti Bot template (30th)** — New Bot picker me 30th
+  template: fixed-reply bot, AI chat OFF — Weather Bot (v1.1.37) ki
+  shape pe. Welcome text, `/bhajan` command jo 5 fixed bhajan lines
+  me se rotate karta hai (msg_count se, `/weather` ke pattern pe —
+  pehli line wahi hai jo welcome me likhi hai: Ganesh vandana),
+  `/about`, aur keywords bhakti / bhajan / aarti / mandir / prarthna
+  with short Hinglish replies. Kisi aur template pe switch karne se
+  bhajan_lines list clear ho jati hai (baaki rotation lists ki tarah).
+- **📊 Stats — Pehla active din** — Stats screen + stats export me
+  nayi line: "Pehla active din: 05 Dec 2026" — `msg_history` ki
+  sabse purani date jis din kam se kam 1 message aaya ho (saal ke
+  saath, kyunki pehla din mahino pehle ka ho sakta hai). Koi history
+  nahi hai to "—". Pure helper hai — koi naya stored field nahi.
+- **🧠 Owner Panel — Saare AI models** — Owner Panel me naya
+  read-only overview: har child bot ka naam + uska AI model pick
+  (label, ya "Auto (default)" jab bot ne koi model pick nahi kiya
+  aur master ka default use karta hai) + AI ON/OFF. "Saare AI keys"
+  (v1.1.36) wali cap/sort pattern: naam se sorted, 50 rows + "…aur
+  N bots". Stored state se hi banta hai — na koi network call, na
+  is screen se edit (edit My Bots → AI Model me hi hota hai). Koi
+  key value yahan kabhi nahi dikhti — sirf public model label.
+- **⏰ Schedule "last sent" time** — Har schedule ke paas
+  `last_sent_at` hai (IST string, default None): 60s loop aur "Abhi
+  bhejo" dono har completed send pe isme waqt stamp karte hain.
+  Schedules screen ki list me har schedule ke saath "Aakhri: 09 Dec
+  2026, 09:30 AM IST" dikhta hai — kabhi bheja hi nahi to "Aakhri:
+  kabhi nahi". Duplicate karne se copy None se shuru hoti hai.
+  Note: ye `last_sent` se alag hai — `last_sent` sirf YYYY-MM-DD
+  wala send-once-a-day guard hai, jabki `last_sent_at` asli waqt
+  hai. Backfill + export/import round-trip hai.
+- **⏰ Schedule repeat "Ek baar"** — Per-schedule repeat picker me
+  6th option: "Ek baar" — schedule apne HH:MM pe agle due din sirf
+  ek baar bhejta hai, phir 60s loop use auto-pause kar deta hai
+  (enabled=False), to wo kabhi dobara nahi bhejta. "Abhi bhejo" se
+  manual send karne se one shot consume nahi hota — wo preview hai,
+  jaise har repeat ke liye: last_sent_at stamp ho jata hai, par
+  schedule enabled rehta hai aur loop apne time pe bhejta hai.
+  Repeat change karne se time, message, last_sent aur pause state
+  kabhi nahi badalte.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 items me se
+  4 pehle se bane hue nikle — code me grep karke verify kiya, isliye
+  wo dobara nahi banaye gaye (har ek ka substitute upar likha hai):
+  (a) Gaming Bot — 🎲 Game Bot template (v1.1.16) pehle se gaming
+  theme cover karta hai (keywords game/khelo + /dice), aur 🎲 Dice
+  Bot bhi hai — Gaming Bot near-duplicate hota; substitute: Bhakti
+  Bot. (b) Stats "Sabse zyada use hua keyword" — `top_keyword` /
+  `top_keyword_text` pehle se hain (v1.1.24, wahi keyword_hits, wahi
+  Stats screen + export); substitute: Pehla active din. (c) Owner
+  Panel "Saare schedules" — `all_schedules_text` pehle se hai
+  (v1.1.29, wahi bot + time + repeat + target + state shape);
+  substitute: Saare AI models. (e) Schedule pause/resume toggle —
+  `toggle_bot_schedule` (v1.1.23) + loop me paused skip +
+  "Abhi bhejo" paused ko bhi bhejta hai + "⏸️ Paused" badge +
+  duplicate flag copy karta hai + backfill True — sab pehle se hai;
+  substitute: repeat "Ek baar". (d) `last_sent_at` genuinely naya
+  tha (existing `last_sent` sirf date guard hai) aur brief ke mutabik
+  banaya gaya. 18 purane template-count tests (`len(TEMPLATES) ==
+  29`) aur 6 positional assertions (movie/tech/finance/horoscope/
+  shopping/weather) + 4 picker-count tests ko 30 pe update kiya gaya
+  — naya template add karne par ye har cycle me karna padta hai.
+- **Tests:** 1167 tests, sab pass (do baar run karke verify kiya;
+  baseline 1135 tha, +32 naye tests).
 
 ## v1.1.37 — Weather Bot template, per-bot feedbacks saaf karo, Stats aaj ka sabse active user, schedule send count, schedule target Sirf owner (2026-12-09)
 
