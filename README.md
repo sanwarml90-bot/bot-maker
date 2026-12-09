@@ -1,7 +1,62 @@
-# Bot Creater v1.1.26 🤖
+# Bot Creater v1.1.27 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.27 — Birthday Bot template, Stats peak hour, per-bot broadcast DM/Groups targets, Owner Panel Sab bots On/Off, {date} {time} placeholders (2026-12-09)
+
+Cycle 23 of the 30-min improvement loop.
+
+- **🎂 New template: Birthday Bot** — New Bot picker me ikkeesvaan
+  template. Janmdin ki shubhkamnayein wala welcome, keywords
+  (`birthday`, `janmdin` — har ek pe chhoti Hinglish reply) aur
+  `/birthday` command jo 5 fixed birthday wishes me se ek dikhata
+  hai — har /birthday pe agli wish (message count se rotate, Health
+  Bot ke /workout ki tarah). AI chat OFF rehta hai — ye template
+  Health/Riddle/Story/Recipe/Fact/Quote/Joke/Shayari/Study/Music/
+  Game/News/Dice/Poll template ki tarah fixed replies se chalta hai.
+  Doosra template lagane pe birthday wishes clear ho jate hain, to
+  /birthday galat bot pe kabhi nahi chalta. Purane bots ke liye
+  backfill `[]` hota hai; export/import me round-trip karta hai.
+- **🕐 Stats — peak hour** — Stats screen pe nayi line "Peak hour:
+  HH:00–HH+1:00 (N msgs)": din ka sabse active IST hour, us hour
+  ke message count ke saath. Har counted message apne IST hour
+  bucket me gina jata hai — wahi point jahan msg_count badhta hai,
+  to quiet-hours, banned-word, blocked aur private-mode messages
+  kabhi nahi gine jate. Ties pe pehle wala hour jeetta hai; koi
+  message na ho to line dikhti hi nahi. Ye line stats export file
+  me bhi aati hai, aur Reset stats buckets ko 0 kar deta hai.
+  Purane bots ke liye backfill `[0] * 24` hota hai; export/import
+  me round-trip karta hai. (v1.1.17 ke "Sabse active hour" se alag
+  field hai — usme count nahi dikhta tha.)
+- **📣 Per-bot broadcast target: DM only / Groups only** — My Bots →
+  Broadcast ka target picker ab 4 choices deta hai: All users,
+  Active users (last 7 days), DM only aur Groups only. DM only
+  sirf known users (positive ids) ko bhejta hai; Groups only sirf
+  un group chats ko jahan bot ko add kiya gaya hai — group chat
+  ids ab har counted group message pe record hote hain (user list
+  se alag, kyunki group ids negative hote hain). Preview me target
+  label + sahi count ("2 users" / "2 groups") dikhta hai, aur
+  per-bot broadcast history me target label bhi record hota hai
+  ("DM only: 2 users"). Purane bots ke liye groups backfill `[]`
+  hota hai; export/import me round-trip karta hai.
+- **🔀 Owner Panel → Sab bots On / Sab bots Off** — Owner Panel me
+  "Restart all bots" ke paas do naye buttons: "🟢 Sab bots On" aur
+  "🔴 Sab bots Off". Sirf wahi bots badalte hain jo doosri state me
+  hain — pehle se ON bots restart nahi hote, pehle se OFF bots ko
+  chhooa nahi jata. Har change wahi per-bot start/stop path use
+  karta hai jo single toggle use karta hai, aur master bot ko kabhi
+  nahi chhoota. Result message batata hai kitne bots badle
+  ("2 bots On kar diye ✅") ya "koi bot Off nahi tha 🙂" jab kuch
+  karne ko na ho; fail hone pe count bhi dikhta hai.
+- **🗓️ {date} aur {time} placeholders (IST)** — Keyword replies,
+  welcome text aur group-welcome text me ab `{name}` ke saath
+  `{date}` (jaise "09 Dec 2026") aur `{time}` (jaise "02:51 PM")
+  bhi likh sakte ho — IST date/time, ek hi shared helper se bhare
+  jate hain, to teeno jagah ek jaisa behave karte hain. Naam na
+  mile to "dost" aata hai, aur `{xyz}` jaise unknown placeholders
+  jaise-ke-taise rehte hain. Add-keyword, welcome editor aur
+  group-welcome editor screens pe inki hint bhi hai.
 
 ## v1.1.26 — Health Bot template, commands menu sync, keyword {name} placeholder, Owner Panel recent AI errors, Stats DM/group split (2026-12-09)
 
@@ -1069,7 +1124,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**793 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**835 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,

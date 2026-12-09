@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.26"
+VERSION = "1.1.27"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -265,6 +265,16 @@ HEALTH_TIPS = [
     "🏋️ Health tip: Har ghante 5 minute khade ho kar stretch karo — baithne se kamar dard nahi hoga, khoon ka daur bhi sahi rahega! 🙂",
     "🏋️ Health tip: Raat ko sone se 1 ghanta pehle phone band karo — neend gehri aayegi, subah fresh uthoge! 🙂",
     "🏋️ Health tip: Roz ek katori daal + ek sabzi + ek roti ka santulan rakho — protein aur fibre dono milenge, sehat bani rahegi! 🙂",
+]
+# v1.1.27: fixed birthday wishes for the Birthday Bot template —
+# /birthday rotates through these (by message count), like
+# /workout rotates through HEALTH_TIPS.
+BIRTHDAY_WISHES = [
+    "🎂 Janmdin mubarak! 🎉 Tumhare is khaas din pe dher saari khushiyan, sehat aur safalta mile — cake khao, muskurate raho! 🎂",
+    "🎂 Happy Birthday! 🎉 Aaj ka din sirf tumhara hai — jo chaaho wo mile, har sapna poora ho! 🎁",
+    "🎂 Janmdin ki bahut-bahut shubhkamnayein! 🎉 Naya saal nayi khushiyan laye, har din cake jaisa meetha ho! 🍰",
+    "🎂 Birthday mubarak ho! 🎉 Aaj haso, khelo, cake khao — aur yaad rakho, tum sabse khaas ho! 🎈",
+    "🎂 Janmdin mubarak! 🎉 Upar wala tumhe lambi umar, achhi sehat aur dher saara pyaar de! 🎂",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -712,6 +722,10 @@ class Store:
             # point as msg_count, so quiet-hours / banned-word /
             # blocked messages never count.
             "hour_counts": [0] * 24,
+            # Peak-hour buckets (v1.1.27): 24 buckets (0–23 IST)
+            # for the "Peak hour" stat — same counting point as
+            # hour_counts, reset by Stats reset.
+            "hour_msgs": [0] * 24,
             # Custom AI system prompt (v1.1.17): None = the built-in
             # default (ai_prompt). When set, the child AI call uses
             # this as the base prompt instead; tone + language
@@ -731,6 +745,13 @@ class Store:
             },
             "keywords": {},
             "users": [],
+            # Group chats this bot has been added to (v1.1.27):
+            # [chat_id, ...] — negative Telegram ids, capped like
+            # users. Recorded on counted group messages only, so
+            # quiet-hours / banned-word / blocked messages never
+            # add a group. Read by the "Groups only" broadcast
+            # target.
+            "groups": [],
             "msg_count": 0,
             "cmd_count": 0,  # v1.1.5: commands served (for per-bot stats)
             # Successful AI-chat replies served (v1.1.23): only a
@@ -1207,6 +1228,28 @@ def _normalize_bot_fields(bot: dict) -> None:
         bot["dm_msgs"] = 0
     if not isinstance(bot.get("group_msgs"), int):
         bot["group_msgs"] = 0
+    # (v1.1.27): peak-hour buckets, known group chats and the fixed
+    # birthday-wish list. A damaged hour_msgs (not 24 ints) is
+    # reset to all zeros; a damaged groups is reset to empty (only
+    # int ids survive, capped); a damaged birthday_wishes is reset
+    # to empty (only non-empty strings survive) — so pre-v1.1.27
+    # bots behave like new ones.
+    counts = bot.get("hour_msgs")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not all(isinstance(n, int) for n in counts)):
+        bot["hour_msgs"] = [0] * 24
+    groups = bot.get("groups")
+    if not isinstance(groups, list):
+        bot["groups"] = []
+    else:
+        bot["groups"] = [g for g in groups
+                         if isinstance(g, int)][:MAX_BOT_USERS]
+    wishes = bot.get("birthday_wishes")
+    if not isinstance(wishes, list):
+        bot["birthday_wishes"] = []
+    else:
+        bot["birthday_wishes"] = [w for w in wishes
+                                  if isinstance(w, str) and w.strip()]
     monthly = bot.get("monthly_msgs")
     if (not isinstance(monthly, dict)
             or not isinstance(monthly.get("month"), str)
@@ -1404,6 +1447,33 @@ BROADCAST_TARGETS = {
     "no_bots": "🆕 Users with no bots",
     "one_bot": "🤖 Ek bot ke users",
 }
+
+
+# Per-bot broadcast target labels (v1.1.17 "all"/"active",
+# v1.1.27 "dm"/"groups") — one place for the picker, the preview
+# and the history entry, so they can never drift apart.
+BBC_TARGET_LABELS = {
+    "all": "All users",
+    "active": "Active users (last 7 days)",
+    "dm": "DM only",
+    "groups": "Groups only",
+}
+
+
+def bot_broadcast_recipients(bot: dict, target: str = "all") -> list:
+    """Recipient ids for a per-bot broadcast target (v1.1.17/27):
+    "all" = every known user, "active" = users seen in the last 7
+    days, "dm" = known users only (positive ids — group chats are
+    negative, so they never sneak in), "groups" = the bot's known
+    group chats (bot["groups"], recorded on counted group
+    messages). Unknown target falls back to "all". Pure."""
+    if target == "active":
+        return bot_active_user_ids(bot)
+    if target == "dm":
+        return [uid for uid in bot_user_ids(bot) if uid > 0]
+    if target == "groups":
+        return bot_group_ids(bot)
+    return bot_user_ids(bot)
 
 
 def is_user_blocked(store: Store, user_id: int) -> bool:
@@ -1893,6 +1963,24 @@ TEMPLATES = {
             "health_tips": HEALTH_TIPS,
         },
     },
+    "birthday": {
+        "label": "🎂 Birthday Bot",
+        "desc": "Janmdin ki shubhkamnayein wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎂 Main tumhara birthday bot hoon — janmdin ki shubhkamnayein chahiye to /birthday likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎂 Main tumhara birthday bot hoon — janmdin ki shubhkamnayein chahiye to /birthday likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/birthday — janmdin ki shubhkamnayein\n\nKeywords: birthday, janmdin", "buttons": []},
+                "/birthday": {"text": BIRTHDAY_WISHES[0], "buttons": []},
+            },
+            "keywords": {
+                "birthday": "🎂 Janmdin mubarak! /birthday likho — ek pyari si shubhkamnayein milegi!",
+                "janmdin": "🎂 Janmdin ki shubhkamnayein chahiye? /birthday likho — aaj ka din khaas banao! 🎉",
+            },
+            "birthday_wishes": BIRTHDAY_WISHES,
+        },
+    },
 }
 
 
@@ -1939,6 +2027,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /workout never answers on a
     # bot that was re-templated away from Health Bot.
     bot["health_tips"] = list(patch.get("health_tips", []))
+    # v1.1.27: same for the Birthday template's fixed wish list —
+    # any other template clears it, so /birthday never answers on a
+    # bot that was re-templated away from Birthday Bot.
+    bot["birthday_wishes"] = list(patch.get("birthday_wishes", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2925,15 +3017,18 @@ def group_welcome_reply(bot: dict, is_group: bool, member_is_bot: bool,
     """The group-welcome reply for one new member, or None when
     nothing should be sent: group welcome OFF, not a group chat,
     the joining member is a bot (incl. this bot itself), or quiet
-    hours are active. {name} is replaced by the member's first name.
-    Pure — the caller sends it. Never counts toward msg stats."""
+    hours are active. {name} is replaced by the member's first
+    name; (v1.1.27) {date} and {time} are replaced by the current
+    IST date/time too — all through fill_placeholders. Pure — the
+    caller sends it. Never counts toward msg stats."""
     if not is_group_welcome_enabled(bot):
         return None
     if not is_group or member_is_bot:
         return None
     if is_quiet_hours_active(bot, now=now):
         return None
-    return group_welcome_text(bot).replace("{name}", name or "dost")
+    return fill_placeholders(group_welcome_text(bot), name=name,
+                             now=now)
 
 
 def daily_new_users_today(bot: dict, now=None) -> int:
@@ -3001,6 +3096,10 @@ def build_stats_export_text(bot: dict) -> str:
     bh = busiest_hour(bot)
     if bh is not None:
         lines.append(f"Sabse active hour: {bh:02d}:00–{bh:02d}:59")
+    # (v1.1.27) Peak hour with its count, same as the Stats screen.
+    peak = peak_hour_text(bot)
+    if peak:
+        lines.append(peak)
     lines += ["", "Top commands:"]
     top = top_commands(bot)
     if top:
@@ -3160,6 +3259,35 @@ async def restart_all_child_bots(store: Store) -> tuple:
     return restarted, failed
 
 
+async def set_all_child_bots(store: Store, on: bool) -> tuple:
+    """Turn ALL child bots ON or OFF at once (v1.1.27, Owner Panel
+    "Sab bots On" / "Sab bots Off"). Only bots in the other state
+    change — already-ON bots are never restarted, already-OFF bots
+    never touched. Each change reuses the per-bot start/stop path
+    (start_child / stop_child, the same calls the per-bot toggle
+    uses), and the master bot itself is never touched. Returns
+    (changed, failed). Never raises."""
+    changed = 0
+    failed = 0
+    for bot in list(store.data.get("bots", {}).values()):
+        if bool(bot.get("on")) == bool(on):
+            continue
+        bot["on"] = bool(on)
+        store.set_bot(bot)
+        try:
+            if on:
+                ok = await start_child(bot)
+            else:
+                ok = await stop_child(bot["id"])
+        except Exception:
+            ok = False
+        if ok:
+            changed += 1
+        else:
+            failed += 1
+    return changed, failed
+
+
 # --------------------------------------------------------------------------
 # v1.1.16 — Game Bot template, weekly messages stat, per-bot
 # broadcast history, per-bot daily AI limit per user, per-bot remove
@@ -3242,10 +3370,63 @@ def busiest_hour(bot: dict):
     return best
 
 
-def record_bot_broadcast(bot: dict, sent: int, now=None) -> None:
+def record_hour_msgs(bot: dict, now=None) -> None:
+    """Count one message in its IST hour bucket (v1.1.27):
+    bot["hour_msgs"] is 24 buckets (0–23 IST) — the "Peak hour"
+    stat. Same counting point as record_hour_msg / msg_count, so
+    quiet-hours / banned-word / blocked messages never count.
+    Pure — the caller saves the bot."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    hour = now.astimezone(IST).hour
+    counts = bot.get("hour_msgs")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not all(isinstance(n, int) for n in counts)):
+        counts = bot["hour_msgs"] = [0] * 24
+    counts[hour] += 1
+
+
+def peak_hour(bot: dict):
+    """The bot's peak hour (v1.1.27): (hour 0–23, count) for the IST
+    hour with the most counted messages, ties → earliest hour.
+    None when no message has been counted yet — pre-v1.1.27 bots
+    read as None. (v1.1.17's hour_counts/busiest_hour tracks the
+    same hours for the "Sabse active hour" line; hour_msgs is the
+    separate bucket list the Peak hour line reads, with its count.)"""
+    counts = bot.get("hour_msgs")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not any(isinstance(n, int) and n > 0 for n in counts)):
+        return None
+    best = 0
+    for h in range(1, 24):
+        cur = counts[h] if isinstance(counts[h], int) else 0
+        top = counts[best] if isinstance(counts[best], int) else 0
+        if cur > top:
+            best = h
+    return best, counts[best] if isinstance(counts[best], int) else 0
+
+
+def peak_hour_text(bot: dict) -> str:
+    """The "Peak hour" line for the Stats screen / export (v1.1.27):
+    "Peak hour: HH:00–HH+1:00 (N msgs)", or "" when no message has
+    been counted yet — a fresh bot shows no line at all."""
+    peak = peak_hour(bot)
+    if peak is None:
+        return ""
+    hour, count = peak
+    return (f"Peak hour: {hour:02d}:00–{hour + 1:02d}:00 "
+            f"({count} msgs)")
+
+
+def record_bot_broadcast(bot: dict, sent: int, target: str = None,
+                         now=None) -> None:
     """Record one per-bot broadcast in bot["broadcast_history"]:
-    IST time + sent count. Only the 5 most recent are kept. Pure —
-    the caller saves the bot."""
+    IST time + sent count. (v1.1.27) The chosen target label is
+    recorded too ("All users" when the caller passes none — the
+    /broadcast command always sends to all users). Only the 5 most
+    recent are kept. Pure — the caller saves the bot."""
     if now is None:
         now = datetime.now(IST)
     elif now.tzinfo is None:
@@ -3256,14 +3437,16 @@ def record_bot_broadcast(bot: dict, sent: int, now=None) -> None:
     entries.append({
         "time": now.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST"),
         "sent": int(sent),
+        "target": target or "All users",
     })
     bot["broadcast_history"] = entries[-MAX_BOT_BROADCAST_HISTORY:]
 
 
 def bot_broadcast_history_text(bot: dict) -> str:
     """This bot's broadcast history (v1.1.16): the last 5 per-bot
-    broadcasts, newest first — time (IST) + sent count. Empty
-    state when the bot never broadcast."""
+    broadcasts, newest first — time (IST) + target + sent count.
+    Entries recorded before v1.1.27 have no target and read as
+    "All users". Empty state when the bot never broadcast."""
     history = bot.get("broadcast_history") or []
     if not history:
         return "📣 Pichle broadcasts: abhi koi nahi."
@@ -3271,6 +3454,7 @@ def bot_broadcast_history_text(bot: dict) -> str:
     for entry in reversed(history):
         lines.append(
             f"• {entry.get('time', '?')} — "
+            f"{entry.get('target', 'All users')}: "
             f"{entry.get('sent', 0)} users")
     return "\n".join(lines)
 
@@ -3507,6 +3691,32 @@ def fill_name_placeholder(text: str, name: str = "") -> str:
     return (text or "").replace("{name}", display)
 
 
+def fill_placeholders(text: str, name: str = "", now=None) -> str:
+    """Replace the placeholders in a reply with live values
+    (v1.1.27) — THE one shared helper for keyword replies, the
+    welcome text and the group-welcome text, so all three behave
+    the same: {name} = the sender's first name ("dost" when
+    empty), {date} = today's IST date ("09 Dec 2026"), {time} =
+    the current IST time ("02:51 PM"). `now` may be a datetime
+    (naive = UTC), an epoch float, or None (= now, IST) — the same
+    conventions as record_last_msg. Unknown placeholders (like
+    {xyz}) are left untouched, and text without any placeholder
+    comes back exactly as-is."""
+    display = (name or "").strip() or "dost"
+    if now is None:
+        dt = datetime.now(IST)
+    elif isinstance(now, datetime):
+        dt = now if now.tzinfo is not None \
+            else now.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(IST)
+    else:
+        dt = datetime.fromtimestamp(now, IST)
+    out = (text or "").replace("{name}", display)
+    out = out.replace("{date}", dt.strftime("%d %b %Y"))
+    out = out.replace("{time}", dt.strftime("%I:%M %p"))
+    return out
+
+
 def pick_keyword_reply(reply: str) -> str:
     """Pick one reply from a keyword reply string. Up to 3
     alternatives separated by " // " — one is chosen at random per
@@ -3722,6 +3932,9 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.26) Every message also ticks bot["dm_msgs"] (DM) or
     bot["group_msgs"] (group) — the DM vs group split. Same point,
     so quiet-hours / banned-word / blocked messages never count.
+    (v1.1.27) Every message also ticks bot["hour_msgs"] (its IST
+    hour bucket) — the "Peak hour" stat. Same point, so
+    quiet-hours / banned-word / blocked messages never count.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     if is_group:
@@ -3731,6 +3944,7 @@ def record_bot_message(bot: dict, text: str, now=None,
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
+    record_hour_msgs(bot, now=now)
     record_last_msg(bot, now=now)
     # (v1.1.24) Every message also rolls bot["monthly_msgs"]
     # forward (count for this month, IST). Same point, so
@@ -3826,6 +4040,10 @@ def bot_detail_stats_text(bot: dict) -> str:
     busiest_line = (
         f"Sabse active hour: {bh:02d}:00–{bh:02d}:59\n"
         if bh is not None else "")
+    # (v1.1.27) The peak hour line (with its message count) appears
+    # only once a message has been counted — same rule as above.
+    peak = peak_hour_text(bot)
+    peak_line = f"{peak}\n" if peak else ""
     # (v1.1.20) The last-7-days list appears only once a message
     # has been counted — a fresh bot shows no lines at all.
     hist = msg_history_lines(bot)
@@ -3850,6 +4068,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Sabse zyada: {best_msg_day_text(bot)}\n"
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
+        f"{peak_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
         f"AI errors: {ai_errors_total(bot)}\n"
@@ -4048,6 +4267,36 @@ def bot_active_user_ids(bot: dict, now=None,
         if 0 <= delta < days:
             out.append(uid)
     return out
+
+
+def bot_group_ids(bot: dict) -> list:
+    """Group chat ids this bot has been added to (v1.1.27): the
+    negative Telegram ids in bot["groups"]. Handles a legacy plain
+    list the same way bot_user_ids handles legacy user entries —
+    only ints survive. Groups are recorded by record_bot_group,
+    never by the user list (user ids are always positive)."""
+    ids = []
+    for g in bot.get("groups", []) or []:
+        if isinstance(g, int):
+            ids.append(g)
+    return ids
+
+
+def record_bot_group(bot: dict, chat_id: int) -> None:
+    """Record one group chat id in bot["groups"] (v1.1.27): the
+    group a counted message came from. A group already known is
+    left in place (first-seen order kept); the list is capped at
+    MAX_BOT_USERS (oldest dropped). Non-int or non-negative ids
+    are ignored — only real group chats (negative ids) belong here.
+    Pure — the caller saves the bot."""
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        return
+    groups = bot.setdefault("groups", [])
+    if chat_id in groups:
+        return
+    groups.append(chat_id)
+    if len(groups) > MAX_BOT_USERS:
+        del groups[:len(groups) - MAX_BOT_USERS]
 
 
 def bot_users_text(bot: dict, limit: int = 10) -> str:
@@ -4665,6 +4914,7 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
     count goes back to 0 too. (v1.1.25) The AI-errors count goes
     back to 0 too. (v1.1.26) The DM/group split goes back to 0 too.
+    (v1.1.27) The peak-hour buckets go back to all zeros too.
     (v1.1.24) Monthly counts are NOT
     reset — same precedent as daily_msgs (daily/weekly/monthly
     buckets roll on their own). Users, keywords, commands,
@@ -4677,6 +4927,10 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["ai_errors"] = 0
     bot["dm_msgs"] = 0
     bot["group_msgs"] = 0
+    # (v1.1.27) The peak-hour buckets go back to all zeros too.
+    # (v1.1.17's hour_counts is NOT reset — same precedent as
+    # daily_msgs: buckets that roll on their own stay.)
+    bot["hour_msgs"] = [0] * 24
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -5196,7 +5450,12 @@ def route_child_message(bot: dict, text: str, user_id: int,
     bot's fixed health-tip list the same way (a bot without a tip
     list falls through to its /workout command text), and a {name}
     placeholder in a keyword reply is replaced by the sender's
-    first name at reply time.
+    first name at reply time. (v1.1.27) /birthday rotates through
+    the bot's fixed wish list the same way (a bot without a wish
+    list falls through to its /birthday command text), and keyword
+    replies, the /start welcome text and the group-welcome text
+    all support {name} {date} {time} (IST) through the one shared
+    fill_placeholders helper.
     (v1.1.18) /id
     replies with the user's own Telegram id (+ first name when the
     caller passes user_name) for every bot, even with AI off, and is
@@ -5249,6 +5508,10 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 text = cfg.get("text") or bot.get("welcome", "")
             else:
                 text = default_welcome_text(bot)
+            # (v1.1.27) The welcome text supports {name} {date}
+            # {time} — filled here through the shared helper, so
+            # /start behaves like keyword replies.
+            text = fill_placeholders(text, name=user_name, now=now)
             # (v1.1.18) "start": True tells the handler this is a
             # /start reply, so it can add the About/Help/Feedback
             # quick buttons in a private chat (never in a group).
@@ -5362,6 +5625,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(tips)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/birthday":
+            # v1.1.27: Birthday Bot's /birthday rotates through the
+            # bot's fixed wish list (by message count — every
+            # /birthday is a message, so consecutive /birthdays
+            # differ). A bot with no wish list falls through to its
+            # /birthday command text.
+            wishes = [w for w in (bot.get("birthday_wishes") or [])
+                      if isinstance(w, str) and w.strip()]
+            if wishes:
+                idx = bot.get("msg_count", 0) % len(wishes)
+                return {"text": wishes[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -5392,8 +5667,11 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # v1.1.12: "a // b // c" replies — one picked at random.
             # (v1.1.26) {name} in the picked reply is replaced by
             # the sender's first name (route caller passes it).
-            return {"text": fill_name_placeholder(
-                        pick_keyword_reply(reply), user_name),
+            # (v1.1.27) {date} and {time} are replaced too — all
+            # three through the one shared fill_placeholders.
+            return {"text": fill_placeholders(
+                        pick_keyword_reply(reply), name=user_name,
+                        now=now),
                     "buttons": None, "ai": False}
     if bot.get("ai_chat"):
         # v1.1.7: AI switched OFF for this bot — keywords above still
@@ -5448,17 +5726,21 @@ def set_first_greeting(store: Store, bot: dict, on: bool) -> None:
     store.set_bot(bot)
 
 
-def first_greeting_text(bot: dict) -> str:
+def first_greeting_text(bot: dict, name: str = "") -> str:
     """The greeting a first-time DM user gets (v1.1.19): the bot's
     welcome text — the built-in default when the owner's custom
     welcome is switched OFF, exactly like /start — plus a short
-    /help hint. Sent as ONE extra message before the normal reply."""
+    /help hint. Sent as ONE extra message before the normal reply.
+    (v1.1.27) The welcome text supports {name} {date} {time} —
+    filled here through the shared helper (name defaults to
+    "dost", exactly like the keyword path)."""
     if is_welcome_enabled(bot):
         welcome = (bot.get("welcome") or "").strip() \
             or default_welcome_text(bot)
     else:
         welcome = default_welcome_text(bot)
-    return f"{welcome}\n\n/help se commands dekho 🙂"
+    return (f"{fill_placeholders(welcome, name=name)}"
+            "\n\n/help se commands dekho 🙂")
 
 
 def is_ai_mention_only(bot: dict) -> bool:
@@ -6373,7 +6655,8 @@ def welcome_editor_text(bot):
         f"Abhi ka welcome:\n{bot.get('welcome', '')}"
         f"{btn_lines}\n\n"
         f"Naya welcome bhejo (max {MAX_WELCOME_LEN} chars). "
-        "{name} likho to user ka naam aa jayega."
+        "{name} likho to user ka naam, {date} se aaj ki date aur "
+        "{time} se time (IST) aa jayega."
     )
 
 
@@ -6499,6 +6782,9 @@ def panel_kb(store=None):
         [_btn("🏆 Top bots", "panel_topbots")],
         [_btn("💬 Feedbacks", "panel_feedbacks"),
          _btn("🔄 Restart all bots", "panel_restart_all")],
+        # v1.1.27: turn every child bot ON or OFF at once.
+        [_btn("🟢 Sab bots On", "panel_all_on"),
+         _btn("🔴 Sab bots Off", "panel_all_off")],
         # v1.1.26: recent child-bot AI errors (read-only screen).
         [_btn("⚠️ Recent AI errors", "panel_ai_errors")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
@@ -6522,14 +6808,22 @@ def autobackup_kb(store):
 
 def bbc_target_kb(bot):
     """Per-bot broadcast target choice (v1.1.17): All users, or only
-    users active in the last 7 days — each with its live count."""
+    users active in the last 7 days — each with its live count.
+    (v1.1.27) DM only (known users, positive ids) and Groups only
+    (the bot's known group chats) join the picker."""
     all_n = len(bot_user_ids(bot))
     active_n = len(bot_active_user_ids(bot))
+    dm_n = len(bot_broadcast_recipients(bot, "dm"))
+    groups_n = len(bot_broadcast_recipients(bot, "groups"))
     return InlineKeyboardMarkup([
         [_btn(f"👥 All users ({all_n})",
               f"bbc_target:{bot['id']}:all")],
         [_btn(f"🟢 Active users — last 7 days ({active_n})",
               f"bbc_target:{bot['id']}:active")],
+        [_btn(f"💬 DM only ({dm_n})",
+              f"bbc_target:{bot['id']}:dm")],
+        [_btn(f"👥 Groups only ({groups_n})",
+              f"bbc_target:{bot['id']}:groups")],
         [_back_btn()],
     ])
 
@@ -7440,7 +7734,11 @@ def _register_child_handlers(client: Client, bot_id: str):
                        else default_welcome_text(bot)) or "Welcome! 🎉"
             try:
                 await msg.reply_text(
-                    welcome.replace("{name}", member.first_name or "dost")
+                    # (v1.1.27) The welcome text supports {name}
+                    # {date} {time} — same shared helper as keyword
+                    # replies and the group welcome.
+                    fill_placeholders(
+                        welcome, name=member.first_name or "dost")
                 )
             except Exception:
                 pass
@@ -7525,6 +7823,14 @@ def _register_child_handlers(client: Client, bot_id: str):
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
         record_bot_user(bot, user.id, user.first_name or "")
+        # (v1.1.27) In a group, record the group chat id too — the
+        # "Groups only" broadcast target sends to it. Only counted
+        # messages reach here, so quiet-hours / banned-word /
+        # blocked messages never add a group.
+        if _msg_is_group(msg):
+            chat_id = getattr(getattr(msg, "chat", None), "id", None)
+            if chat_id is not None:
+                record_bot_group(bot, chat_id)
         # v1.1.14: a first sighting today — count it in
         # daily_new_users (returning users are never double-counted:
         # is_new was checked before this upsert, and quiet-hours /
@@ -7608,7 +7914,9 @@ def _register_child_handlers(client: Client, bot_id: str):
                 and is_first_greeting_enabled(bot)
                 and not is_quiet_hours_active(bot)):
             try:
-                await msg.reply_text(first_greeting_text(bot))
+                await msg.reply_text(
+                    first_greeting_text(bot, name=user.first_name or "")
+                )
             except Exception:
                 pass
         # v1.1.10: /feedback — forward it to the bot's owner (the
@@ -8770,6 +9078,8 @@ def register_master_handlers(app: Client):
                     "Jaise: `hi | Hiee! 🙂 // Helloo! 👋 // Namaste 🙏`\n"
                     "Tip: reply me {name} likho to sender ka naam aa "
                     "jayega — jaise: `hi | Hiee {name}! 🙂`\n"
+                    "Tip: {date} se aaj ki date aur {time} se time aa "
+                    "jayega (IST) — jaise: `hi | Aaj {date}, {time} hai 🙂`\n"
                     f"Max {MAX_KEYWORDS_PER_BOT} keywords per bot, "
                     f"keyword ≤ {MAX_KEYWORD_LEN} chars, "
                     f"reply ≤ {MAX_KEYWORD_REPLY_LEN} chars.",
@@ -9612,7 +9922,8 @@ def register_master_handlers(app: Client):
                     f"{current}\n\n"
                     f"Naya group welcome bhejo "
                     f"(max {MAX_GROUP_WELCOME_LEN} chars). "
-                    "{name} likho to naye member ka naam aa jayega. "
+                    "{name} likho to naye member ka naam, {date} se "
+                    "aaj ki date aur {time} se time (IST) aa jayega. "
                     "Ye sirf group me naye member ke join pe bhejta "
                     "hai — Group Welcome ON hona chahiye.",
                     reply_markup=InlineKeyboardMarkup([
@@ -9710,6 +10021,34 @@ def register_master_handlers(app: Client):
                     store,
                     f"restart all: {restarted} restarted, "
                     f"{failed} failed")
+                await query.message.edit_text(
+                    text, reply_markup=panel_kb())
+                return
+            if data in ("panel_all_on", "panel_all_off"):
+                # v1.1.27: turn every child bot ON or OFF at once.
+                # Only bots in the other state change; already-ON
+                # bots are never restarted. Single tap, result
+                # message — same style as "Restart all bots".
+                turn_on = data == "panel_all_on"
+                changed, failed = await set_all_child_bots(
+                    store, turn_on)
+                if changed == 0 and failed == 0:
+                    text = (
+                        "🟢 **Sab bots On**\n\nkoi bot Off nahi tha 🙂"
+                        if turn_on else
+                        "🔴 **Sab bots Off**\n\nkoi bot On nahi tha 🙂")
+                else:
+                    verb = "On kar diye" if turn_on else "Off kar diye"
+                    text = (
+                        f"{'🟢' if turn_on else '🔴'} "
+                        f"**Sab bots {'On' if turn_on else 'Off'}**\n\n"
+                        f"{changed} bots {verb} ✅")
+                    if failed:
+                        text += f" ({failed} failed)"
+                log_master_event(
+                    store,
+                    f"{'all on' if turn_on else 'all off'}: "
+                    f"{changed} changed, {failed} failed")
                 await query.message.edit_text(
                     text, reply_markup=panel_kb())
                 return
@@ -9874,7 +10213,10 @@ def register_master_handlers(app: Client):
                 bot = store.get_bot(bot_id)
                 if not bot or bot["owner_id"] != user_id:
                     return
-                if not bot_user_ids(bot):
+                # (v1.1.27) A bot with known groups but no users
+                # can still broadcast to its groups.
+                if (not bot_user_ids(bot)
+                        and not bot_group_ids(bot)):
                     await query.message.edit_text(
                         "📣 Is bot ke abhi koi users nahi hain — "
                         "broadcast karne ke liye pehle koi user bot se "
@@ -9883,7 +10225,8 @@ def register_master_handlers(app: Client):
                     )
                     return
                 # v1.1.17: target choice first — All users, or only
-                # users active in the last 7 days.
+                # users active in the last 7 days. (v1.1.27) DM
+                # only and Groups only join the picker.
                 await query.message.edit_text(
                     f"📣 **{bot_display_name(bot)}** — Broadcast\n\n"
                     "Kis ko bhejna hai?\n\n"
@@ -9897,10 +10240,9 @@ def register_master_handlers(app: Client):
                 bot = store.get_bot(bot_id) if bot_id else None
                 if not bot or bot["owner_id"] != user_id:
                     return
-                if target not in ("all", "active"):
+                if target not in BBC_TARGET_LABELS:
                     target = "all"
-                recipients = (bot_user_ids(bot) if target == "all"
-                              else bot_active_user_ids(bot))
+                recipients = bot_broadcast_recipients(bot, target)
                 if not recipients:
                     await query.message.edit_text(
                         "📣 Koi user nahi hai 🙂",
@@ -9910,11 +10252,12 @@ def register_master_handlers(app: Client):
                 sess["mode"] = "bbc_add"
                 sess["bot_id"] = bot_id
                 sess["bbc_target"] = target
-                label = ("All users" if target == "all"
-                         else "Active users (last 7 days)")
+                label = BBC_TARGET_LABELS[target]
+                # (v1.1.27) Groups get "groups" here, users "users".
+                unit = "groups" if target == "groups" else "users"
                 await query.message.edit_text(
                     f"📣 **{bot_display_name(bot)}** — Broadcast ({label})\n\n"
-                    f"{len(recipients)} users ko jayega.\n"
+                    f"{len(recipients)} {unit} ko jayega.\n"
                     f"Jo message bhejna hai, wo likho "
                     f"(max {MAX_BOT_BROADCAST_LEN} chars):\n\n"
                     f"{bot_broadcast_history_text(bot)}",
@@ -9934,13 +10277,16 @@ def register_master_handlers(app: Client):
                 if bot["owner_id"] != user_id:
                     return
                 # v1.1.17: send only to the chosen target set.
+                # (v1.1.27) The history entry records the target
+                # label too, so the owner can see what went where.
                 target = sess.get("bbc_target") or "all"
-                recipients = (bot_user_ids(bot) if target == "all"
-                              else bot_active_user_ids(bot))
+                recipients = bot_broadcast_recipients(bot, target)
                 sent = await send_bot_broadcast(
                     _c, bot, body, recipients=recipients)
                 # v1.1.16: record it in this bot's broadcast history.
-                record_bot_broadcast(bot, sent)
+                record_bot_broadcast(
+                    bot, sent,
+                    target=BBC_TARGET_LABELS.get(target, "All users"))
                 store.set_bot(bot)
                 sess["pending_bbc"] = None
                 sess["bbc_target"] = "all"
@@ -9948,10 +10294,14 @@ def register_master_handlers(app: Client):
                 sess["bot_id"] = None
                 log_event(
                     store, bot["id"],
-                    f"broadcast: {sent}/{len(recipients)} users ko bheja")
+                    f"broadcast: {sent}/{len(recipients)} "
+                    f"{'groups' if target == 'groups' else 'users'} "
+                    "ko bheja")
                 await query.message.edit_text(
                     f"📣 Broadcast ho gaya — "
-                    f"{sent}/{len(recipients)} users ko bheja.",
+                    f"{sent}/{len(recipients)} "
+                    f"{'groups' if target == 'groups' else 'users'} "
+                    "ko bheja.",
                     reply_markup=manage_kb(bot),
                 )
                 return
@@ -10210,8 +10560,7 @@ def register_master_handlers(app: Client):
             # v1.1.17: preview shows the chosen target + count; an
             # empty target set sends nothing.
             target = sess.get("bbc_target") or "all"
-            recipients = (bot_user_ids(bot) if target == "all"
-                          else bot_active_user_ids(bot))
+            recipients = bot_broadcast_recipients(bot, target)
             if not recipients:
                 await msg.reply_text(
                     "📣 Koi user nahi hai 🙂",
@@ -10221,13 +10570,14 @@ def register_master_handlers(app: Client):
                 sess["bot_id"] = None
                 sess["bbc_target"] = "all"
                 return
-            label = ("All users" if target == "all"
-                     else "Active users (last 7 days)")
+            label = BBC_TARGET_LABELS.get(target, "All users")
             sess["pending_bbc"] = text
             sess["mode"] = "idle"
+            # (v1.1.27) Groups get "groups" here, users "users".
+            unit = "groups" if target == "groups" else "users"
             await msg.reply_text(
                 f"📣 **Broadcast preview** "
-                f"({label} — {len(recipients)} users ko jayega):\n\n"
+                f"({label} — {len(recipients)} {unit} ko jayega):\n\n"
                 f"{text}\n\nBhejun?",
                 reply_markup=bbc_confirm_kb(),
             )
