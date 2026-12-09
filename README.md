@@ -1,7 +1,48 @@
-# Bot Creater v1.1.16 🤖
+# Bot Creater v1.1.17 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.17 — News Bot template, busiest-hour stat, custom AI system prompt, broadcast active-users target, auto-backup interval (2026-12-09)
+
+Cycle 13 of the 30-min improvement loop.
+
+- **📰 New template: News Bot** — New Bot picker me baarahvaan
+  template. Taaza khabar wala welcome, keywords (`news`, `khabar`,
+  `headline`, `taaza` — har ek pe chhoti Hinglish reply) aur `/news`
+  command jo aaj ki headlines deta hai (fixed reply). AI chat OFF
+  rehta hai — ye template Motivation/Shayari/Study/Joke/Music/Game
+  template ki tarah fixed replies se chalta hai.
+- **🕐 Per-bot busiest-hour stat** — Stats screen pe nayi line
+  \\\"Sabse active hour: HH:00–HH:59\\\": bot ko sabse zyada messages
+  kis IST ghante me mile. Har counted incoming message apne IST hour
+  bucket me judta hai (`hour_counts`, 24 buckets 0–23 IST, msg_count
+  wale point pe — quiet-hours / banned-word / blocked messages count
+  nahi hote). Tie ho to sabse pehla ghanta dikhta hai; abhi tak koi
+  message na aaya ho to line dikhti hi nahi. Stats export file me bhi
+  ye line aati hai. Purane bots ke liye backfill hota hai;
+  export/import me `hour_counts` round-trip karta hai.
+- **✍️ Per-bot custom AI system prompt** — My Bots → bot → AI Prompt:
+  apna system prompt likho (max 500 chars) aur child bot ki AI usi
+  andaaz me jawab degi. `reset` likhne se default prompt wapas aata
+  hai. Jab custom prompt set hai, child-bot AI call use hi base prompt
+  maanti hai — tone aur language wale instructions phir bhi lagte
+  rehte hain; jab khaali hai, behaviour bilkul pehle jaisa hai.
+  Sirf prompt text badalta hai — key path wahi rehta hai (per-bot
+  keys only), aur master ki apni AI calls pe iska koi asar nahi.
+- **📣 Per-bot broadcast target: active users** — My Bots → bot →
+  Broadcast ab pehle target poochta hai: All users ya Active users
+  (last 7 days). Har user ki `last_seen` (IST date) har incoming
+  message pe update hoti hai; preview me target + count dikhta hai
+  aur send sirf chune hue users ko jata hai. Active set khaali ho to
+  \\\"Koi user nahi hai 🙂\\\" aur kuch nahi bheja jata. Bina
+  `last_seen` wale users (purane bots) active nahi maane jate.
+- **💾 Owner Panel → Auto-backup interval picker** — Owner Panel me
+  naya button: Off / 6 ghante / 12 ghante / 24 ghante (default).
+  Auto-backup ab is interval pe bheja jata hai (Off = kabhi
+  auto-backup nahi; **💾 Backup now** hamesha kaam karta hai).
+  Setting export/import me round-trip karti hai; purane stores ke
+  liye default 24 ghante backfill hota hai.
 
 ## v1.1.16 — Game Bot template, weekly messages stat, per-bot broadcast history, daily AI limit, remove user (2026-12-09)
 

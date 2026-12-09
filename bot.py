@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.13 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.17 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.16"
+VERSION = "1.1.17"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -126,6 +126,16 @@ AI_DAILY_LIMIT_NOTICE = (
 # v1.1.16: per-bot broadcast history entries kept (same cap as the
 # owner broadcast history, MAX_BROADCAST_HISTORY).
 MAX_BOT_BROADCAST_HISTORY = 5
+# v1.1.17: per-bot custom AI system prompt (My Bots -> AI Prompt).
+# Empty / Reset = the built-in default prompt (ai_prompt).
+MAX_AI_SYSTEM_PROMPT_LEN = 500
+# v1.1.17: auto-backup interval picker (Owner Panel). 0 = Off (never
+# auto-backup; "Backup now" still works anytime), default 24 hours.
+AUTO_BACKUP_HOURS_OPTIONS = {0: "Off", 6: "6 ghante", 12: "12 ghante",
+                             24: "24 ghante"}
+DEFAULT_AUTO_BACKUP_HOURS = 24
+# v1.1.17: per-bot broadcast "active users" window (days, by last_seen).
+ACTIVE_USER_DAYS = 7
 # v1.1.14: fixed jokes for the Joke Bot template — /joke rotates
 # through these (by message count), so every /joke feels fresh
 # without any AI call.
@@ -343,6 +353,10 @@ class Store:
         settings.setdefault("ai_provider", "openrouter")
         settings.setdefault("ai_model", "auto")
         settings.setdefault("ai_prompt_default", DEFAULT_AI_PROMPT)
+        # v1.1.17: auto-backup interval (hours) — 24 by default, so
+        # stores created before v1.1.17 behave like new ones.
+        settings.setdefault("auto_backup_hours",
+                            DEFAULT_AUTO_BACKUP_HOURS)
         data.setdefault("master_log", [])
         # v1.1.9: owner broadcast history (newest last in storage,
         # shown newest first) — capped at MAX_BROADCAST_HISTORY.
@@ -520,6 +534,17 @@ class Store:
             # per-user per-day counts live in memory only
             # (_AI_DAILY_COUNTS) and reset on restart.
             "daily_ai_limit": 0,
+            # Message hour buckets (v1.1.17): 24 buckets (0–23 IST)
+            # for the "Sabse active hour" stat — counted at the same
+            # point as msg_count, so quiet-hours / banned-word /
+            # blocked messages never count.
+            "hour_counts": [0] * 24,
+            # Custom AI system prompt (v1.1.17): None = the built-in
+            # default (ai_prompt). When set, the child AI call uses
+            # this as the base prompt instead; tone + language
+            # instructions are still appended. Never affects the
+            # master's own AI calls.
+            "ai_system_prompt": None,
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -825,6 +850,25 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["dice"] = [d for d in dice
                        if isinstance(d, str) and d.strip()]
+    # (v1.1.17): message hour buckets, custom AI system prompt and
+    # per-user last_seen. A damaged hour_counts (not 24 ints) is
+    # reset to all zeros; a non-string ai_system_prompt is reset to
+    # None (default); a last_seen that is not a YYYY-MM-DD date is
+    # dropped, so the user reads as not active — pre-v1.1.17 bots
+    # behave like new ones.
+    counts = bot.get("hour_counts")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not all(isinstance(n, int) for n in counts)):
+        bot["hour_counts"] = [0] * 24
+    prompt = bot.get("ai_system_prompt")
+    bot["ai_system_prompt"] = (
+        prompt if isinstance(prompt, str) else None)
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and "last_seen" in u:
+            seen = u.get("last_seen")
+            if (not isinstance(seen, str)
+                    or not re.match(r"^\d{4}-\d{2}-\d{2}$", seen)):
+                del u["last_seen"]
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -891,11 +935,55 @@ def import_data_bytes(store: Store, raw: bytes) -> tuple:
     )
 
 
+def get_auto_backup_hours(store: Store) -> int:
+    """The auto-backup interval in hours (v1.1.17): Off (0) / 6 /
+    12 / 24 (default). An unknown stored value reads as the 24h
+    default — never trusted blindly."""
+    hours = store.get_setting("auto_backup_hours",
+                              DEFAULT_AUTO_BACKUP_HOURS)
+    if hours not in AUTO_BACKUP_HOURS_OPTIONS:
+        return DEFAULT_AUTO_BACKUP_HOURS
+    return hours
+
+
+def auto_backup_hours_label(store: Store) -> str:
+    """The current auto-backup interval label (24 ghante by default)."""
+    return AUTO_BACKUP_HOURS_OPTIONS.get(
+        get_auto_backup_hours(store), "24 ghante")
+
+
+def set_auto_backup_hours(store: Store, hours) -> tuple:
+    """Set the auto-backup interval (0/6/12/24 hours). 0 = Off —
+    never auto-backup (manual "Backup now" still works anytime).
+    Returns (ok, message)."""
+    try:
+        hours = int(hours)
+    except (TypeError, ValueError):
+        return False, (
+            "Ye interval nahi hai — Off, 6, 12 ya 24 ghante chuno.")
+    if hours not in AUTO_BACKUP_HOURS_OPTIONS:
+        return False, (
+            "Ye interval nahi hai — Off, 6, 12 ya 24 ghante chuno.")
+    store.set_setting("auto_backup_hours", hours)
+    return True, (
+        f"Auto-backup set ho gaya ✅ "
+        f"({AUTO_BACKUP_HOURS_OPTIONS[hours]})"
+        if hours else "Auto-backup band ho gaya ✅ (Off)"
+    )
+
+
 def auto_backup_due(store: Store, now: float = None) -> bool:
-    """True when the 10-minute throttle allows another auto-backup."""
+    """True when the auto-backup interval allows another backup.
+    (v1.1.17) The Owner Panel interval picker sets the cadence —
+    Off (0) never auto-backs up, otherwise at least that many hours
+    (and never sooner than the 10-minute throttle) since the last
+    backup. The 24h default means at most one auto-backup a day."""
+    hours = get_auto_backup_hours(store)
+    if not hours:
+        return False
     last = store.get_setting("last_auto_backup_ts", 0) or 0
-    return (now if now is not None else time.time()) - last \
-        >= AUTO_BACKUP_MIN_INTERVAL_SECS
+    interval = max(AUTO_BACKUP_MIN_INTERVAL_SECS, hours * 3600)
+    return (now if now is not None else time.time()) - last >= interval
 
 
 async def maybe_auto_backup(client, store: Store, reason: str = "",
@@ -1275,6 +1363,25 @@ TEMPLATES = {
                 "coin": "🪙 Coin toss? Abhi sirf dice hai — /dice likho!",
             },
             "dice": DICES,
+        },
+    },
+    "news": {
+        "label": "📰 News Bot",
+        "desc": "Taaza khabar aur headlines wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 📰 Main tumhara news bot hoon — taaza khabar ke liye /news likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 📰 Main tumhara news bot hoon — taaza khabar ke liye /news likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/news — aaj ki taaza khabar\n\nKeywords: news, khabar, headline, taaza", "buttons": []},
+                "/news": {"text": "📰 Aaj ki taaza khabar:\n\n• Mausam: halki baarish ki sambhavna hai, chhata saath rakho ☔\n• Cricket: India ne match jeeta! 🏏\n• Technology: naya smartphone launch hua 📱\n\nAur khabar chahiye to 'news' likho 🙂", "buttons": []},
+            },
+            "keywords": {
+                "news": "📰 Taaza khabar ke liye /news likho!",
+                "khabar": "📰 Khabar sunni hai? /news likho — aaj ki headlines milegi!",
+                "headline": "📰 Aaj ki headlines dekhni hain? /news likho!",
+                "taaza": "📰 Taaza khabar ke liye /news likho 🙂",
+            },
         },
     },
 }
@@ -2295,9 +2402,13 @@ def build_stats_export_text(bot: dict) -> str:
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
-        "",
-        "Top commands:",
     ]
+    # (v1.1.17) Busiest hour, same as the Stats screen (only when
+    # at least one message has been counted).
+    bh = busiest_hour(bot)
+    if bh is not None:
+        lines.append(f"Sabse active hour: {bh:02d}:00–{bh:02d}:59")
+    lines += ["", "Top commands:"]
     top = top_commands(bot)
     if top:
         lines += [f"{cmd} — {n}" for cmd, n in top]
@@ -2503,6 +2614,39 @@ def record_weekly_msg(bot: dict, now=None) -> None:
         "week_start": monday,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
+
+
+def record_hour_msg(bot: dict, now=None) -> None:
+    """Count one message in its IST hour bucket (v1.1.17):
+    bot["hour_counts"] is 24 buckets (0–23 IST). Pure — the caller
+    saves the bot."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    hour = now.astimezone(IST).hour
+    counts = bot.get("hour_counts")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not all(isinstance(n, int) for n in counts)):
+        counts = bot["hour_counts"] = [0] * 24
+    counts[hour] += 1
+
+
+def busiest_hour(bot: dict):
+    """The bot's busiest hour (v1.1.17): the IST hour (0–23) with
+    the most counted messages, ties → earliest hour. None when no
+    message has been counted yet — pre-v1.1.17 bots read as None."""
+    counts = bot.get("hour_counts")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not any(isinstance(n, int) and n > 0 for n in counts)):
+        return None
+    best = 0
+    for h in range(1, 24):
+        cur = counts[h] if isinstance(counts[h], int) else 0
+        top = counts[best] if isinstance(counts[best], int) else 0
+        if cur > top:
+            best = h
+    return best
 
 
 def record_bot_broadcast(bot: dict, sent: int, now=None) -> None:
@@ -2835,11 +2979,44 @@ async def maybe_send_user_message(client, bot: dict, user_id: int,
         return False, (str(exc) or type(exc).__name__)[:100]
 
 
+def set_bot_ai_system_prompt(store: Store, bot: dict,
+                             text: str) -> tuple:
+    """Set a child bot's custom AI system prompt (v1.1.17, max
+    MAX_AI_SYSTEM_PROMPT_LEN chars). Empty text resets to the
+    built-in default prompt. Returns (ok, message). Only the prompt
+    text changes — the key path (per-bot keys only) is untouched,
+    and the master's own AI calls never read this field."""
+    text = (text or "").strip()
+    if not text:
+        bot["ai_system_prompt"] = None
+        store.set_bot(bot)
+        return True, "AI prompt reset ho gaya ✅ (default prompt wapas)"
+    if len(text) > MAX_AI_SYSTEM_PROMPT_LEN:
+        return False, (
+            f"AI prompt bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_AI_SYSTEM_PROMPT_LEN} chars."
+        )
+    bot["ai_system_prompt"] = text
+    store.set_bot(bot)
+    return True, "AI prompt set ho gaya ✅"
+
+
+def bot_ai_system_prompt_state(bot: dict) -> str:
+    """'Custom ✅' when a per-bot AI system prompt is set, else
+    'Default' (the built-in prompt)."""
+    return ("Custom ✅"
+            if (bot.get("ai_system_prompt") or "").strip()
+            else "Default")
+
+
 def child_ai_system_prompt(bot: dict) -> str:
     """A child bot's full system prompt: its own ai_prompt plus the
     per-bot language instruction (v1.1.7) and tone instruction
-    (v1.1.13)."""
-    prompt = (bot.get("ai_prompt") or "").strip()
+    (v1.1.13). (v1.1.17) A custom per-bot ai_system_prompt replaces
+    the built-in default as the base — the tone and language
+    instructions are still appended. Empty = exactly as before."""
+    custom = (bot.get("ai_system_prompt") or "").strip()
+    prompt = custom or (bot.get("ai_prompt") or "").strip()
     parts = [prompt]
     for instr in (ai_lang_instruction(bot), ai_tone_instruction(bot)):
         if instr:
@@ -2847,12 +3024,17 @@ def child_ai_system_prompt(bot: dict) -> str:
     return "\n".join(parts).strip()
 
 
-async def send_bot_broadcast(client, bot: dict, body: str) -> int:
-    """Send one message to every known user of a child bot
-    (bot["users"], v1.1.6 list). Failures are skipped silently and the
-    sent count is returned. Pure send loop — the caller logs it."""
+async def send_bot_broadcast(client, bot: dict, body: str,
+                             recipients=None) -> int:
+    """Send one message to a child bot's users (v1.1.6 list).
+    recipients=None sends to every known user; pass a list (e.g.
+    bot_active_user_ids) to target a subset (v1.1.17). Failures
+    are skipped silently and the sent count is returned. Pure send
+    loop — the caller logs it."""
+    if recipients is None:
+        recipients = bot_user_ids(bot)
     sent = 0
-    for uid in bot_user_ids(bot):
+    for uid in recipients:
         try:
             await client.send_message(uid, body)
             sent += 1
@@ -2877,10 +3059,14 @@ def record_bot_message(bot: dict, text: str, now=None,
     return before this call) never count anywhere.
     (v1.1.16) Every message also rolls bot["weekly_msgs"] forward
     (count for this week, IST, Monday–Sunday).
+    (v1.1.17) Every message also ticks bot["hour_counts"] (its IST
+    hour bucket) — the "Sabse active hour" stat. Same point, so
+    quiet-hours / banned-word / blocked messages never count.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
+    record_hour_msg(bot, now=now)
     if user_id is not None:
         record_user_msg(bot, user_id)
     stripped = (text or "").strip()
@@ -2923,12 +3109,19 @@ def bot_detail_stats_text(bot: dict) -> str:
         started = created.strftime("%d %b %Y, %I:%M %p IST")
     except Exception:
         pass
+    # (v1.1.17) The busiest hour line appears only once a message
+    # has been counted — a fresh bot shows no line at all.
+    bh = busiest_hour(bot)
+    busiest_line = (
+        f"Sabse active hour: {bh:02d}:00–{bh:02d}:59\n"
+        if bh is not None else "")
     text = (
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
+        f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
         f"Users: {len(bot.get('users', []))}\n"
@@ -3067,24 +3260,56 @@ def bot_user_ids(bot: dict) -> list:
     return ids
 
 
-def record_bot_user(bot: dict, user_id: int, name: str = "") -> None:
+def record_bot_user(bot: dict, user_id: int, name: str = "",
+                    now=None) -> None:
     """Upsert one user into a child bot's known users: {id, name}.
     A re-visit refreshes the stored name; the list is capped at
     MAX_BOT_USERS (oldest dropped). Legacy plain-int entries are
-    migrated to dicts in place. Pure — the caller saves the bot."""
+    migrated to dicts in place. (v1.1.17) Every upsert also stamps
+    last_seen (today's IST date) — the per-bot broadcast "active
+    users" target reads it. Users without a last_seen (legacy
+    entries, or bots loaded before v1.1.17) count as not active.
+    Pure — the caller saves the bot."""
     users = bot.setdefault("users", [])
     for i, u in enumerate(users):
         if isinstance(u, int):
             users[i] = {"id": u, "name": ""}
     name = (name or "")[:100]
+    today = today_ist_str(now)
     for u in users:
         if isinstance(u, dict) and u.get("id") == user_id:
             if name:
                 u["name"] = name
+            u["last_seen"] = today
             return
-    users.append({"id": user_id, "name": name})
+    users.append({"id": user_id, "name": name, "last_seen": today})
     if len(users) > MAX_BOT_USERS:
         del users[:len(users) - MAX_BOT_USERS]
+
+
+def bot_active_user_ids(bot: dict, now=None,
+                        days: int = ACTIVE_USER_DAYS) -> list:
+    """User ids active in the last `days` days (v1.1.17): a user's
+    last_seen (IST date, stamped on every counted message) within
+    the window counts. Users without a last_seen, or with a
+    last_seen older than the window, never count. Pure."""
+    today = datetime.strptime(today_ist_str(now), "%Y-%m-%d").date()
+    out = []
+    for u in bot.get("users", []) or []:
+        if not isinstance(u, dict):
+            continue
+        uid = u.get("id")
+        seen = u.get("last_seen")
+        if not isinstance(uid, int) or not isinstance(seen, str):
+            continue
+        try:
+            seen_date = datetime.strptime(seen, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        delta = (today - seen_date).days
+        if 0 <= delta < days:
+            out.append(uid)
+    return out
 
 
 def bot_users_text(bot: dict, limit: int = 10) -> str:
@@ -3964,6 +4189,9 @@ def manage_kb(bot):
         # v1.1.16: daily AI limit picker.
         [_btn(f"⏳ Daily AI limit: {daily_ai_limit_label(bot)}",
               f"ailimit:{bot['id']}")],
+        # v1.1.17: custom AI system prompt.
+        [_btn(f"✍️ AI Prompt: {bot_ai_system_prompt_state(bot)}",
+              f"aiprompt:{bot['id']}")],
         # v1.1.14: group welcome toggle + text editor, rules editor.
         [_btn(gwelcome_toggle, f"gwelcome:{bot['id']}"),
          _btn("👋 Group welcome text", f"gwtext:{bot['id']}")],
@@ -4254,7 +4482,11 @@ def delete_confirm_kb(bot_id):
 
 # -- Owner Panel keyboards ----------------------------------------------
 
-def panel_kb():
+def panel_kb(store=None):
+    # v1.1.17: auto-backup interval button shows the current pick;
+    # store=None (error fallbacks) reads as the 24h default.
+    ab_label = (auto_backup_hours_label(store)
+                if store is not None else "24 ghante")
     return InlineKeyboardMarkup([
         [_btn("📊 Dashboard", "panel_dashboard"), _btn("👥 Users", "panel_users")],
         [_btn("🤖 All Bots", "panel_bots"), _btn("🧠 AI Settings", "panel_ai")],
@@ -4265,6 +4497,34 @@ def panel_kb():
         [_btn("💬 Feedbacks", "panel_feedbacks"),
          _btn("🔄 Restart all bots", "panel_restart_all")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
+        [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
+        [_back_btn()],
+    ])
+
+
+def autobackup_kb(store):
+    """Auto-backup interval picker keyboard (v1.1.17): Off / 6h /
+    12h / 24h, current value marked."""
+    cur = get_auto_backup_hours(store)
+    rows = []
+    for hours, label in AUTO_BACKUP_HOURS_OPTIONS.items():
+        mark = "✅ " if hours == cur else ""
+        rows.append([_btn(mark + label,
+                          f"panel_autobackup_set:{hours}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def bbc_target_kb(bot):
+    """Per-bot broadcast target choice (v1.1.17): All users, or only
+    users active in the last 7 days — each with its live count."""
+    all_n = len(bot_user_ids(bot))
+    active_n = len(bot_active_user_ids(bot))
+    return InlineKeyboardMarkup([
+        [_btn(f"👥 All users ({all_n})",
+              f"bbc_target:{bot['id']}:all")],
+        [_btn(f"🟢 Active users — last 7 days ({active_n})",
+              f"bbc_target:{bot['id']}:active")],
         [_back_btn()],
     ])
 
@@ -4347,7 +4607,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "🎭 AI Tone, 🚫 Banned words, 📤 Users export, "
             "🌡️ AI Creativity, ⏳ Daily AI limit, 🗑️ User hatao, "
             "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
-            "🤖 Bot kholo, "
+            "🤖 Bot kholo, ✍️ AI Prompt, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -4385,6 +4645,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"{MAX_BANNED_WORDS_PER_BOT}\n"
                 f"AI creativity: {ai_creativity_label(bot)} | "
                 f"Daily AI limit: {daily_ai_limit_label(bot)}\n"
+                f"AI prompt: {bot_ai_system_prompt_state(bot)}\n"
                 f"Group welcome: {'ON ✅' if is_group_welcome_enabled(bot) else 'OFF ⛔'} | "
                 f"Rules: {'Set ✅' if (bot.get('rules_text') or '').strip() else 'Default'}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
@@ -4678,8 +4939,17 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         return ("👑 **Owner Panel**\n\nBot Creater ka full control:\n\n"
                 "💾 Backup: /export se data.json lo, "
                 "/import se wapas lao (reply to a data.json file), "
-                "ya **💾 Backup now** dabao — turant backup bhej dunga.",
-                panel_kb())
+                "ya **💾 Backup now** dabao — turant backup bhej dunga.\n"
+                f"⏰ Auto-backup: {auto_backup_hours_label(store)} "
+                "(⏰ Auto-backup button se badlo).",
+                panel_kb(store))
+    if screen == "panel_autobackup":
+        return (f"⏰ **Auto-backup**\n\n"
+                f"Abhi ka interval: {auto_backup_hours_label(store)}\n\n"
+                "Auto-backup kitne ghante me ek baar bheja jaye? "
+                "Off = kabhi auto-backup nahi hoga — "
+                "**💾 Backup now** hamesha kaam karega.",
+                autobackup_kb(store))
     if screen == "panel_dashboard":
         s = dashboard_stats(store)
         return (f"📊 **Dashboard**\n\n"
@@ -4853,7 +5123,7 @@ def get_session(user_id: int) -> dict:
             "mode": "idle",  # idle | desc | building | token | edit |
                              # newkey | aikey | panel_broadcast | panel_prompt
                              # | welcome | kw_add | sched_add
-                             # | rename | bbc_add (v1.1.7)
+                             # | rename | bbc_add (v1.1.7) | aiprompt (v1.1.17)
             "bot_id": None,
             "template": None,
             "pending_token": None,
@@ -4861,6 +5131,8 @@ def get_session(user_id: int) -> dict:
             "pending_username": None,
             "pending_broadcast": None,
             "pending_bbc": None,  # v1.1.7: per-bot broadcast text
+            "bbc_target": "all",  # v1.1.17: per-bot broadcast target
+                                  # (all/active) for the pending broadcast
             "pending_busermsg": None,  # v1.1.11: DM text for one user
             "busermsg_uid": None,  # v1.1.11: target user id for the DM
             "bc_target": "all",  # v1.1.5: broadcast target (all/owners/no_bots)
@@ -5490,13 +5762,25 @@ def register_master_handlers(app: Client):
                     log_master_event(store, "manual backup bheja")
                     await query.message.edit_text(
                         "✅ Backup bhej diya 💾 data.json owner ko send ho gaya.",
-                        reply_markup=panel_kb(),
+                        reply_markup=panel_kb(store),
                     )
                 else:
                     await query.message.edit_text(
                         "❌ Backup nahi bheja ja saka — dobara try karo.",
-                        reply_markup=panel_kb(),
+                        reply_markup=panel_kb(store),
                     )
+                return
+            if data == "panel_autobackup":
+                nav.push("panel_autobackup")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("panel_autobackup_set:"):
+                raw = data[len("panel_autobackup_set:"):]
+                ok, _info = set_auto_backup_hours(store, raw)
+                if ok:
+                    log_master_event(
+                        store, f"auto-backup interval: {raw}h")
+                await show_screen(query, store, sess)
                 return
             if data.startswith("panel_bc_target:"):
                 target = data[len("panel_bc_target:"):]
@@ -6699,6 +6983,28 @@ def register_master_handlers(app: Client):
                                   f"daily AI limit: {raw}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.17: per-bot custom AI system prompt ------------
+            if data.startswith("aiprompt:"):
+                bot_id = data[len("aiprompt:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "aiprompt"
+                sess["bot_id"] = bot_id
+                current = (bot.get("ai_system_prompt") or "").strip()
+                await query.message.edit_text(
+                    "✍️ **AI Prompt** — is bot ki AI ka system prompt\n\n"
+                    + (f"Abhi ka custom prompt:\n{current[:200]}\n\n"
+                       if current else
+                       "Abhi default prompt chal raha hai.\n\n")
+                    + "Naya prompt bhejo "
+                      f"(max {MAX_AI_SYSTEM_PROMPT_LEN} chars) — AI isi "
+                      "andaaz me jawab degi. Tone aur language wale "
+                      "settings phir bhi lagte rahenge.\n\n"
+                      "Reset karne ke liye `reset` likho.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
             # -- v1.1.13: per-bot banned words -----------------------
             if data.startswith("banned:"):
                 nav.push("banned", bot_id=data[len("banned:"):])
@@ -6766,11 +7072,39 @@ def register_master_handlers(app: Client):
                         reply_markup=manage_kb(bot),
                     )
                     return
-                sess["mode"] = "bbc_add"
-                sess["bot_id"] = bot_id
+                # v1.1.17: target choice first — All users, or only
+                # users active in the last 7 days.
                 await query.message.edit_text(
                     f"📣 **{bot_display_name(bot)}** — Broadcast\n\n"
-                    f"{len(bot_user_ids(bot))} users ko jayega.\n"
+                    "Kis ko bhejna hai?\n\n"
+                    f"{bot_broadcast_history_text(bot)}",
+                    reply_markup=bbc_target_kb(bot),
+                )
+                return
+            if data.startswith("bbc_target:"):
+                rest = data[len("bbc_target:"):]
+                bot_id, _, target = rest.rpartition(":")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                if target not in ("all", "active"):
+                    target = "all"
+                recipients = (bot_user_ids(bot) if target == "all"
+                              else bot_active_user_ids(bot))
+                if not recipients:
+                    await query.message.edit_text(
+                        "📣 Koi user nahi hai 🙂",
+                        reply_markup=manage_kb(bot),
+                    )
+                    return
+                sess["mode"] = "bbc_add"
+                sess["bot_id"] = bot_id
+                sess["bbc_target"] = target
+                label = ("All users" if target == "all"
+                         else "Active users (last 7 days)")
+                await query.message.edit_text(
+                    f"📣 **{bot_display_name(bot)}** — Broadcast ({label})\n\n"
+                    f"{len(recipients)} users ko jayega.\n"
                     f"Jo message bhejna hai, wo likho "
                     f"(max {MAX_BOT_BROADCAST_LEN} chars):\n\n"
                     f"{bot_broadcast_history_text(bot)}",
@@ -6789,12 +7123,17 @@ def register_master_handlers(app: Client):
                     return
                 if bot["owner_id"] != user_id:
                     return
-                recipients = bot_user_ids(bot)
-                sent = await send_bot_broadcast(_c, bot, body)
+                # v1.1.17: send only to the chosen target set.
+                target = sess.get("bbc_target") or "all"
+                recipients = (bot_user_ids(bot) if target == "all"
+                              else bot_active_user_ids(bot))
+                sent = await send_bot_broadcast(
+                    _c, bot, body, recipients=recipients)
                 # v1.1.16: record it in this bot's broadcast history.
                 record_bot_broadcast(bot, sent)
                 store.set_bot(bot)
                 sess["pending_bbc"] = None
+                sess["bbc_target"] = "all"
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
                 log_event(
@@ -6808,6 +7147,7 @@ def register_master_handlers(app: Client):
                 return
             if data == "bbc_cancel":
                 sess["pending_bbc"] = None
+                sess["bbc_target"] = "all"
                 sess["mode"] = "idle"
                 await show_screen(query, store, sess)
                 return
@@ -6966,6 +7306,32 @@ def register_master_handlers(app: Client):
                 reply_markup=manage_kb(bot),
             )
             return
+        if mode == "aiprompt":
+            # v1.1.17: per-bot custom AI system prompt.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if text.strip().lower() == "reset":
+                ok, info = set_bot_ai_system_prompt(store, bot, "")
+            else:
+                ok, info = set_bot_ai_system_prompt(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "AI prompt save kiya")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}",
+                reply_markup=manage_kb(bot),
+            )
+            return
         if mode == "bbc_add":
             # v1.1.7: per-bot broadcast text -> preview + confirm.
             bot_id = sess.get("bot_id")
@@ -6982,21 +7348,27 @@ def register_master_handlers(app: Client):
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
                 return
-            recipients = bot_user_ids(bot)
+            # v1.1.17: preview shows the chosen target + count; an
+            # empty target set sends nothing.
+            target = sess.get("bbc_target") or "all"
+            recipients = (bot_user_ids(bot) if target == "all"
+                          else bot_active_user_ids(bot))
             if not recipients:
                 await msg.reply_text(
-                    "📣 Is bot ke abhi koi users nahi hain — "
-                    "broadcast nahi bheja.",
+                    "📣 Koi user nahi hai 🙂",
                     reply_markup=manage_kb(bot),
                 )
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
+                sess["bbc_target"] = "all"
                 return
+            label = ("All users" if target == "all"
+                     else "Active users (last 7 days)")
             sess["pending_bbc"] = text
             sess["mode"] = "idle"
             await msg.reply_text(
                 f"📣 **Broadcast preview** "
-                f"({len(recipients)} users ko jayega):\n\n"
+                f"({label} — {len(recipients)} users ko jayega):\n\n"
                 f"{text}\n\nBhejun?",
                 reply_markup=bbc_confirm_kb(),
             )

@@ -9,7 +9,7 @@ No network, no real tokens, no Telegram calls.
 """
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import random
@@ -1659,9 +1659,9 @@ class TestV114DataSave(unittest.TestCase):
             chat_id, path, caption = client.sent[0]
             self.assertEqual(chat_id, bm.OWNER_ID)
             self.assertEqual(path, store.path)
-            # 10 minutes later it is due again.
+            # 25 hours later it is due again (default 24h interval).
             store.set_setting("last_auto_backup_ts",
-                              time.time() - 700)
+                              time.time() - 25 * 3600)
             sent3 = await bm.maybe_auto_backup(client, store, "test")
             self.assertTrue(sent3)
             self.assertEqual(len(client.sent), 2)
@@ -2447,7 +2447,8 @@ class TestV116BotUsers(unittest.TestCase):
         self.store.set_bot(self.bot)
         users = self.store.get_bot(self.bot["id"])["users"]
         self.assertEqual(len(users), 2)
-        self.assertEqual(users[0], {"id": 555, "name": "Rahul Kumar"})
+        self.assertEqual(users[0], {"id": 555, "name": "Rahul Kumar",
+                                     "last_seen": bm.today_ist_str()})
         self.assertEqual(bm.bot_user_ids(self.bot), [555, 777])
 
     def test_record_caps_at_200_oldest_dropped(self):
@@ -2464,7 +2465,8 @@ class TestV116BotUsers(unittest.TestCase):
         self.assertEqual(self.bot["users"],
                          [{"id": 111, "name": ""},
                           {"id": 222, "name": ""},
-                          {"id": 333, "name": "New"}])
+                          {"id": 333, "name": "New",
+                           "last_seen": bm.today_ist_str()}])
         self.assertEqual(bm.bot_user_ids(self.bot), [111, 222, 333])
 
     def test_users_text_shows_first_ten_and_count(self):
@@ -2547,7 +2549,7 @@ class TestV116ChildRouteRecordsUser(unittest.IsolatedAsyncioTestCase):
         msg = _FakeChildMsg()
         await route(None, msg)
         got = self.store.get_bot(self.bot["id"])
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
         self.assertEqual(got["msg_count"], 1)
         self.assertTrue(any("/help" in t for t in msg.replied))
 
@@ -2580,7 +2582,7 @@ class TestV116ExportImport(unittest.TestCase):
         self.assertEqual(got["keywords"], {"price": "Plans dekho"})
         self.assertEqual(got["ai_model"], bm.AI_MODELS[1]["id"])
         self.assertEqual(got["schedules"][0]["text"], "Good morning!")
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
 
     def test_old_bot_backfilled_on_load(self):
         store, path = _make_store()
@@ -3017,8 +3019,13 @@ class TestV117Flows(unittest.IsolatedAsyncioTestCase):
         async with _MasterHarness(self.store) as h:
             h.sess()["nav"].push("manage", bot_id=self.bot["id"])
             q = await h.callback(f"bbc:{self.bot['id']}")
+            # v1.1.17: target choice first — All / Active users.
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"bbc_target:{self.bot['id']}:all", cbs)
+            self.assertIn(f"bbc_target:{self.bot['id']}:active", cbs)
+            q0 = await h.callback(f"bbc_target:{self.bot['id']}:all")
             self.assertEqual(h.sess()["mode"], "bbc_add")
-            self.assertIn("2 users", q.message.edited[-1][0])
+            self.assertIn("2 users", q0.message.edited[-1][0])
             msg = await h.text("Hello doston! 🌞")
             self.assertTrue(any("Broadcast preview" in t
                                 for t, _ in msg.replied))
@@ -3047,6 +3054,7 @@ class TestV117Flows(unittest.IsolatedAsyncioTestCase):
         self._record_two_users()
         async with _MasterHarness(self.store) as h:
             await h.callback(f"bbc:{self.bot['id']}")
+            await h.callback(f"bbc_target:{self.bot['id']}:all")
             msg = await h.text("x" * (bm.MAX_BOT_BROADCAST_LEN + 1))
             self.assertTrue(any("bahut lamba" in t
                                 for t, _ in msg.replied))
@@ -3058,6 +3066,7 @@ class TestV117Flows(unittest.IsolatedAsyncioTestCase):
         async with _MasterHarness(self.store) as h:
             h.sess()["nav"].push("manage", bot_id=self.bot["id"])
             await h.callback(f"bbc:{self.bot['id']}")
+            await h.callback(f"bbc_target:{self.bot['id']}:all")
             await h.text("Hello!")
             self.assertEqual(h.sess()["pending_bbc"], "Hello!")
             q = await h.callback("bbc_cancel")
@@ -3689,7 +3698,7 @@ class TestV119Helpers(unittest.TestCase):
         self.assertEqual(got["cmd_count"], 0)
         self.assertEqual(got["cmd_counts"], {})
         # Users, keywords and everything else are untouched.
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
         self.assertEqual(got["keywords"], {"price": "plans dekho"})
         self.assertTrue(got["welcome_enabled"])
 
@@ -3858,7 +3867,7 @@ class TestV119NewUserAlert(unittest.IsolatedAsyncioTestCase):
 
             await route(None, _FakeChildMsg(555, "Rahul", "/start"))
             got = self.store.get_bot(self.bot["id"])
-            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
             self.assertEqual(got["msg_count"], 1)
             self.assertEqual(got["cmd_counts"], {"/start": 1})
             self.assertEqual(len(client.sent), 1)
@@ -3991,7 +4000,7 @@ class TestV119Flows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(got["cmd_count"], 0)
             self.assertEqual(got["cmd_counts"], {})
             # Users and keywords survived the reset.
-            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
             self.assertEqual(got["keywords"], {"price": "plans dekho"})
             # The Stats screen now shows the empty top-commands line.
             q3 = await h.callback(f"bstats:{self.bot['id']}")
@@ -4461,7 +4470,7 @@ class TestV1110ChildRoute(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(msg2.replied, [bm.BOT_BLOCKED_MSG])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
 
     async def test_blocked_owner_message_still_works(self):
         # The bot's owner can never be blocked, so their messages
@@ -4577,7 +4586,7 @@ class TestV1110Flows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls["start"], [self.bot["id"]])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 9)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
         self.assertTrue(any(e["event"] == "restart kiya"
                             for e in got["log"]))
 
@@ -6078,7 +6087,7 @@ class TestV1113ChildRoute(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(msg.replied, [bm.BANNED_WORD_NOTICE])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
 
     async def test_normal_message_after_banned_still_works(self):
         route = await self._route()
@@ -6089,7 +6098,7 @@ class TestV1113ChildRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg.replied, ["Hiee! 🙂"])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
 
 
 class TestV1113Flows(unittest.IsolatedAsyncioTestCase):
@@ -7895,7 +7904,7 @@ class TestV1116Flows(unittest.IsolatedAsyncioTestCase):
         self.store.set_bot(self.bot)
         old_send = bm.send_bot_broadcast
 
-        async def fake_send(client, bot, body):
+        async def fake_send(client, bot, body, recipients=None):
             return 2
 
         bm.send_bot_broadcast = fake_send
@@ -7903,6 +7912,7 @@ class TestV1116Flows(unittest.IsolatedAsyncioTestCase):
             async with _MasterHarness(self.store) as h:
                 h.sess()["nav"].push("manage", bot_id=self.bot["id"])
                 await h.callback(f"bbc:{self.bot['id']}")
+                await h.callback(f"bbc_target:{self.bot['id']}:all")
                 await h.text("hello sabko")
                 q = await h.callback("bbc_send")
                 self.assertIn("Broadcast ho gaya",
@@ -7951,6 +7961,406 @@ class TestV1116Flows(unittest.IsolatedAsyncioTestCase):
             await h.callback(f"buserdel_yes:{self.bot['id']}:555")
             self.assertIn(555, bm.bot_user_ids(
                 self.store.get_bot(self.bot["id"])))
+
+
+# --------------------------------------------------------------------------
+# v1.1.17 tests — News Bot template, per-bot busiest-hour stat,
+# per-bot custom AI system prompt, per-bot broadcast active-users
+# target, Owner Panel auto-backup interval picker.
+# --------------------------------------------------------------------------
+
+class TestV1117Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1117_defaults(self):
+        self.assertEqual(self.bot.get("hour_counts"), [0] * 24)
+        self.assertIsNone(self.bot.get("ai_system_prompt"))
+        self.assertEqual(bm.get_auto_backup_hours(self.store), 24)
+        self.assertEqual(bm.auto_backup_hours_label(self.store),
+                         "24 ghante")
+
+    def test_news_template_in_picker_and_builds(self):
+        self.assertIn("news", bm.TEMPLATES)
+        self.assertIn("📰", bm.TEMPLATES["news"]["label"])
+        ok = bm.apply_template(self.bot, "news")
+        self.assertTrue(ok)
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("news bot", self.bot["welcome"])
+        self.assertEqual(set(self.bot["keywords"]),
+                         {"news", "khabar", "headline", "taaza"})
+        self.assertIn("/news", self.bot["commands"])
+        self.assertIn("taaza khabar", self.bot["commands"]["/news"]["text"])
+        # The news template ships no jokes/dice lists.
+        self.assertEqual(self.bot["jokes"], [])
+        self.assertEqual(self.bot["dice"], [])
+
+    def test_news_template_routing(self):
+        bm.apply_template(self.bot, "news")
+        r = bm.route_child_message(self.bot, "news", 999)
+        self.assertIn("/news", r["text"])
+        r = bm.route_child_message(self.bot, "/news", 999)
+        self.assertIn("taaza khabar", r["text"])
+        r = bm.route_child_message(self.bot, "khabar", 999)
+        self.assertIn("/news", r["text"])
+
+    def test_hour_counts_and_busiest_hour(self):
+        # Fresh bot: no busiest hour, no line on the Stats screen.
+        self.assertIsNone(bm.busiest_hour(self.bot))
+        self.assertNotIn("Sabse active hour",
+                         bm.bot_detail_stats_text(self.bot))
+        # 04:30 UTC = 10:00 IST, 05:30 UTC = 11:00 IST.
+        t10 = datetime(2026, 12, 9, 4, 30, tzinfo=timezone.utc)
+        t11 = datetime(2026, 12, 9, 5, 30, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=t10)
+        bm.record_bot_message(self.bot, "hi", now=t10)
+        bm.record_bot_message(self.bot, "hi", now=t11)
+        counts = self.bot["hour_counts"]
+        self.assertEqual(counts[10], 2)
+        self.assertEqual(counts[11], 1)
+        self.assertEqual(sum(counts), 3)
+        # Busiest hour is 10 (2 msgs) so far.
+        self.assertEqual(bm.busiest_hour(self.bot), 10)
+        # Two more at 11 make 11 the busiest (3 vs 2).
+        bm.record_bot_message(self.bot, "hi", now=t11)
+        bm.record_bot_message(self.bot, "hi", now=t11)
+        self.assertEqual(bm.busiest_hour(self.bot), 11)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Sabse active hour: 11:00–11:59", text)
+        self.assertIn("Sabse active hour: 11:00–11:59",
+                      bm.build_stats_export_text(self.bot))
+
+    def test_busiest_hour_ties_go_to_earliest(self):
+        t10 = datetime(2026, 12, 9, 4, 30, tzinfo=timezone.utc)
+        t11 = datetime(2026, 12, 9, 5, 30, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=t10)
+        bm.record_bot_message(self.bot, "hi", now=t11)
+        self.assertEqual(bm.busiest_hour(self.bot), 10)
+
+    def test_set_bot_ai_system_prompt(self):
+        self.assertEqual(bm.bot_ai_system_prompt_state(self.bot),
+                         "Default")
+        ok, info = bm.set_bot_ai_system_prompt(
+            self.store, self.bot, "You are a strict news anchor.")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["ai_system_prompt"],
+                         "You are a strict news anchor.")
+        self.assertEqual(bm.bot_ai_system_prompt_state(self.bot),
+                         "Custom ✅")
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_system_prompt"],
+            "You are a strict news anchor.")
+        # Too long is rejected and the old prompt survives.
+        ok, _info = bm.set_bot_ai_system_prompt(
+            self.store, self.bot, "x" * 501)
+        self.assertFalse(ok)
+        self.assertEqual(self.bot["ai_system_prompt"],
+                         "You are a strict news anchor.")
+        # Empty resets to the default.
+        ok, _info = bm.set_bot_ai_system_prompt(self.store, self.bot, "  ")
+        self.assertTrue(ok)
+        self.assertIsNone(self.bot["ai_system_prompt"])
+        self.assertEqual(bm.bot_ai_system_prompt_state(self.bot),
+                         "Default")
+
+    def test_child_ai_system_prompt_uses_custom(self):
+        self.bot["ai_prompt"] = "You are a quiz bot."
+        self.bot["ai_lang"] = "hindi"
+        self.bot["ai_tone"] = "funny"
+        # No custom prompt: the built-in prompt + instructions.
+        system = bm.child_ai_system_prompt(self.bot)
+        self.assertIn("You are a quiz bot.", system)
+        self.assertIn("Reply in Hindi", system)
+        self.assertIn("playful and funny", system)
+        # Custom prompt replaces the base — instructions stay.
+        bm.set_bot_ai_system_prompt(
+            self.store, self.bot, "You are a strict news anchor.")
+        system = bm.child_ai_system_prompt(self.bot)
+        self.assertIn("You are a strict news anchor.", system)
+        self.assertNotIn("You are a quiz bot.", system)
+        self.assertIn("Reply in Hindi", system)
+        self.assertIn("playful and funny", system)
+
+    def test_last_seen_stamped_and_active_ids(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        today = bm.today_ist_str()
+        self.assertEqual(self.bot["users"][0]["last_seen"], today)
+        self.assertEqual(self.bot["users"][1]["last_seen"], today)
+        self.assertEqual(sorted(bm.bot_active_user_ids(self.bot)),
+                         [555, 777])
+        # 6 days ago is still active, 7 days ago is not.
+        six = (datetime.strptime(today, "%Y-%m-%d").date()
+               - timedelta(days=6)).strftime("%Y-%m-%d")
+        seven = (datetime.strptime(today, "%Y-%m-%d").date()
+                 - timedelta(days=7)).strftime("%Y-%m-%d")
+        self.bot["users"][1]["last_seen"] = six
+        self.assertEqual(sorted(bm.bot_active_user_ids(self.bot)),
+                         [555, 777])
+        self.bot["users"][1]["last_seen"] = seven
+        self.assertEqual(bm.bot_active_user_ids(self.bot), [555])
+        # No last_seen at all counts as not active.
+        self.bot["users"].append({"id": 999, "name": "Old"})
+        self.assertEqual(bm.bot_active_user_ids(self.bot), [555])
+
+    def test_auto_backup_hours_get_set(self):
+        self.assertEqual(bm.get_auto_backup_hours(self.store), 24)
+        ok, _info = bm.set_auto_backup_hours(self.store, 6)
+        self.assertTrue(ok)
+        self.assertEqual(bm.get_auto_backup_hours(self.store), 6)
+        self.assertEqual(bm.auto_backup_hours_label(self.store),
+                         "6 ghante")
+        ok, _info = bm.set_auto_backup_hours(self.store, 0)
+        self.assertTrue(ok)
+        self.assertEqual(bm.auto_backup_hours_label(self.store), "Off")
+        ok, _info = bm.set_auto_backup_hours(self.store, 12)
+        self.assertTrue(ok)
+        self.assertEqual(bm.get_auto_backup_hours(self.store), 12)
+        # Unknown values never stick.
+        ok, _info = bm.set_auto_backup_hours(self.store, 5)
+        self.assertFalse(ok)
+        self.assertEqual(bm.get_auto_backup_hours(self.store), 12)
+        ok, _info = bm.set_auto_backup_hours(self.store, "x")
+        self.assertFalse(ok)
+        # A damaged stored value reads as the 24h default.
+        self.store.set_setting("auto_backup_hours", 99)
+        self.assertEqual(bm.get_auto_backup_hours(self.store), 24)
+
+    def test_auto_backup_due_honours_interval(self):
+        # Default 24h: 1 hour since the last backup is not due.
+        self.store.set_setting("last_auto_backup_ts", time.time() - 3600)
+        self.assertFalse(bm.auto_backup_due(self.store))
+        # 25 hours later it is due.
+        self.store.set_setting("last_auto_backup_ts",
+                               time.time() - 25 * 3600)
+        self.assertTrue(bm.auto_backup_due(self.store))
+        # Off never auto-backs up, even a month later.
+        bm.set_auto_backup_hours(self.store, 0)
+        self.store.set_setting("last_auto_backup_ts",
+                               time.time() - 30 * 24 * 3600)
+        self.assertFalse(bm.auto_backup_due(self.store))
+        # 6h interval: 5 hours is not due, 7 hours is.
+        bm.set_auto_backup_hours(self.store, 6)
+        self.store.set_setting("last_auto_backup_ts",
+                               time.time() - 5 * 3600)
+        self.assertFalse(bm.auto_backup_due(self.store))
+        self.store.set_setting("last_auto_backup_ts",
+                               time.time() - 7 * 3600)
+        self.assertTrue(bm.auto_backup_due(self.store))
+
+    def test_normalize_backfills_v1117_fields(self):
+        self.bot.pop("hour_counts", None)
+        self.bot.pop("ai_system_prompt", None)
+        self.bot["users"] = [{"id": 555, "name": "Rahul",
+                              "last_seen": "not-a-date"}]
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["hour_counts"], [0] * 24)
+        self.assertIsNone(self.bot["ai_system_prompt"])
+        self.assertNotIn("last_seen", self.bot["users"][0])
+        # Damaged values are reset, never trusted.
+        self.bot["hour_counts"] = [1, 2, 3]
+        self.bot["ai_system_prompt"] = 12345
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["hour_counts"], [0] * 24)
+        self.assertIsNone(self.bot["ai_system_prompt"])
+
+    def test_export_import_roundtrip_v1117(self):
+        self.bot["hour_counts"][10] = 4
+        self.bot["hour_counts"][15] = 2
+        bm.set_bot_ai_system_prompt(
+            self.store, self.bot, "You are a news anchor.")
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.set_auto_backup_hours(self.store, 6)
+        raw = bm.export_data_bytes(self.store)
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["hour_counts"][10], 4)
+        self.assertEqual(got["hour_counts"][15], 2)
+        self.assertEqual(bm.busiest_hour(got), 10)
+        self.assertEqual(got["ai_system_prompt"],
+                         "You are a news anchor.")
+        self.assertEqual(got["users"][0]["last_seen"],
+                         bm.today_ist_str())
+        self.assertEqual(bm.get_auto_backup_hours(store2), 6)
+
+
+class TestV1117BroadcastHelper(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+
+    async def test_send_bot_broadcast_with_recipients_subset(self):
+        client = _FakeMasterClient()
+        n = await bm.send_bot_broadcast(
+            client, self.bot, "hi", recipients=[555])
+        self.assertEqual(n, 1)
+        self.assertEqual(client.sent, [(555, "hi")])
+
+    async def test_send_bot_broadcast_default_is_all(self):
+        client = _FakeMasterClient()
+        n = await bm.send_bot_broadcast(client, self.bot, "hi")
+        self.assertEqual(n, 2)
+        self.assertEqual(sorted(u for u, _ in client.sent), [555, 777])
+
+
+class TestV1117Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> AI Prompt, per-bot broadcast active-users target,
+    and Owner Panel -> Auto-backup picker, driven through the master
+    harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def _callback_with_client(self, h, client, data):
+        q = _FakeQuery(h.user_id, data)
+        await h.cbs["_callbacks"](client, q)
+        return q
+
+    def test_manage_keyboard_has_aiprompt_button(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"aiprompt:{self.bot['id']}", cbs)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("AI Prompt" in t for t in labels))
+
+    def test_panel_keyboard_shows_autobackup_label(self):
+        kb = bm.panel_kb(self.store)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(any("Auto-backup: 24 ghante" in t for t in labels))
+        cbs = _kb_callbacks(kb)
+        self.assertIn("panel_autobackup", cbs)
+        bm.set_auto_backup_hours(self.store, 6)
+        kb2 = bm.panel_kb(self.store)
+        labels2 = [b.text for row in kb2.inline_keyboard for b in row]
+        self.assertTrue(any("Auto-backup: 6 ghante" in t for t in labels2))
+
+    async def test_aiprompt_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aiprompt:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "aiprompt")
+            self.assertIn("AI Prompt", q.message.edited[-1][0])
+            msg = await h.text("You are a strict news anchor.")
+            self.assertTrue(any("AI prompt set ho gaya" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_system_prompt"],
+                "You are a strict news anchor.")
+            self.assertEqual(h.sess()["mode"], "idle")
+            # The manage screen now shows the custom state.
+            nav = bm.NavStack()
+            nav.push("manage", bot_id=self.bot["id"])
+            text, _kb = bm.screen_for(self.store, nav, 111)
+            self.assertIn("AI prompt: Custom ✅", text)
+            # Reset brings the default back.
+            await h.callback(f"aiprompt:{self.bot['id']}")
+            msg2 = await h.text("reset")
+            self.assertTrue(any("reset ho gaya" in t
+                                for t, _ in msg2.replied))
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["ai_system_prompt"])
+
+    async def test_aiprompt_too_long_rejected_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"aiprompt:{self.bot['id']}")
+            msg = await h.text("x" * (bm.MAX_AI_SYSTEM_PROMPT_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "aiprompt")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["ai_system_prompt"])
+
+    async def test_aiprompt_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"aiprompt:{self.bot['id']}")
+            self.assertEqual(q.message.edited, [])
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_bbc_active_target_flow(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        # Priya was last seen 10 days ago — not active.
+        old = (datetime.strptime(bm.today_ist_str(), "%Y-%m-%d").date()
+               - timedelta(days=10)).strftime("%Y-%m-%d")
+        self.bot["users"][1]["last_seen"] = old
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"bbc:{self.bot['id']}")
+            labels = [b.text for row in
+                      q.message.edited[-1][1].inline_keyboard for b in row]
+            self.assertTrue(any("All users (2)" in t for t in labels))
+            self.assertTrue(any("Active users" in t and "(1)" in t
+                                for t in labels))
+            q0 = await h.callback(f"bbc_target:{self.bot['id']}:active")
+            self.assertEqual(h.sess()["mode"], "bbc_add")
+            self.assertEqual(h.sess()["bbc_target"], "active")
+            self.assertIn("1 users", q0.message.edited[-1][0])
+            msg = await h.text("Hello active doston!")
+            self.assertTrue(any("Broadcast preview" in t
+                                for t, _ in msg.replied))
+            self.assertTrue(any("Active users" in t
+                                for t, _ in msg.replied))
+            client = _FakeMasterClient()
+            q2 = await self._callback_with_client(h, client, "bbc_send")
+            # Only the active user (Rahul) got it.
+            self.assertEqual(client.sent, [(555, "Hello active doston!")])
+            self.assertIn("Broadcast ho gaya — 1/1",
+                          q2.message.edited[-1][0])
+            self.assertIsNone(h.sess()["pending_bbc"])
+            self.assertEqual(h.sess()["bbc_target"], "all")
+
+    async def test_bbc_active_empty_says_so(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        old = (datetime.strptime(bm.today_ist_str(), "%Y-%m-%d").date()
+               - timedelta(days=10)).strftime("%Y-%m-%d")
+        self.bot["users"][0]["last_seen"] = old
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"bbc:{self.bot['id']}")
+            q = await h.callback(f"bbc_target:{self.bot['id']}:active")
+            self.assertIn("Koi user nahi hai",
+                          q.message.edited[-1][0])
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_panel_autobackup_flow(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("panel")
+            text, kb = bm.screen_for(self.store, h.sess()["nav"],
+                                     self.OWNER)
+            self.assertIn("Auto-backup: 24 ghante", text)
+            q = await h.callback("panel_autobackup")
+            self.assertIn("Auto-backup", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_autobackup_set:0", cbs)
+            self.assertIn("panel_autobackup_set:6", cbs)
+            self.assertIn("panel_autobackup_set:12", cbs)
+            self.assertIn("panel_autobackup_set:24", cbs)
+            q2 = await h.callback("panel_autobackup_set:6")
+            self.assertEqual(bm.get_auto_backup_hours(self.store), 6)
+            self.assertIn("6 ghante", q2.message.edited[-1][0])
+            q3 = await h.callback("panel_autobackup_set:0")
+            self.assertEqual(bm.get_auto_backup_hours(self.store), 0)
+            self.assertIn("Off", q3.message.edited[-1][0])
+            # An unknown interval never sticks.
+            await h.callback("panel_autobackup_set:5")
+            self.assertEqual(bm.get_auto_backup_hours(self.store), 0)
+
+    async def test_panel_autobackup_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_autobackup")
+            self.assertEqual(q.message.edited, [])
+            self.assertEqual(bm.get_auto_backup_hours(self.store), 24)
 
 
 if __name__ == "__main__":
