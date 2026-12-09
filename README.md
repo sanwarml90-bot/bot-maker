@@ -1,7 +1,60 @@
-# Bot Creater v1.1.41 🤖
+# Bot Creater v1.1.42 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.42 — Festival Bot template, Stats Is saal + Is mahine naye users, Owner Panel Saare users, per-bot user search (2026-12-09)
+
+Cycle 38 of the 30-min improvement loop.
+
+- **🎉 Festival Bot template (34th)** — New Bot picker me 34th
+  template: fixed-reply bot, AI chat OFF — GK Bot (v1.1.41) ki
+  shape pe. Welcome text, `/wish` command jo 5 fixed festival
+  wishes me se rotate karta hai (msg_count se, `/gk` ke pattern
+  pe — pehli wish wahi hai jo welcome me likhi hai: Diwali ki
+  shubhkamnayein — roshni), `/about`, aur keywords tyohar /
+  festival / diwali / eid / holi / christmas / rakhi with short
+  Hinglish replies. Kisi aur template pe switch karne se
+  festival_wishes list clear ho jati hai (baaki rotation lists ki
+  tarah). Note: Birthday Bot (v1.1.27) pehle se birthday wishes
+  cover karta hai (/birthday + wish list) — ye uska rebuild nahi
+  hai: Festival Bot tyoharon ki shubhkamnayein deta hai, /wish
+  naya command hai.
+- **📊 Stats — Is saal: N msgs** — Is calendar year (IST) ke
+  messages: stored this-month count (`monthly_msgs`, v1.1.24) +
+  last-month count (`prev_month_msgs`), har ek sirf tab jab uska
+  month is saal me ho (January me sirf January count hota hai).
+  Stats screen pe \"Is mahine\" line ke bagal me, aur stats export
+  me bhi; khaali ho to \"Is saal: 0 msgs\" (kabhi \"—\" nahi). Koi
+  naya stored field nahi — pure helper hai. Note: brief ne
+  monthly_msgs ko YYYY-MM-keyed dict mana tha, lekin stored shape
+  ek hi {\"month\", \"count\"} + prev_month_msgs hai — isliye year
+  total wahi do stored months ka sum hai (busiest_msg_month,
+  v1.1.40, wala trust-the-stored-month rule).
+- **📊 Stats — Is mahine naye users: N** — Briefed child-bot
+  /stats ka substitute (1): wo /stats pehle se tha (owner-only
+  child command + RESERVED_COMMANDS), isliye rebuild nahi hua —
+  uski jagah ye feature aaya. Har pehli sighting
+  (`record_daily_new_user`, daily_new_users ke saath) ab
+  `monthly_new_users` {\"YYYY-MM\": count} bhi tick karti hai
+  (last 12 months kept); Stats screen + stats export pe \"Is
+  hafte naye users\" ke bagal me. Backfill + export/import
+  round-trip hai.
+- **👥 Owner Panel → Saare users** — Read-only overview: har
+  child bot ke known users — bot name + user name + id, bot name
+  phir user name ke hisab se sorted, 30 rows cap + \"…aur N
+  users\" line, koi user na ho to \"Abhi koi user nahi hai 🙂\".
+  Back only — editing My Bots → Users me hi rehti hai. \"Saare
+  groups\" (v1.1.41) wali overview pattern ka mirror hai. Note:
+  purana \"👥 Users\" panel screen master bot ke users dikhata hai
+  (store.data[\"users\"]) — ye usse alag, child-bot users ki list
+  hai.
+- **🔍 Per-bot user search** — My Bots → Users screen pe \"User
+  dhoondo\" button → naam (ya naam ka hissa, case-insensitive) ya
+  numeric id bhejo → pehle 10 matches buttons ki tarah, tap
+  karke wahi purani user-detail screen khulti hai. Koi match na
+  ho to \"Koi user nahi mila 🙂\" aur Users screen wapas; khaali
+  input reject hota hai. Search stored data kabhi nahi badalti.
 
 ## v1.1.41 — GK Bot template, Stats sabse shaant hour, ek group hatao, rozana report, Owner Panel Saare groups (2026-12-09)
 

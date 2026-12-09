@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.41"
+VERSION = "1.1.42"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -435,6 +435,22 @@ GK_LINES = [
     "🧠 GK Sawal: Taj Mahal kahan hai?\nJawab: Agra, Uttar Pradesh 🕌",
     "🧠 GK Sawal: Bharat ka sabse bada rajya kaun sa hai?\nJawab: Rajasthan (kshetrafal ke hisab se) 🗺️",
     "🧠 GK Sawal: Computer ka janak kise kaha jata hai?\nJawab: Charles Babbage 💻",
+]
+# v1.1.42: fixed festival wishes for the Festival Bot template
+# — /wish rotates through these (by message count), like /gk
+# rotates through GK_LINES. FESTIVAL_WISHES[0] is the same wish
+# the welcome text mentions (Diwali — roshni), so the first /wish
+# matches the greeting. NOTE: the Birthday Bot template (v1.1.27)
+# already covers birthday wishes (/birthday + wish list) — this
+# Festival Bot is NOT a rebuild of it: it covers festival
+# greetings (Diwali / Eid / Holi / Christmas / Rakhi), /wish is
+# a new command, and the keywords are festival words.
+FESTIVAL_WISHES = [
+    "🎉 Diwali ki shubhkamnayein! 🪔 Ghar me sukh, shanti aur roshni bani rahe — Happy Diwali! ✨",
+    "🌙 Eid Mubarak! Allah aapko sehat, khushi aur barkat de — Eid ki dher saari shubhkamnayein! 🤲",
+    "🎨 Holi ki shubhkamnayein! Rangon ka tyohar aapki zindagi me khushiyan bhare — Happy Holi! 🌈",
+    "🎄 Merry Christmas! Santa aapke liye khushiyan aur tohfe laye — Christmas ki shubhkamnayein! 🎅",
+    "🎀 Raksha Bandhan ki shubhkamnayein! Bhai-behen ka pyaar hamesha bana rahe — Happy Rakhi! 🤗",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1315,6 +1331,21 @@ def _normalize_bot_fields(bot: dict) -> None:
         if len(clean) > MAX_MSG_HISTORY_DAYS:
             clean = dict(sorted(clean.items())[-MAX_MSG_HISTORY_DAYS:])
         bot["new_users_history"] = clean
+    # (v1.1.42): monthly new-users history — {"YYYY-MM": count},
+    # last 12 months kept, never invented ({}), so a pre-v1.1.42
+    # bot shows no fake history; an over-long history is trimmed
+    # to the last 12 months.
+    mhist = bot.get("monthly_new_users")
+    if not isinstance(mhist, dict):
+        bot["monthly_new_users"] = {}
+    else:
+        clean = {m: n for m, n in mhist.items()
+                 if isinstance(m, str)
+                 and re.match(r"^\d{4}-(0[1-9]|1[0-2])$", m)
+                 and isinstance(n, int)}
+        if len(clean) > 12:
+            clean = dict(sorted(clean.items())[-12:])
+        bot["monthly_new_users"] = clean
     hits = bot.get("keyword_hits")
     if not isinstance(hits, dict):
         bot["keyword_hits"] = {}
@@ -1589,6 +1620,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["gk_lines"] = [ln for ln in glines
                            if isinstance(ln, str) and ln.strip()]
+    # (v1.1.42): fixed festival-wish list for the Festival Bot
+    # template. A damaged festival_wishes is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.42 bots behave like
+    # new ones (their fixed /wish text still answers, the rotation
+    # just has no list to rotate).
+    fwishes = bot.get("festival_wishes")
+    if not isinstance(fwishes, list):
+        bot["festival_wishes"] = []
+    else:
+        bot["festival_wishes"] = [w for w in fwishes
+                                 if isinstance(w, str) and w.strip()]
     # (v1.1.41): per-bot daily report to the owner ("Rozana
     # report"). A non-bool daily_report reads as False (OFF) —
     # pre-v1.1.41 bots keep exactly their old behaviour (no daily
@@ -2737,6 +2779,36 @@ TEMPLATES = {
             "gk_lines": GK_LINES,
         },
     },
+    # (v1.1.42) Festival Bot — 34th template, same fixed-reply shape
+    # as the GK Bot (v1.1.41): AI chat OFF, one fixed /wish text,
+    # /about, festival keywords. /wish rotates through the fixed
+    # FESTIVAL_WISHES list by msg_count (see route_child_message),
+    # so FESTIVAL_WISHES[0] is the /wish command text AND the wish
+    # the welcome mentions (Diwali — roshni).
+    "festival": {
+        "label": "🎉 Festival Bot",
+        "desc": "Tyoharon ki shubhkamnayein",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎉 Main tumhara Festival bot hoon — Diwali, Eid, Holi, Christmas, Rakhi — har tyohar ki shubhkamnayein yahin milegi! Pehli shubhkamna: Diwali ki shubhkamnayein! 🪔 Ghar me sukh, shanti aur roshni bani rahe — Happy Diwali! ✨ Agli shubhkamna ke liye /wish likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎉 Main tumhara Festival bot hoon — Diwali, Eid, Holi, Christmas, Rakhi — har tyohar ki shubhkamnayein yahin milegi! Pehli shubhkamna: Diwali ki shubhkamnayein! 🪔 Ghar me sukh, shanti aur roshni bani rahe — Happy Diwali! ✨ Agli shubhkamna ke liye /wish likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/wish — tyohar ki shubhkamna\n/about — bot ke baare me\n\nKeywords: tyohar, festival, diwali, eid, holi, christmas, rakhi", "buttons": []},
+                "/wish": {"text": FESTIVAL_WISHES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Har tyohar ki shubhkamnayein yahin milegi!", "buttons": []},
+            },
+            "keywords": {
+                "tyohar": "🎉 Tyohar ki baat hai? /wish likho — shubhkamna milegi!",
+                "festival": "🎉 Festival ki baat hai? /wish likho — shubhkamna milegi!",
+                "diwali": "🪔 Diwali ki shubhkamnayein! /wish likho — aur shubhkamnayein milegi!",
+                "eid": "🌙 Eid Mubarak! /wish likho — aur shubhkamnayein milegi!",
+                "holi": "🎨 Holi ki shubhkamnayein! /wish likho — aur shubhkamnayein milegi!",
+                "christmas": "🎄 Merry Christmas! /wish likho — aur shubhkamnayein milegi!",
+                "rakhi": "🎀 Raksha Bandhan ki shubhkamnayein! /wish likho — aur shubhkamnayein milegi!",
+            },
+            "festival_wishes": FESTIVAL_WISHES,
+        },
+    },
 }
 
 
@@ -2831,6 +2903,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /gk never rotates on a bot
     # that was re-templated away from GK Bot.
     bot["gk_lines"] = list(patch.get("gk_lines", []))
+    # v1.1.42: same for the Festival template's fixed wish list —
+    # any other template clears it, so /wish never rotates on a
+    # bot that was re-templated away from Festival Bot.
+    bot["festival_wishes"] = list(patch.get("festival_wishes", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3892,6 +3968,39 @@ def record_daily_new_user(bot: dict, now=None) -> None:
             "count": (count if isinstance(count, int) else 0) + 1,
         }
     record_new_users_history(bot, now=now)
+    record_monthly_new_user(bot, now=now)
+
+
+def monthly_new_users_count(bot: dict, now=None) -> int:
+    """New users this bot saw THIS MONTH (IST). (v1.1.42) The
+    current month's count from bot["monthly_new_users"]
+    {"YYYY-MM": count}. A bot with no history reads as 0. Pure —
+    computed, no new counting anywhere."""
+    hist = bot.get("monthly_new_users")
+    if not isinstance(hist, dict):
+        return 0
+    n = hist.get(month_ist_str(now))
+    return n if isinstance(n, int) else 0
+
+
+def record_monthly_new_user(bot: dict, now=None) -> None:
+    """Count one FIRST sighting of a user for this month (IST) in
+    bot["monthly_new_users"]: {"YYYY-MM": count}, keeping only
+    the last 12 months. Called only from record_daily_new_user —
+    the same first sighting, so the monthly count and the today
+    count can never disagree. Pure — the caller saves the bot."""
+    month = month_ist_str(now)
+    hist = bot.get("monthly_new_users")
+    if not isinstance(hist, dict):
+        hist = bot["monthly_new_users"] = {}
+    hist = {m: n for m, n in hist.items()
+            if isinstance(m, str)
+            and re.match(r"^\d{4}-(0[1-9]|1[0-2])$", m)
+            and isinstance(n, int)}
+    hist[month] = hist.get(month, 0) + 1
+    if len(hist) > 12:
+        hist = dict(sorted(hist.items())[-12:])
+    bot["monthly_new_users"] = hist
 
 
 def record_new_users_history(bot: dict, now=None) -> None:
@@ -3966,6 +4075,9 @@ def build_stats_export_text(bot: dict) -> str:
         # most-hit keyword — same values as the Stats screen.
         f"Is mahine: {monthly_msgs_count(bot)} msgs",
         f"Pichle mahine: {prev_month_msgs(bot)} msgs",
+        # (v1.1.42) Messages this calendar year (IST) — same value
+        # as the Stats screen.
+        f"Is saal: {yearly_msgs_count(bot)} msgs",
         f"Top keyword: {top_keyword_text(bot)}",
         # (v1.1.32) Total keyword replies — same value as the Stats
         # screen (sum of keyword_hits).
@@ -3974,6 +4086,9 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.31) New users this week — same value as the Stats
         # screen (sum of the stored 7 days).
         f"Is hafte naye users: {new_users_week_total(bot)}",
+        # (v1.1.42) New users this month — same value as the Stats
+        # screen (the current month's monthly_new_users count).
+        f"Is mahine naye users: {monthly_new_users_count(bot)}",
         f"Aakhri message: {last_msg_text(bot)}",
         # (v1.1.21) Average messages/day over the days in the
         # 7-day history — "—" when nothing has been counted yet.
@@ -5373,9 +5488,15 @@ def bot_detail_stats_text(bot: dict) -> str:
         # (v1.1.24) Messages this month + last month (IST).
         f"Is mahine: {monthly_msgs_count(bot)} msgs\n"
         f"Pichle mahine: {prev_month_msgs(bot)} msgs\n"
+        # (v1.1.42) Messages this calendar year (IST) — the two
+        # stored months (this + last) when they fall in this year.
+        f"Is saal: {yearly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         # (v1.1.31) New users this week — sum of the stored 7 days.
         f"Is hafte naye users: {new_users_week_total(bot)}\n"
+        # (v1.1.42) New users this month — the current month's
+        # count from monthly_new_users, same value as the export.
+        f"Is mahine naye users: {monthly_new_users_count(bot)}\n"
         f"Aakhri message: {last_msg_text(bot)}\n"
         f"{history_block}"
         f"Aust: {avg_msgs_per_day_text(bot)} (pichle 7 din)\n"
@@ -5808,6 +5929,39 @@ def bot_user_detail(bot: dict, user_id: int):
         "last_seen": last_seen,
         "blocked": is_bot_user_blocked(bot, user_id),
     }
+
+
+def search_bot_users(bot: dict, query: str, limit: int = 10) -> list:
+    """Find a bot's known users by name substring (case-insensitive)
+    or numeric id (v1.1.42): returns up to `limit` matches as
+    (id, name) in the stored first-seen order of bot["users"], so
+    the answer is deterministic. A numeric query matches the id
+    exactly; any other query matches the name substring. An empty
+    query matches nothing. Pure — never changes stored data."""
+    q = (query or "").strip()
+    if not q:
+        return []
+    try:
+        by_id = int(q)
+    except (TypeError, ValueError):
+        by_id = None
+    out = []
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict):
+            uid = u.get("id")
+            name = (u.get("name") or "—").strip() or "—"
+        else:
+            uid = u
+            name = "—"
+        if by_id is not None:
+            hit = (uid == by_id)
+        else:
+            hit = q.lower() in str(name).lower()
+        if hit:
+            out.append((uid, name))
+        if len(out) >= limit:
+            break
+    return out
 
 
 def bot_users_export_text(bot: dict) -> str:
@@ -7098,6 +7252,45 @@ def all_groups_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+def all_users_text(store: Store) -> str:
+    """Owner Panel all-users overview (v1.1.42): read-only list
+    of every known user across all child bots — bot display name,
+    user name + id. Capped at 30 rows with an "…aur N users"
+    line, same cap pattern as all_groups_text (v1.1.41). Stored
+    state only — no network calls, no editing from this screen
+    (editing stays in My Bots → Users). Empty when no bot knows
+    any user. NOTE: this is the child-bot users overview — the
+    older "👥 Users" panel screen lists the MASTER bot's users
+    (store.data["users"]) instead, a different list."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for u in b.get("users", []) or []:
+            if isinstance(u, dict):
+                uid = u.get("id")
+                name = (u.get("name") or "—").strip() or "—"
+            else:
+                uid = u
+                name = "—"
+            rows.append((b, name, uid))
+    # Bot name first, then user name — same stable order as the
+    # per-bot Users screen is first-seen per bot, but this
+    # overview sorts across bots, like all_groups_text does.
+    rows.sort(key=lambda bnu: (bot_display_name(bnu[0]),
+                               str(bnu[1]).lower(), str(bnu[2])))
+    lines = [f"👥 **Saare users**\n",
+             f"Total users: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi user nahi hai 🙂")
+        return "\n".join(lines)
+    for b, name, uid in rows[:30]:
+        lines.append(f"• {bot_display_name(b)} — {name} (`{uid}`)")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} users")
+    return "\n".join(lines)
+
+
 def all_keywords_text(store: Store) -> str:
     """Owner Panel all-keywords overview (v1.1.34): read-only list
     of every child bot's keywords — bot display name, "keyword →
@@ -7743,6 +7936,41 @@ def record_monthly_msg(bot: dict, now=None) -> None:
     }
 
 
+def yearly_msgs_count(bot: dict, now=None) -> int:
+    """Messages this bot got THIS CALENDAR YEAR (IST). (v1.1.42)
+    NOTE on the brief: the brief described monthly_msgs as a
+    YYYY-MM-keyed dict, but the stored shape is a single
+    {"month": "YYYY-MM", "count": N} (this month, v1.1.24) plus
+    prev_month_msgs (last month) — so the year total is the sum
+    of those two stored months, each counted only when its month
+    falls in the current IST year. The stored month is trusted
+    (like busiest_msg_month does), so a bot whose stored month is
+    last month still counts it — December with no message yet is
+    0 anyway. A bot in January reads only January; a bot with
+    nothing stored reads 0. Pure — computed, no new stored field.
+    """
+    monthly = bot.get("monthly_msgs")
+    if (isinstance(monthly, dict)
+            and isinstance(monthly.get("month"), str)
+            and re.match(r"^\d{4}-\d{2}$", monthly["month"])):
+        cur_month = monthly["month"]
+        cur_count = monthly.get("count")
+        cur_count = cur_count if isinstance(cur_count, int) else 0
+    else:
+        cur_month = month_ist_str(now)
+        cur_count = 0
+    year = month_ist_str(now)[:4]
+    total = 0
+    if cur_month.startswith(year):
+        total += cur_count
+    y, m = int(cur_month[:4]), int(cur_month[5:7])
+    prev_month = f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
+    if prev_month.startswith(year):
+        prev = bot.get("prev_month_msgs")
+        total += prev if isinstance(prev, int) else 0
+    return total
+
+
 def set_bot_help_text(store: Store, bot: dict, text: str) -> tuple:
     """Set a bot's custom /help text (max MAX_HELP_LEN chars). Empty
     text resets to the built-in auto-built help. Returns (ok, message)."""
@@ -8307,6 +8535,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
                 return {"text": lines[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/wish":
+            # v1.1.42: Festival Bot's /wish rotates through the
+            # bot's fixed festival-wish list (by message count —
+            # every /wish is a message, so consecutive /wishes
+            # differ). A bot with no wish list falls through to
+            # its /wish command text.
+            wishes = [w for w in (bot.get("festival_wishes") or [])
+                      if isinstance(w, str) and w.strip()]
+            if wishes:
+                idx = bot.get("msg_count", 0) % len(wishes)
+                return {"text": wishes[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -9319,6 +9559,8 @@ def bot_users_kb(bot):
                           f"buser:{bot['id']}:{uid}")])
     # v1.1.13: export the bot's user list as a text file.
     rows.append([_btn("📤 Users export karo", f"buserexp:{bot['id']}")])
+    # v1.1.42: search this bot's users by name or id.
+    rows.append([_btn("🔍 User dhoondo", f"busearch:{bot['id']}")])
     # v1.1.19: clear the whole user list (confirm screen first).
     rows.append([_btn("🧹 Saare users saaf karo",
                       f"bclearusers:{bot['id']}")])
@@ -9832,7 +10074,9 @@ def panel_kb(store=None):
         # v1.1.29: read-only overview of every child bot's schedules.
         [_btn("⏰ Saare schedules", "panel_schedules")],
         # v1.1.41: read-only overview of every child bot's groups.
-        [_btn("👥 Saare groups", "panel_groups")],
+        # v1.1.42: read-only overview of every child bot's users.
+        [_btn("👥 Saare groups", "panel_groups"),
+         _btn("👥 Saare users", "panel_all_users")],
         # v1.1.34: read-only overviews of every bot's keywords and
         # custom commands.
         [_btn("🔑 Saare keywords", "panel_keywords"),
@@ -10574,6 +10818,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # groups — bot name + group id. Back only; editing stays
         # in My Bots → Groups.
         return (all_groups_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_all_users":
+        # v1.1.42: read-only overview of every child bot's known
+        # users — bot name + user name + id. Back only; editing
+        # stays in My Bots → Users.
+        return (all_users_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_keywords":
         # v1.1.34: read-only overview of every child bot's
@@ -12840,6 +13090,23 @@ def register_master_handlers(app: Client):
                 nav.push("botusers", bot_id=data[len("busers:"):])
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.42: per-bot user search ----------------------
+            if data.startswith("busearch:"):
+                bot_id = data[len("busearch:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "user_search"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    f"🔍 **{bot['name']} — User dhoondo**\n\n"
+                    "Naam (ya naam ka hissa) ya user id bhejo — "
+                    "jaise `Rahul` ya `123456789`.\n\n"
+                    "Pehle 10 matches dikhenge — tap karke user "
+                    "detail kholo.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
             # -- v1.1.28: per-bot groups list ----------------------
             if data.startswith("bgroups:"):
                 nav.push("botgroups", bot_id=data[len("bgroups:"):])
@@ -13966,6 +14233,10 @@ def register_master_handlers(app: Client):
                 nav.push("panel_groups")
                 await show_screen(query, store, sess)
                 return
+            if data == "panel_all_users":
+                nav.push("panel_all_users")
+                await show_screen(query, store, sess)
+                return
             if data == "panel_keywords":
                 nav.push("panel_keywords")
                 await show_screen(query, store, sess)
@@ -14777,6 +15048,40 @@ def register_master_handlers(app: Client):
                 f"✅ {info}\n\n🔑 **{bot['name']} — Keywords** "
                 f"({len(kws)}/{MAX_KEYWORDS_PER_BOT}):\n{listing}",
                 reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "user_search":
+            # v1.1.42: per-bot user search — name substring
+            # (case-insensitive) or numeric id, up to 10 matches
+            # as buttons into the existing user-detail screen.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if not text:
+                await msg.reply_text(
+                    "Kuch likho 🙂 Naam ya user id bhejo.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            matches = search_bot_users(bot, text)
+            if not matches:
+                sess["mode"] = "idle"
+                await msg.reply_text(
+                    "Koi user nahi mila 🙂",
+                    reply_markup=bot_users_kb(bot),
+                )
+                return
+            sess["mode"] = "idle"
+            rows = [[_btn(f"{name[:25]} ({uid})",
+                          f"buser:{bot['id']}:{uid}")]
+                    for uid, name in matches]
+            rows.append([_back_btn()])
+            await msg.reply_text(
+                f"🔍 **{bot['name']} — {len(matches)} user mile:**",
+                reply_markup=InlineKeyboardMarkup(rows),
             )
             return
         if mode == "kw_edit_reply":
