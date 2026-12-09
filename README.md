@@ -1,7 +1,53 @@
-# Bot Creater v1.1.22 🤖
+# Bot Creater v1.1.23 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.23 — Recipe Bot template, schedule pause/resume, owner broadcast "one bot" target, Stats AI replies, per-bot user detail (2026-12-09)
+
+Cycle 19 of the 30-min improvement loop.
+
+- **🍳 New template: Recipe Bot** — New Bot picker me satrahvaan
+  template. Khana aur recipes wala welcome, keywords (`recipe`,
+  `khana`, `banana`, `swad` — har ek pe chhoti Hinglish reply) aur
+  `/recipe` command jo 5 fixed recipes me se ek dikhata hai — har
+  /recipe pe agli recipe (message count se rotate, Fact Bot ke
+  /fact ki tarah). AI chat OFF rehta hai — ye template Fact/Quote/
+  Joke/Shayari/Study/Music/Game/News/Dice/Poll template ki tarah
+  fixed replies se chalta hai. Doosra template lagane pe recipes
+  clear ho jate hain, to /recipe galat bot pe kabhi nahi chalta.
+  Purane bots ke liye backfill `[]` hota hai; export/import me
+  round-trip karta hai.
+- **⏰ Schedule pause/resume** — My Bots → Schedule me har schedule
+  ke saath ab ⏸️ Pause / ▶️ Resume button bhi hai: paused schedule
+  60-second loop se kabhi nahi bhejta (uski `last_sent` waise hi
+  rehti hai, to resume karne pe wo aaj ke liye dobara nahi bhejta
+  — kal apne time pe phir chalega). Naye schedules active bante
+  hain; schedule list me har schedule ke saath uski state dikhti
+  hai (▶️ active / ⏸️ paused). Purane schedules ke liye backfill
+  enabled hota hai; export/import me flag round-trip karta hai.
+- **📣 Owner broadcast — "Ek bot ke users"** — Owner Panel →
+  Broadcast target picker me ab chautha option hai: ek bot chuno
+  (picker me har bot ke saath uske users ki ginti), to broadcast
+  sirf us bot ke known users ko jata hai. Preview me bot ka naam
+  + users ki ginti dikhti hai; bot ke koi user na hon to "Koi user
+  nahi hai 🙂" milta hai aur kuch nahi bhejta. Teen purane targets
+  (All users / Bot owners only / Users with no bots) waise hi
+  rehte hain.
+- **📊 Stats — AI replies count** — Stats screen pe nayi line
+  "AI replies: N": sirf wo AI-chat replies gine jate hain jo child
+  bot ne successful AI call ke baad asal me bheje — keyword,
+  command, fallback reply ya AI error kabhi nahi gina jata. Ye line
+  stats export file me bhi aati hai. Per-bot reset stats bhi ab
+  `ai_replies` ko 0 kar deta hai. Purane bots ke liye backfill 0
+  hota hai; export/import me round-trip karta hai.
+- **👤 Per-bot user detail screen** — My Bots → Users me kisi user
+  ki row tap karne pe ab uski detail screen dikhti hai: naam,
+  Telegram id, messages ki ginti (`user_msgs` se), last seen IST
+  date (`last_seen` se — kabhi stamp na hua ho to "—") aur blocked
+  status (🚫 Blocked / ✅ Allowed). Buttons wahi purane hain:
+  Block/Unblock, Message bhejo, User hatao, Back to Users. Users
+  list khud waise hi rehti hai — rows pehle jaisi hi tappable hain.
 
 ## v1.1.22 — Fact Bot template, Stats best day, Stats active users (7 din), per-bot AI key test, clone settings (2026-12-09)
 

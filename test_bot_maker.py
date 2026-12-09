@@ -8396,7 +8396,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 16)
+        self.assertEqual(len(bm.TEMPLATES), 17)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8704,7 +8704,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 16)
+        self.assertEqual(len(bm.TEMPLATES), 17)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9862,7 +9862,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 16)
+        self.assertEqual(len(bm.TEMPLATES), 17)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10299,7 +10299,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 16)
+        self.assertEqual(len(bm.TEMPLATES), 17)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10708,6 +10708,615 @@ class TestV1122Flows(unittest.IsolatedAsyncioTestCase):
         # Stats + favourite untouched on the target.
         self.assertEqual(got["msg_count"], 0)
         self.assertFalse(got["favourite"])
+
+
+# --------------------------------------------------------------------------
+# v1.1.23 tests: 🍳 Recipe Bot template (17th), ⏰ schedule pause/resume,
+# 📣 owner broadcast "one bot" target, 📊 Stats AI replies count,
+# 👤 per-bot user detail screen.
+# --------------------------------------------------------------------------
+
+
+class TestV1123(unittest.TestCase):
+    """v1.1.23: Recipe Bot template, schedule pause/resume, owner
+    broadcast one-bot target, AI replies count, user detail screen."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Recipe Bot template --------------------------------------
+    def test_recipe_template_is_17th(self):
+        self.assertEqual(len(bm.TEMPLATES), 17)
+        tpl = bm.TEMPLATES["recipe"]
+        self.assertEqual(tpl["label"], "🍳 Recipe Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"recipe", "khana", "banana", "swad"})
+        self.assertIn("/recipe", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["recipes"]), 5)
+
+    def test_apply_recipe_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "recipe"))
+        self.assertEqual(self.bot["recipes"], bm.RECIPES)
+        self.assertEqual(self.bot["commands"]["/recipe"]["text"],
+                         bm.RECIPES[0])
+        self.assertEqual(self.bot["keywords"]["khana"],
+                         "🍳 Khana banana hai? /recipe likho — ek simple recipe milegi!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_recipes(self):
+        bm.apply_template(self.bot, "recipe")
+        self.assertEqual(len(self.bot["recipes"]), 5)
+        bm.apply_template(self.bot, "fact")
+        self.assertEqual(self.bot["recipes"], [])
+        self.assertEqual(len(self.bot["facts"]), 5)
+
+    def test_recipe_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "recipe")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/recipe", 555)["text"],
+            bm.RECIPES[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/recipe", 555)["text"],
+            bm.RECIPES[1])
+        # Wraps around after the 5th recipe.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/recipe", 555)["text"],
+            bm.RECIPES[0])
+
+    def test_recipe_falls_through_without_list(self):
+        self.bot["commands"]["/recipe"] = {
+            "text": "Fixed recipe yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/recipe", 555)
+        self.assertEqual(r["text"], "Fixed recipe yahan")
+
+    def test_recipe_keywords_route(self):
+        bm.apply_template(self.bot, "recipe")
+        r = bm.route_child_message(self.bot, "khana banana hai", 555)
+        self.assertIn("/recipe", r["text"])
+        r = bm.route_child_message(self.bot, "swad", 555)
+        self.assertIn("/recipe", r["text"])
+
+    def test_recipe_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("recipes", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["recipes"], [])
+        # A damaged recipes value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["recipes"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["recipes"], [])
+
+    def test_recipe_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "recipe")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["recipes"], bm.RECIPES)
+
+    # -- (b) Schedule pause/resume ------------------------------------
+    def test_new_schedule_starts_enabled(self):
+        ok, _ = bm.add_bot_schedule(self.store, self.bot, "09:30",
+                                    "Good morning!")
+        self.assertTrue(ok)
+        sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+        self.assertTrue(sched["enabled"])
+
+    def test_toggle_schedule_pauses_and_resumes(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        ok, msg = bm.toggle_bot_schedule(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertIn("pause", msg)
+        self.assertFalse(
+            self.store.get_bot(self.bot["id"])["schedules"][0]["enabled"])
+        ok, msg = bm.toggle_bot_schedule(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertIn("resume", msg)
+        self.assertTrue(
+            self.store.get_bot(self.bot["id"])["schedules"][0]["enabled"])
+        # Out of range: nothing flips.
+        ok, _ = bm.toggle_bot_schedule(self.store, self.bot, 5)
+        self.assertFalse(ok)
+        ok, _ = bm.toggle_bot_schedule(self.store, self.bot, -1)
+        self.assertFalse(ok)
+
+    def test_due_schedules_skip_paused(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        due_at = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+        self.assertEqual(len(bm.due_schedules(self.store, due_at)), 1)
+        bm.toggle_bot_schedule(self.store, self.bot, 0)
+        self.assertEqual(bm.due_schedules(self.store, due_at), [])
+        # Resuming re-arms it for the same minute.
+        bm.toggle_bot_schedule(self.store, self.bot, 0)
+        self.assertEqual(len(bm.due_schedules(self.store, due_at)), 1)
+
+    def test_schedule_enabled_backfill(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b["schedules"][0].pop("enabled", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertTrue(got["schedules"][0]["enabled"])
+        # A damaged (non-bool) flag reads as enabled; an explicit
+        # False stays paused.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["schedules"][0]["enabled"] = "yes"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertTrue(got["schedules"][0]["enabled"])
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["schedules"][0]["enabled"] = False
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertFalse(got["schedules"][0]["enabled"])
+
+    def test_schedule_export_import_roundtrip_keeps_flag(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        bm.add_bot_schedule(self.store, self.bot, "18:00", "Shaam!")
+        bm.toggle_bot_schedule(self.store, self.bot, 0)
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        scheds = self.store.get_bot(self.bot["id"])["schedules"]
+        self.assertFalse(scheds[0]["enabled"])
+        self.assertTrue(scheds[1]["enabled"])
+
+    def test_schedules_screen_and_kb_show_state(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        bm.add_bot_schedule(self.store, self.bot, "18:00", "Shaam!")
+        bm.toggle_bot_schedule(self.store, self.bot, 1)
+        nav = bm.NavStack()
+        nav.push("schedules", bot_id=self.bot["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("09:30", text)
+        self.assertIn("▶️ active", text)
+        self.assertIn("⏸️ paused", text)
+        callbacks = _kb_callbacks(kb)
+        self.assertIn(f"schedtog:{self.bot['id']}:0", callbacks)
+        self.assertIn(f"schedtog:{self.bot['id']}:1", callbacks)
+        self.assertIn(f"scheddel:{self.bot['id']}:0", callbacks)
+
+    # -- (c) Owner broadcast one-bot target ---------------------------
+    def test_broadcast_targets_include_one_bot(self):
+        self.assertIn("one_bot", bm.BROADCAST_TARGETS)
+        self.assertEqual(bm.BROADCAST_TARGETS["one_bot"],
+                         "🤖 Ek bot ke users")
+        # The three old targets are unchanged.
+        self.assertEqual(set(bm.BROADCAST_TARGETS),
+                         {"all", "owners", "no_bots", "one_bot"})
+
+    def test_broadcast_recipients_one_bot(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+        self.assertEqual(
+            sorted(bm.broadcast_recipients(self.store, "one_bot",
+                                           bot_id=self.bot["id"])),
+            [555, 777])
+        # No bot id, or an unknown bot id: nobody.
+        self.assertEqual(
+            bm.broadcast_recipients(self.store, "one_bot"), [])
+        self.assertEqual(
+            bm.broadcast_recipients(self.store, "one_bot",
+                                    bot_id="nope"), [])
+        # Old targets still work with the new signature.
+        self.assertIn(111, bm.broadcast_recipients(self.store, "all"))
+
+    def test_panel_broadcast_screen_lists_one_bot(self):
+        nav = bm.NavStack()
+        nav.push("panel_broadcast")
+        text, kb = bm.screen_for(self.store, nav, 7966027018)
+        cbs = _kb_callbacks(kb)
+        self.assertIn("panel_bc_target:one_bot", cbs)
+        self.assertIn("panel_bc_target:all", cbs)
+        self.assertIn("Ek bot ke users", text)
+
+    def test_botpick_screen_lists_bots_with_counts(self):
+        other = _make_bot(self.store, owner=222)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+        nav = bm.NavStack()
+        nav.push("panel_bc_botpick")
+        text, kb = bm.screen_for(self.store, nav, 7966027018)
+        self.assertIn("Test Bot — 2 users", text)
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn("Test Bot (2 users)", labels)
+        cbs = _kb_callbacks(kb)
+        self.assertIn(f"panel_bc_botpick:{self.bot['id']}", cbs)
+        self.assertIn(f"panel_bc_botpick:{other['id']}", cbs)
+
+    def test_botpick_screen_no_bots(self):
+        store, _ = _make_store()
+        nav = bm.NavStack()
+        nav.push("panel_bc_botpick")
+        text, _kb = bm.screen_for(store, nav, 7966027018)
+        self.assertIn("Abhi koi bot nahi hai", text)
+
+    # -- (d) Stats AI replies count -----------------------------------
+    def test_ai_replies_total_and_record(self):
+        self.assertEqual(bm.ai_replies_total(self.bot), 0)
+        bm.record_ai_reply_count(self.bot)
+        bm.record_ai_reply_count(self.bot)
+        self.assertEqual(bm.ai_replies_total(self.bot), 2)
+        # A damaged value reads as 0 and restarts at 1.
+        self.bot["ai_replies"] = "nope"
+        self.assertEqual(bm.ai_replies_total(self.bot), 0)
+        bm.record_ai_reply_count(self.bot)
+        self.assertEqual(self.bot["ai_replies"], 1)
+
+    def test_stats_screen_and_export_show_ai_replies(self):
+        self.bot["ai_replies"] = 3
+        self.assertIn("AI replies: 3",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("AI replies: 3",
+                      bm.build_stats_export_text(self.bot))
+        self.bot["ai_replies"] = 0
+        self.assertIn("AI replies: 0",
+                      bm.bot_detail_stats_text(self.bot))
+
+    def test_reset_stats_zeroes_ai_replies(self):
+        self.bot["ai_replies"] = 5
+        self.bot["msg_count"] = 9
+        self.bot["cmd_count"] = 2
+        self.bot["cmd_counts"] = {"/start": 2}
+        bm.reset_bot_stats(self.store, self.bot)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["ai_replies"], 0)
+        self.assertEqual(got["msg_count"], 0)
+        self.assertEqual(got["cmd_count"], 0)
+        self.assertEqual(got["cmd_counts"], {})
+
+    def test_ai_replies_backfill_and_roundtrip(self):
+        self.bot["ai_replies"] = 7
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_replies"], 7)
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]].pop("ai_replies", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["ai_replies"], 0)
+
+    # -- (e) Per-bot user detail screen -------------------------------
+    def test_bot_user_detail(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        self.store.set_bot(self.bot)
+        detail = bm.bot_user_detail(self.bot, 555)
+        self.assertEqual(detail["name"], "Rahul")
+        self.assertEqual(detail["id"], 555)
+        self.assertEqual(detail["messages"], 3)
+        self.assertEqual(detail["last_seen"], bm.today_ist_str())
+        self.assertFalse(detail["blocked"])
+        # No messages yet for the other user.
+        self.assertEqual(bm.bot_user_detail(self.bot, 777)["messages"], 0)
+        # A user with no last_seen stamp reads as None.
+        self.bot["users"].append({"id": 999, "name": "NoStamp"})
+        detail = bm.bot_user_detail(self.bot, 999)
+        self.assertIsNone(detail["last_seen"])
+        # Unknown user / bad id: None.
+        self.assertIsNone(bm.bot_user_detail(self.bot, 12345))
+        self.assertIsNone(bm.bot_user_detail(self.bot, "nope"))
+        # Legacy plain-int entry: name "—", no last seen.
+        self.bot["users"].append(4242)
+        detail = bm.bot_user_detail(self.bot, 4242)
+        self.assertEqual(detail["name"], "—")
+        self.assertIsNone(detail["last_seen"])
+
+    def test_botuser_screen_shows_detail(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_user_msg(self.bot, 555)
+        bm.record_user_msg(self.bot, 555)
+        self.store.set_bot(self.bot)
+        nav = bm.NavStack()
+        nav.push("botuser", bot_id=self.bot["id"], user_id=555)
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Rahul", text)
+        self.assertIn("`555`", text)
+        self.assertIn("Messages: 2", text)
+        self.assertIn(f"Last seen: {bm.today_ist_str()}", text)
+        self.assertIn("✅ Allowed", text)
+        cbs = _kb_callbacks(kb)
+        self.assertIn(f"buserblock:{self.bot['id']}:555", cbs)
+        self.assertIn(f"busermsg:{self.bot['id']}:555", cbs)
+        self.assertIn(f"buserdel:{self.bot['id']}:555", cbs)
+        # Blocked user shows the 🚫 state.
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("🚫 Blocked", text)
+        # A user with no last_seen stamp shows "—".
+        self.bot["users"].append({"id": 999, "name": "NoStamp"})
+        self.store.set_bot(self.bot)
+        nav2 = bm.NavStack()
+        nav2.push("botuser", bot_id=self.bot["id"], user_id=999)
+        text, _kb = bm.screen_for(self.store, nav2, 111)
+        self.assertIn("Last seen: —", text)
+        # Unknown user: polite "not found".
+        nav3 = bm.NavStack()
+        nav3.push("botuser", bot_id=self.bot["id"], user_id=12345)
+        text, _kb = bm.screen_for(self.store, nav3, 111)
+        self.assertIn("User nahi mila", text)
+
+    def test_users_list_rows_still_tappable(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        cbs = _kb_callbacks(bm.bot_users_kb(self.bot))
+        self.assertIn(f"buser:{self.bot['id']}:555", cbs)
+
+
+class TestV1123ScheduleTick(unittest.IsolatedAsyncioTestCase):
+    """A paused schedule is never sent by the 60s loop; resuming
+    re-arms it."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+
+    async def test_tick_skips_paused_schedule(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        when = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)  # 09:30 IST
+        bm.toggle_bot_schedule(self.store, self.bot, 0)
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 0)
+        self.assertEqual(sent_to, [])
+        sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+        self.assertEqual(sched["last_sent"], "")  # not marked — retried
+        # Resume: the same tick sends it now.
+        bm.toggle_bot_schedule(self.store, self.bot, 0)
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 1)
+        self.assertEqual(sent_to, [(555, "Good morning!")])
+
+
+class TestV1123ScheduleFlow(unittest.IsolatedAsyncioTestCase):
+    """Pause/Resume buttons on the Schedules screen flip the flag."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Good morning!")
+        self.store.set_bot(self.bot)
+
+    async def test_schedtog_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = await h.callback(f"schedtog:{self.bot['id']}:0")
+            self.assertIn("⏸️ paused", q.message.edited[-1][0])
+            self.assertFalse(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["enabled"])
+            q = await h.callback(f"schedtog:{self.bot['id']}:0")
+            self.assertIn("▶️ active", q.message.edited[-1][0])
+            self.assertTrue(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["enabled"])
+
+
+class TestV1123BroadcastFlow(unittest.IsolatedAsyncioTestCase):
+    """Owner picks 'Ek bot ke users' -> only that bot's users get it."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        self.store.set_bot(self.bot)
+        self.empty_bot = _make_bot(self.store, owner=222)
+
+    async def test_one_bot_send_goes_only_to_bot_users(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_bc_target:one_bot")
+            self.assertIn("Test Bot — 2 users", q.message.edited[-1][0])
+            q = await h.callback(f"panel_bc_botpick:{self.bot['id']}")
+            self.assertEqual(h.sess()["bc_target"], "one_bot")
+            self.assertEqual(h.sess()["bc_bot_id"], self.bot["id"])
+            self.assertIn("2 users ko jayega", q.message.edited[-1][0])
+            preview = await h.text("Hello bot users!")
+            self.assertIn("Ek bot ke users (Test Bot — 2 users)",
+                          preview.replied[-1][0])
+            self.assertIn("2 users", preview.replied[-1][0])
+            fake = _FakeClient()
+            q2 = _FakeQuery(self.OWNER, "bc_send")
+            await h.cbs["_callbacks"](fake, q2)
+            self.assertEqual(sorted(u for u, _ in fake.sent), [555, 777])
+            self.assertEqual(h.sess()["bc_target"], "all")
+            self.assertIsNone(h.sess()["bc_bot_id"])
+            self.assertIn("2/2", q2.message.edited[-1][0])
+            # History recorded with the bot name.
+            history = self.store.data.get("broadcast_history", [])
+            self.assertTrue(history)
+            self.assertIn("Test Bot", history[-1]["target"])
+
+    async def test_one_bot_empty_users_polite_line(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_bc_target:one_bot")
+            q = await h.callback(
+                f"panel_bc_botpick:{self.empty_bot['id']}")
+            self.assertIn("Koi user nahi hai", q.message.edited[-1][0])
+            self.assertEqual(h.sess()["bc_target"], "all")
+
+    async def test_one_bot_send_guard_when_users_cleared(self):
+        # Users vanished between preview and send: nothing sent.
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["bc_target"] = "one_bot"
+            h.sess()["bc_bot_id"] = self.empty_bot["id"]
+            h.sess()["pending_broadcast"] = "hi sabko"
+            fake = _FakeClient()
+            q = _FakeQuery(self.OWNER, "bc_send")
+            await h.cbs["_callbacks"](fake, q)
+            self.assertEqual(fake.sent, [])
+            self.assertIn("Koi user nahi hai", q.message.edited[-1][0])
+
+
+class TestV1123ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """A successful AI-chat reply counts once; keywords, commands,
+    fallbacks and AI errors never count."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        self._old_ai_reply = bm._child_ai_reply
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        bm._AI_DAILY_COUNTS.clear()
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+        bm._child_ai_reply = self._old_ai_reply
+        bm._AI_DAILY_COUNTS.clear()
+
+    async def _route(self):
+        app = Client("t-child-v1123", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text):
+            self.from_user = TestV1123ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    def _ai_count(self):
+        return self.store.get_bot(self.bot["id"]).get("ai_replies", 0)
+
+    async def test_successful_ai_reply_counts_once(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        msg = self._FakeChildMsg(555, "Rahul", "sawal 1")
+        await route(None, msg)
+        self.assertIn("AI jawab 🙂", msg.replied)
+        self.assertEqual(self._ai_count(), 1)
+        # A second AI reply counts again.
+        msg = self._FakeChildMsg(555, "Rahul", "sawal 2")
+        await route(None, msg)
+        self.assertEqual(self._ai_count(), 2)
+
+    async def test_keyword_command_and_fallback_never_count(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return "AI jawab 🙂"
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        # Keyword reply: no count.
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await route(None, msg)
+        self.assertIn("Hiee! 🙂", msg.replied)
+        self.assertEqual(self._ai_count(), 0)
+        # Command reply: no count.
+        msg = self._FakeChildMsg(555, "Rahul", "/start")
+        await route(None, msg)
+        self.assertEqual(self._ai_count(), 0)
+        # AI-off fallback reply: no count.
+        bm.set_bot_ai_enabled(self.store, self.bot, False)
+        msg = self._FakeChildMsg(555, "Rahul", "koi sawal")
+        await route(None, msg)
+        self.assertIn(bm.AI_OFF_FALLBACK, msg.replied)
+        self.assertEqual(self._ai_count(), 0)
+
+    async def test_ai_error_never_counts(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_ai(bot, user_text, store):
+            return None  # AI call failed
+
+        bm._child_ai_reply = fake_ai
+        route = await self._route()
+        msg = self._FakeChildMsg(555, "Rahul", "sawal 1")
+        await route(None, msg)
+        self.assertIn(bm.AI_OFF_FALLBACK, msg.replied)
+        self.assertEqual(self._ai_count(), 0)
+
+    async def test_no_key_never_counts(self):
+        # No per-bot key: the owner gets the how-to, no AI call,
+        # no count — the master's key is never used.
+        route = await self._route()
+        msg = self._FakeChildMsg(111, "Owner", "sawal 1")
+        await route(None, msg)
+        self.assertEqual(self._ai_count(), 0)
+        self.assertTrue(any("AI key" in r for r in msg.replied))
 
 
 if __name__ == "__main__":

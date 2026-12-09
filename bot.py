@@ -39,7 +39,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.22"
+VERSION = "1.1.23"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -208,6 +208,16 @@ FACTS = [
     "🧠 Rochak tathya: Bharat me duniya ka sabse bada dak (postal) network hai — 1.5 lakh se zyada post offices!",
     "🧠 Rochak tathya: Chandrama (Moon) har saal Dharti se 3.8 cm door ja raha hai — bahut dheere, par har saal!",
     "🧠 Rochak tathya: Aapki naak 1 trillion alag-alag khushbu pehchan sakti hai — insaan ki soonghne ki shakti bahut tez hoti hai!",
+]
+# v1.1.23: fixed recipes for the Recipe Bot template — /recipe
+# rotates through these (by message count), like /fact rotates
+# through FACTS.
+RECIPES = [
+    "🍳 Masala Maggi: Pani ubalo, Maggi + masala daalo, 2 min pakao — upar se kata pyaaz aur hari mirch daalo. Taiyaar! 😋",
+    "🍳 Aloo Paratha: Uble aloo me namak-mirch milao, aate me bharo, tave pe sekho — makkhan ke saath khao! 😋",
+    "🍳 Poha: Poha dho kar 5 min rakh do, kadhai me rai-jeera ka tadka, pyaaz-mirch, haldi — upar se nimbu nichodo. Bas! 😋",
+    "🍳 Egg Bhurji: Ande phodo, pyaaz-tamatar-mirch ke saath kadhai me bhuno — bread ke saath khao! 😋",
+    "🍳 Dal Tadka: Arhar dal ubalo, ghee me lehsun-lal mirch ka tadka lagao — chawal ke saath khao! 😋",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -575,6 +585,9 @@ class Store:
             # Fixed facts (v1.1.22): the Fact template's list —
             # /fact rotates through these. [] for every other bot.
             "facts": [],
+            # Fixed recipes (v1.1.23): the Recipe template's list
+            # — /recipe rotates through these. [] for every other bot.
+            "recipes": [],
             # Favourite (v1.1.21): the owner can star a bot — it
             # shows first in My Bots (marked ⭐). Default False.
             "favourite": False,
@@ -626,6 +639,11 @@ class Store:
             "users": [],
             "msg_count": 0,
             "cmd_count": 0,  # v1.1.5: commands served (for per-bot stats)
+            # Successful AI-chat replies served (v1.1.23): only a
+            # reply the child bot actually sent after a successful
+            # AI call counts — keywords, commands, fallbacks and
+            # AI errors never count.
+            "ai_replies": 0,
             "log": [],
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1025,6 +1043,23 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["facts"] = [f for f in facts
                         if isinstance(f, str) and f.strip()]
+    # (v1.1.23): successful AI-chat replies count, the fixed recipe
+    # list and per-schedule enabled flags. A damaged ai_replies is
+    # reset to 0; a damaged recipes list to empty; a schedule whose
+    # enabled flag is not a bool reads as enabled — so pre-v1.1.23
+    # bots behave like new ones (their schedules keep sending).
+    if not isinstance(bot.get("ai_replies"), int):
+        bot["ai_replies"] = 0
+    recipes = bot.get("recipes")
+    if not isinstance(recipes, list):
+        bot["recipes"] = []
+    else:
+        bot["recipes"] = [r for r in recipes
+                          if isinstance(r, str) and r.strip()]
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict) \
+                and not isinstance(sched.get("enabled"), bool):
+            sched["enabled"] = True
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1180,11 +1215,17 @@ def dashboard_stats(store: Store) -> dict:
     }
 
 
-def broadcast_recipients(store: Store, target: str = "all") -> list:
+def broadcast_recipients(store: Store, target: str = "all",
+                         bot_id: str = None) -> list:
     """Master-bot user ids for a broadcast target (v1.1.5).
     "all" = everyone, "owners" = users with at least one bot,
     "no_bots" = users whose bot list is empty (e.g. deleted them all).
-    Unknown target falls back to "all"."""
+    (v1.1.23) "one_bot" = the known users of ONE child bot (bot_id
+    required — without it, or for an unknown bot, nobody). Unknown
+    target falls back to "all"."""
+    if target == "one_bot":
+        bot = store.get_bot(bot_id) if bot_id else None
+        return bot_user_ids(bot) if bot else []
     users = store.data.get("users", {})
     out = []
     for uid, rec in users.items():
@@ -1203,6 +1244,7 @@ BROADCAST_TARGETS = {
     "all": "👥 All users",
     "owners": "🤖 Bot owners only",
     "no_bots": "🆕 Users with no bots",
+    "one_bot": "🤖 Ek bot ke users",
 }
 
 
@@ -1616,6 +1658,26 @@ TEMPLATES = {
             "facts": FACTS,
         },
     },
+    "recipe": {
+        "label": "🍳 Recipe Bot",
+        "desc": "Khana aur recipes wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🍳 Main tumhara recipe bot hoon — khana banana ho to /recipe likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🍳 Main tumhara recipe bot hoon — khana banana ho to /recipe likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/recipe — aaj ki recipe\n\nKeywords: recipe, khana, banana, swad", "buttons": []},
+                "/recipe": {"text": RECIPES[0], "buttons": []},
+            },
+            "keywords": {
+                "recipe": "🍳 Recipe chahiye? /recipe likho — aaj ki recipe milegi!",
+                "khana": "🍳 Khana banana hai? /recipe likho — ek simple recipe milegi!",
+                "banana": "🍳 Kya banana hai? /recipe likho — aaj ki recipe dekho!",
+                "swad": "😋 Swad chahiye? /recipe likho — tasty recipe milegi!",
+            },
+            "recipes": RECIPES,
+        },
+    },
 }
 
 
@@ -1646,6 +1708,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /fact never answers on a bot
     # that was re-templated away from Fact Bot.
     bot["facts"] = list(patch.get("facts", []))
+    # v1.1.23: same for the Recipe template's fixed recipe list —
+    # any other template clears it, so /recipe never answers on a
+    # bot that was re-templated away from Recipe Bot.
+    bot["recipes"] = list(patch.get("recipes", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2683,6 +2749,7 @@ def build_stats_export_text(bot: dict) -> str:
         "",
         f"Total messages: {bot.get('msg_count', 0)}",
         f"Total commands: {bot.get('cmd_count', 0)}",
+        f"AI replies: {ai_replies_total(bot)}",
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
@@ -3017,6 +3084,21 @@ def record_ai_reply(bot_id: str, user_id: int, now=None) -> None:
     only. The caller sends the reply — this just ticks the count."""
     key = (bot_id, int(user_id), today_ist_str(now))
     _AI_DAILY_COUNTS[key] = _AI_DAILY_COUNTS.get(key, 0) + 1
+
+
+def ai_replies_total(bot: dict) -> int:
+    """Successful AI-chat replies served, all time (v1.1.23).
+    A damaged stored value reads as 0 — never trusted blindly."""
+    count = bot.get("ai_replies")
+    return count if isinstance(count, int) else 0
+
+
+def record_ai_reply_count(bot: dict) -> None:
+    """Count one successful AI-chat reply (v1.1.23): the child bot
+    actually sent it after a successful AI call. The caller saves
+    the bot — this only ticks the counter, like record_bot_message
+    ticks msg_count. A damaged stored value restarts at 1."""
+    bot["ai_replies"] = ai_replies_total(bot) + 1
 
 
 def ai_daily_limit_reached(bot: dict, user_id: int, now=None) -> bool:
@@ -3475,6 +3557,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
+        f"AI replies: {ai_replies_total(bot)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
         f"Users: {len(bot.get('users', []))}\n"
         f"Started: {started}\n"
@@ -3692,6 +3775,43 @@ def bot_users_text(bot: dict, limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def bot_user_detail(bot: dict, user_id: int):
+    """One user's detail for My Bots → Users → user (v1.1.23):
+    name, Telegram id, messages count (bot["user_msgs"]), last seen
+    IST date (the user's last_seen stamp, None when never stamped),
+    blocked status. Returns None when the user is not on this bot.
+    A legacy plain-int entry reads as name "—", no last seen."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    name = "—"
+    last_seen = None
+    found = False
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and u.get("id") == user_id:
+            name = (u.get("name") or "—").strip() or "—"
+            seen = u.get("last_seen")
+            last_seen = (seen if isinstance(seen, str) and seen.strip()
+                         else None)
+            found = True
+            break
+        if u == user_id:
+            found = True
+            break
+    if not found:
+        return None
+    msgs = bot.get("user_msgs") or {}
+    count = msgs.get(str(user_id)) if isinstance(msgs, dict) else None
+    return {
+        "name": name,
+        "id": user_id,
+        "messages": count if isinstance(count, int) else 0,
+        "last_seen": last_seen,
+        "blocked": is_bot_user_blocked(bot, user_id),
+    }
+
+
 def bot_users_export_text(bot: dict) -> str:
     """The bot's known users as a plain-text file body (v1.1.13):
     one user per line, "name — id". Capped at MAX_BOT_USERS (the
@@ -3745,8 +3865,10 @@ def add_bot_schedule(store: Store, bot: dict, time_str: str,
         )
     sched_id = (str(int(time.time() * 1000))[-8:]
                 + os.urandom(2).hex())
+    # v1.1.23: a new schedule starts enabled (active) — the owner
+    # can pause it from the Schedules screen.
     scheds.append({"id": sched_id, "time": when, "text": text,
-                   "last_sent": ""})
+                   "last_sent": "", "enabled": True})
     store.set_bot(bot)
     return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
 
@@ -3760,6 +3882,36 @@ def delete_bot_schedule(store: Store, bot: dict, schedule_id: str) -> bool:
             store.set_bot(bot)
             return True
     return False
+
+
+def schedule_state_label(sched: dict) -> str:
+    """▶️ active / ⏸️ paused for one schedule (v1.1.23). A schedule
+    without an enabled flag (pre-v1.1.23) reads as active."""
+    return ("▶️ active" if (sched or {}).get("enabled", True) is not False
+            else "⏸️ paused")
+
+
+def toggle_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
+    """Flip one schedule's enabled flag by index (v1.1.23): a paused
+    schedule is never sent by the 60s loop; resuming re-arms it
+    (last_sent is untouched, so a schedule paused past its time
+    still waits for tomorrow — it never double-sends).
+    Returns (ok, message)."""
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    enabled = sched.get("enabled", True) is not False
+    sched["enabled"] = not enabled
+    store.set_bot(bot)
+    when = sched.get("time", "?")
+    if sched["enabled"]:
+        return True, (
+            f"Schedule resume ho gaya ✅ — roz {when} (IST) pe bhejega.")
+    return True, (
+        f"Schedule pause ho gaya ⏸️ — {when} (IST) pe nahi bhejega.")
 
 
 def due_schedules(store: Store, now=None) -> list:
@@ -3781,6 +3933,10 @@ def due_schedules(store: Store, now=None) -> list:
             continue
         for sched in bot.get("schedules", []) or []:
             if not isinstance(sched, dict):
+                continue
+            # (v1.1.23) A paused schedule is never due — the owner
+            # resumes it from the Schedules screen.
+            if sched.get("enabled", True) is False:
                 continue
             if sched.get("time") == hhmm \
                     and sched.get("last_sent") != today:
@@ -4098,12 +4254,14 @@ async def maybe_send_new_user_alert(client, bot: dict, user_id: int,
 
 def reset_bot_stats(store: Store, bot: dict) -> str:
     """Reset a child bot's stats only (v1.1.9): msg_count, cmd_count
-    and cmd_counts go back to 0/empty. Users, keywords, commands,
+    and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
+    count goes back to 0 too. Users, keywords, commands,
     schedules and everything else are untouched. Saves and returns
     the confirmation text."""
     bot["msg_count"] = 0
     bot["cmd_count"] = 0
     bot["cmd_counts"] = {}
+    bot["ai_replies"] = 0
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -4506,6 +4664,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
                 return {"text": facts[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/recipe":
+            # v1.1.23: Recipe Bot's /recipe rotates through the
+            # bot's fixed recipe list (by message count — every
+            # /recipe is a message, so consecutive /recipes
+            # differ). A bot with no recipe list falls through to
+            # its /recipe command text.
+            recipes = [r for r in (bot.get("recipes") or [])
+                       if isinstance(r, str) and r.strip()]
+            if recipes:
+                idx = bot.get("msg_count", 0) % len(recipes)
+                return {"text": recipes[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -5498,7 +5668,8 @@ def welcome_editor_text(bot):
 def schedules_kb(bot):
     """Schedules screen keyboard (v1.1.6): one delete button per
     schedule (index-based, so long texts stay under the 64-byte
-    callback limit), plus Add."""
+    callback limit), plus Add. (v1.1.23) Each schedule also gets a
+    Pause/Resume toggle button showing its current state."""
     rows = []
     for i, sched in enumerate(bot.get("schedules", []) or []):
         if isinstance(sched, dict):
@@ -5506,6 +5677,11 @@ def schedules_kb(bot):
                 f"❌ {sched.get('time', '?')} — "
                 f"{(sched.get('text') or '')[:25]}",
                 f"scheddel:{bot['id']}:{i}")])
+            enabled = sched.get("enabled", True) is not False
+            rows.append([_btn(
+                ("⏸️ Pause karo — " if enabled else "▶️ Resume karo — ")
+                + str(sched.get("time", "?")),
+                f"schedtog:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
@@ -5907,8 +6083,10 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                      "time pe ye message apne users ko bhejega.")
         for sched in scheds:
             if isinstance(sched, dict):
+                # (v1.1.23) Each schedule shows its paused/active state.
                 text += (f"• `{sched.get('time')}` — "
-                         f"{(sched.get('text') or '')[:80]}\n")
+                         f"{(sched.get('text') or '')[:80]} "
+                         f"({schedule_state_label(sched)})\n")
         return text, schedules_kb(bot)
     if screen == "botusers":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -5917,25 +6095,22 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # v1.1.10: tap a user to open their block/unblock screen.
         return bot_users_text(bot), bot_users_kb(bot)
     if screen == "botuser":
-        # v1.1.10: one user's block/unblock screen — name, id, state.
+        # v1.1.23: one user's detail screen — name, id, messages,
+        # last seen (IST date), blocked status; the same Block/
+        # Unblock, Message bhejo and Remove-user buttons as before.
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        uid = kw.get("user_id")
-        try:
-            uid = int(uid)
-        except (TypeError, ValueError):
+        detail = bot_user_detail(bot, kw.get("user_id"))
+        if detail is None:
             return "User nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        name = "—"
-        for u in bot.get("users", []) or []:
-            if isinstance(u, dict) and u.get("id") == uid:
-                name = (u.get("name") or "—").strip() or "—"
-                break
-            if u == uid:
-                break
-        blocked = is_bot_user_blocked(bot, uid)
+        uid = detail["id"]
+        name = detail["name"]
+        blocked = detail["blocked"]
         text = (f"👤 **{name}** (`{uid}`)\n\n"
                 f"Bot: {bot.get('name')}\n"
+                f"Messages: {detail['messages']}\n"
+                f"Last seen: {detail['last_seen'] or '—'}\n"
                 f"Status: {'🚫 Blocked' if blocked else '✅ Allowed'}\n")
         if uid == bot.get("owner_id"):
             text += ("\nYe bot ka owner hai — owner ko block nahi kar "
@@ -6233,13 +6408,42 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         return text, panel_ai_kb(store)
     if screen == "panel_broadcast":
         counts = {t: len(broadcast_recipients(store, t))
-                  for t in BROADCAST_TARGETS}
+                  for t in BROADCAST_TARGETS if t != "one_bot"}
         text = ("📣 **Broadcast**\n\nKisko bhejna hai? Pehle target chuno, "
                 "phir message likho:\n\n")
         for t, label in BROADCAST_TARGETS.items():
-            text += f"{label}: {counts[t]} users\n"
-        rows = [[_btn(f"{label} ({counts[t]})", f"panel_bc_target:{t}")]
-                for t, label in BROADCAST_TARGETS.items()]
+            if t == "one_bot":
+                # (v1.1.23) No count yet — the bot is picked next.
+                text += f"{label}: bot chuno, uske users ko bhejo\n"
+            else:
+                text += f"{label}: {counts[t]} users\n"
+        rows = []
+        for t, label in BROADCAST_TARGETS.items():
+            if t == "one_bot":
+                rows.append([_btn(label, f"panel_bc_target:{t}")])
+            else:
+                rows.append([_btn(f"{label} ({counts[t]})",
+                                  f"panel_bc_target:{t}")])
+        rows.append([_back_btn()])
+        return text, InlineKeyboardMarkup(rows)
+    if screen == "panel_bc_botpick":
+        # (v1.1.23) Pick which child bot's users get the broadcast —
+        # every bot in the store, name + user count each.
+        bots = [b for b in store.data.get("bots", {}).values()
+                if isinstance(b, dict)]
+        bots.sort(key=lambda b: (b.get("name") or "").lower())
+        if not bots:
+            return ("📣 **Broadcast — Ek bot ke users**\n\n"
+                    "Abhi koi bot nahi hai 🙂",
+                    InlineKeyboardMarkup([[_back_btn()]]))
+        text = ("📣 **Broadcast — Ek bot ke users**\n\n"
+                "Kis bot ke users ko bhejna hai?\n\n")
+        rows = []
+        for b in bots:
+            n = len(bot_user_ids(b))
+            text += f"• {b.get('name')} — {n} users\n"
+            rows.append([_btn(f"{b.get('name')} ({n} users)",
+                              f"panel_bc_botpick:{b['id']}")])
         rows.append([_back_btn()])
         return text, InlineKeyboardMarkup(rows)
     if screen == "panel_logs":
@@ -6311,6 +6515,8 @@ def get_session(user_id: int) -> dict:
             "pending_busermsg": None,  # v1.1.11: DM text for one user
             "busermsg_uid": None,  # v1.1.11: target user id for the DM
             "bc_target": "all",  # v1.1.5: broadcast target (all/owners/no_bots)
+            "bc_bot_id": None,  # v1.1.23: the picked bot for the
+                                 # "one_bot" broadcast target
             "desc": "",
         }
         SESSIONS[user_id] = sess
@@ -6633,6 +6839,11 @@ def _register_child_handlers(client: Client, bot_id: str):
             record_ai_reply(bot["id"], user.id)
             if reply:
                 await msg.reply_text(reply)
+                # (v1.1.23) Count a successful AI-chat reply — a
+                # keyword / command / fallback reply or an AI error
+                # never counts (those paths never reach here).
+                record_ai_reply_count(bot)
+                store.set_bot(bot)
             else:
                 # v1.1.8: AI call failed — the owner's custom fallback
                 # when set, else the default polite line.
@@ -7055,14 +7266,48 @@ def register_master_handlers(app: Client):
                 return
             if data.startswith("panel_bc_target:"):
                 target = data[len("panel_bc_target:"):]
+                if target == "one_bot":
+                    # (v1.1.23) Pick the bot first — its users are
+                    # the recipients. No message prompt yet.
+                    nav.push("panel_bc_botpick")
+                    await show_screen(query, store, sess)
+                    return
                 if target not in BROADCAST_TARGETS:
                     target = "all"
                 sess["bc_target"] = target
+                sess["bc_bot_id"] = None
                 sess["mode"] = "panel_broadcast"
                 n = len(broadcast_recipients(store, target))
                 await query.message.edit_text(
                     f"✉️ **Broadcast — {BROADCAST_TARGETS[target]}**\n\n"
                     f"{n} users ko jayega.\n"
+                    "Jo message bhejna hai, wo likho:",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("panel_bc_botpick:"):
+                # (v1.1.23) A bot was picked for the one-bot
+                # broadcast target — empty user list means nothing
+                # to send, so stop here with the polite line.
+                bot_id = data[len("panel_bc_botpick:"):]
+                bot = store.get_bot(bot_id)
+                if not bot:
+                    return
+                users = bot_user_ids(bot)
+                if not users:
+                    await query.message.edit_text(
+                        "Koi user nahi hai 🙂 — is bot ke abhi koi "
+                        "user nahi hai.",
+                        reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                    )
+                    return
+                sess["bc_target"] = "one_bot"
+                sess["bc_bot_id"] = bot_id
+                sess["mode"] = "panel_broadcast"
+                await query.message.edit_text(
+                    f"✉️ **Broadcast — 🤖 Ek bot ke users "
+                    f"({bot.get('name')} — {len(users)} users)**\n\n"
+                    f"{len(users)} users ko jayega.\n"
                     "Jo message bhejna hai, wo likho:",
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
@@ -7090,7 +7335,26 @@ def register_master_handlers(app: Client):
                     )
                     return
                 target = sess.get("bc_target") or "all"
-                recipients = broadcast_recipients(store, target)
+                bot_id = sess.get("bc_bot_id")
+                recipients = broadcast_recipients(store, target,
+                                                  bot_id=bot_id)
+                label = BROADCAST_TARGETS.get(target, "All users")
+                if target == "one_bot":
+                    # (v1.1.23) Empty by now (users cleared between
+                    # preview and send) — nothing sent, no history.
+                    bot = store.get_bot(bot_id) if bot_id else None
+                    if bot:
+                        label = f"Ek bot ke users ({bot.get('name')})"
+                    if not recipients:
+                        sess["pending_broadcast"] = None
+                        sess["bc_target"] = "all"
+                        sess["bc_bot_id"] = None
+                        sess["mode"] = "idle"
+                        await query.message.edit_text(
+                            "Koi user nahi hai 🙂",
+                            reply_markup=panel_kb(),
+                        )
+                        return
                 sent = 0
                 for uid in recipients:
                     try:
@@ -7100,6 +7364,7 @@ def register_master_handlers(app: Client):
                         continue
                 sess["pending_broadcast"] = None
                 sess["bc_target"] = "all"
+                sess["bc_bot_id"] = None
                 sess["mode"] = "idle"
                 log_master_event(
                     store,
@@ -7108,18 +7373,18 @@ def register_master_handlers(app: Client):
                 # v1.1.9: keep the last 5 owner broadcasts for the
                 # Owner Panel history screen.
                 record_broadcast_history(
-                    store, BROADCAST_TARGETS.get(target, "All users"),
+                    store, label,
                     sent)
                 # (v1.1.18) And in the Owner Panel activity feed.
                 record_activity(
                     store, "Bot Creater",
-                    f"Broadcast [{BROADCAST_TARGETS.get(target, 'All users')}]: "
+                    f"Broadcast [{label}]: "
                     f"{sent}/{len(recipients)} users ko bheja")
                 nav.reset()
                 nav.push("panel")
                 await query.message.edit_text(
                     f"📣 Broadcast ho gaya "
-                    f"({BROADCAST_TARGETS.get(target, 'All users')}) — "
+                    f"({label}) — "
                     f"{sent}/{len(recipients)} users ko bheja.",
                     reply_markup=panel_kb(),
                 )
@@ -7127,6 +7392,7 @@ def register_master_handlers(app: Client):
             if data == "bc_cancel":
                 sess["pending_broadcast"] = None
                 sess["bc_target"] = "all"
+                sess["bc_bot_id"] = None
                 sess["mode"] = "idle"
                 await show_screen(query, store, sess)
                 return
@@ -7726,6 +7992,19 @@ def register_master_handlers(app: Client):
                                 log_event(
                                     store, bot["id"],
                                     f"schedule delete: {sched.get('time')}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.23: pause/resume one schedule ---------------
+            if data.startswith("schedtog:"):
+                parts = data[len("schedtog:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        ok, info = toggle_bot_schedule(
+                            store, bot, int(parts[1]))
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"schedule toggle: {info}")
                 await show_screen(query, store, sess)
                 return
             if data.startswith("busers:"):
@@ -8723,10 +9002,26 @@ def register_master_handlers(app: Client):
             sess["pending_broadcast"] = text
             sess["mode"] = "idle"
             target = sess.get("bc_target") or "all"
-            recipients = broadcast_recipients(store, target)
+            bot_id = sess.get("bc_bot_id")
+            recipients = broadcast_recipients(store, target,
+                                              bot_id=bot_id)
+            if target == "one_bot":
+                # (v1.1.23) The picked bot's users — empty means
+                # nothing to send, so stop before the preview.
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not recipients:
+                    sess["pending_broadcast"] = None
+                    sess["bc_target"] = "all"
+                    sess["bc_bot_id"] = None
+                    await msg.reply_text("Koi user nahi hai 🙂")
+                    return
+                label = (f"Ek bot ke users ({bot.get('name')} — "
+                         f"{len(recipients)} users)")
+            else:
+                label = BROADCAST_TARGETS.get(target, 'All users')
             await msg.reply_text(
                 f"📣 **Broadcast preview** "
-                f"({BROADCAST_TARGETS.get(target, 'All users')} — "
+                f"({label} — "
                 f"{len(recipients)} users):\n\n"
                 f"{text[:500]}\n\nBhejun?",
                 reply_markup=broadcast_confirm_kb(),
@@ -9084,7 +9379,8 @@ def register_master_handlers(app: Client):
             sess["bot_id"] = None
             scheds = bot.get("schedules", []) or []
             listing = "\n".join(
-                f"• `{s.get('time')}` — {(s.get('text') or '')[:80]}"
+                f"• `{s.get('time')}` — {(s.get('text') or '')[:80]} "
+                f"({schedule_state_label(s)})"
                 for s in scheds if isinstance(s, dict)
             ) or "Koi schedule nahi hai."
             await msg.reply_text(
