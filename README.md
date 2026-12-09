@@ -1,7 +1,54 @@
-# Bot Creater v1.1.27 🤖
+# Bot Creater v1.1.28 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.28 — Travel Bot template, hour-bucket merge, schedule time edit, per-bot groups list, Owner Panel Bots health check (2026-12-09)
+
+Cycle 24 of the 30-min improvement loop.
+
+- **✈️ New template: Travel Bot** — New Bot picker me baaisvaan
+  template. Trip ki tips wala welcome, keywords (`travel`, `trip`,
+  `ghumo`, `yatra` — har ek pe chhoti Hinglish reply) aur `/trip`
+  command jo 5 fixed travel tips me se ek dikhata hai — har /trip
+  pe agli tip (message count se rotate, Birthday Bot ke /birthday
+  ki tarah). AI chat OFF rehta hai — ye template Birthday/Health/
+  Riddle/Story/Recipe/Fact/Quote/Joke/Shayari/Study/Music/Game/
+  News/Dice/Poll template ki tarah fixed replies se chalta hai.
+  Doosra template lagane pe travel tips clear ho jate hain, to
+  /trip galat bot pe kabhi nahi chalta. Purane bots ke liye
+  backfill `[]` hota hai; export/import me round-trip karta hai.
+- **🔧 Hour buckets merge — ek hi field** — v1.1.17 ke
+  `hour_counts` ("Sabse active hour") aur v1.1.27 ke `hour_msgs`
+  ("Peak hour") dono wahi hours, wahi counting point pe gin rahe
+  the — cycle 23 ne ise merge candidate kaha tha. Ab sirf
+  `hour_counts` hai: dono Stats lines aur export usi ko padhte
+  hain, to dono lines kabhi disagree nahi kar sakti. Purane bot
+  files me bacha `hour_msgs` load hote hi element-wise max se
+  `hour_counts` me mil jata hai (koi counted message nahi khota)
+  aur phir field hat jata hai; kharab `hour_msgs` bas hat jata
+  hai. Export/import me `hour_counts` round-trip karta hai.
+  DELIBERATE CHANGE: Reset stats ab `hour_counts` ko bhi 0 kar
+  deta hai (pehle nahi karta tha) — ek hi canonical field hai, to
+  reset dono hour lines ko ek saath saaf karta hai.
+- **⏰ Schedule time edit** — My Bots → Schedule me har schedule
+  ke paas ab "⏰ Time badlo" button hai. Naya time HH:MM format me
+  likho (wahi strict validation jo add flow me hai — "9:30",
+  "25:00", "09:60" reject hote hain, polite message ke saath).
+  Sirf time badalta hai — message, last_sent, enabled aur repeat
+  waise hi rehte hain, to send-once-a-day guard (last_sent)
+  jaisa-ka-taisa rehta hai. Galat time pe retry ka mauka milta
+  hai; save hote hi list dobara dikhti hai.
+- **👥 Per-bot groups list** — My Bots → Groups: read-only screen
+  jo bot ke tracked groups dikhati hai (v1.1.27 se har counted
+  group message pe record hote hain) — count + har group id,
+  newest-first order me, khaali ho to "Abhi koi group nahi hai 🙂".
+  Back only — koi network call nahi, koi naya stored field nahi.
+- **🏥 Owner Panel → Bots health check** — Owner Panel me naya
+  button: har child bot ki ek line — 🟢 ON / 🔴 OFF, users count,
+  messages count, last-message time (ya "—"). Sirf stored state
+  padhta hai — koi network call nahi, kuch start/stop nahi hota.
+  All Bots overview ki tarah 50 bots tak + "…aur N bots" line.
 
 ## v1.1.27 — Birthday Bot template, Stats peak hour, per-bot broadcast DM/Groups targets, Owner Panel Sab bots On/Off, {date} {time} placeholders (2026-12-09)
 

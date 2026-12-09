@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.27"
+VERSION = "1.1.28"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -275,6 +275,16 @@ BIRTHDAY_WISHES = [
     "🎂 Janmdin ki bahut-bahut shubhkamnayein! 🎉 Naya saal nayi khushiyan laye, har din cake jaisa meetha ho! 🍰",
     "🎂 Birthday mubarak ho! 🎉 Aaj haso, khelo, cake khao — aur yaad rakho, tum sabse khaas ho! 🎈",
     "🎂 Janmdin mubarak! 🎉 Upar wala tumhe lambi umar, achhi sehat aur dher saara pyaar de! 🎂",
+]
+# v1.1.28: fixed travel tips for the Travel Bot template —
+# /trip rotates through these (by message count), like
+# /birthday rotates through BIRTHDAY_WISHES.
+TRAVEL_TIPS = [
+    "✈️ Travel tip: Trip se pehle apne saare documents — ID, tickets, hotel booking — ek folder me rakh lo, aur ek photocopy alag bag me bhi rakhna. Safe raho! 🙂",
+    "✈️ Travel tip: Nayi jagah pe local khana zaroor try karo — street food se lekar wahan ki famous dish tak, swad hi asli trip hota hai! 😋",
+    "✈️ Travel tip: Safar me hamesha ek power bank, paani ki bottle aur thoda cash saath rakho — network ya ATM na mile to bhi kaam chal jaye! 🙂",
+    "✈️ Travel tip: Subah jaldi nikalna — bheed kam milti hai, photos achhe aate hain, aur din bhar ghumne ka time zyada milta hai! 🌞",
+    "✈️ Travel tip: Trip ka budget pehle se tay kar lo — khana, rehne aur ghumne ke liye alag-alag kharcha likh lo, to trip ke end me surprise nahi hoga! 🙂",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -717,15 +727,13 @@ class Store:
             # per-user per-day counts live in memory only
             # (_AI_DAILY_COUNTS) and reset on restart.
             "daily_ai_limit": 0,
-            # Message hour buckets (v1.1.17): 24 buckets (0–23 IST)
-            # for the "Sabse active hour" stat — counted at the same
-            # point as msg_count, so quiet-hours / banned-word /
-            # blocked messages never count.
+            # Message hour buckets (v1.1.17, merged v1.1.28): 24
+            # buckets (0–23 IST) for the "Sabse active hour" AND
+            # "Peak hour" stats — counted at the same point as
+            # msg_count, so quiet-hours / banned-word / blocked
+            # messages never count. (v1.1.27's separate hour_msgs
+            # buckets were merged into this one field in v1.1.28.)
             "hour_counts": [0] * 24,
-            # Peak-hour buckets (v1.1.27): 24 buckets (0–23 IST)
-            # for the "Peak hour" stat — same counting point as
-            # hour_counts, reset by Stats reset.
-            "hour_msgs": [0] * 24,
             # Custom AI system prompt (v1.1.17): None = the built-in
             # default (ai_prompt). When set, the child AI call uses
             # this as the base prompt instead; tone + language
@@ -1228,16 +1236,36 @@ def _normalize_bot_fields(bot: dict) -> None:
         bot["dm_msgs"] = 0
     if not isinstance(bot.get("group_msgs"), int):
         bot["group_msgs"] = 0
-    # (v1.1.27): peak-hour buckets, known group chats and the fixed
-    # birthday-wish list. A damaged hour_msgs (not 24 ints) is
-    # reset to all zeros; a damaged groups is reset to empty (only
-    # int ids survive, capped); a damaged birthday_wishes is reset
-    # to empty (only non-empty strings survive) — so pre-v1.1.27
+    # (v1.1.28): the v1.1.27 hour_msgs buckets are MERGED into
+    # hour_counts — the two lists tracked the same hours at the
+    # same counting point. A valid hour_msgs list is folded in
+    # element-wise (max per bucket, so no counted message is ever
+    # lost), then the field is dropped; a damaged or missing
+    # hour_msgs is just dropped. After this, hour_counts is the
+    # single source of truth for both hour stats.
+    old_msgs = bot.pop("hour_msgs", None)
+    if (isinstance(old_msgs, list) and len(old_msgs) == 24
+            and all(isinstance(n, int) for n in old_msgs)):
+        counts = bot.get("hour_counts")
+        if (isinstance(counts, list) and len(counts) == 24
+                and all(isinstance(n, int) for n in counts)):
+            bot["hour_counts"] = [max(a, b) for a, b in
+                                  zip(counts, old_msgs)]
+    # (v1.1.28): fixed travel-tip list for the Travel Bot
+    # template. A damaged travel_tips is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.28 bots behave
+    # like new ones.
+    tips = bot.get("travel_tips")
+    if not isinstance(tips, list):
+        bot["travel_tips"] = []
+    else:
+        bot["travel_tips"] = [t for t in tips
+                              if isinstance(t, str) and t.strip()]
+    # (v1.1.27): known group chats and the fixed birthday-wish
+    # list. A damaged groups is reset to empty (only int ids
+    # survive, capped); a damaged birthday_wishes is reset to
+    # empty (only non-empty strings survive) — so pre-v1.1.27
     # bots behave like new ones.
-    counts = bot.get("hour_msgs")
-    if (not isinstance(counts, list) or len(counts) != 24
-            or not all(isinstance(n, int) for n in counts)):
-        bot["hour_msgs"] = [0] * 24
     groups = bot.get("groups")
     if not isinstance(groups, list):
         bot["groups"] = []
@@ -1981,6 +2009,26 @@ TEMPLATES = {
             "birthday_wishes": BIRTHDAY_WISHES,
         },
     },
+    "travel": {
+        "label": "✈️ Travel Bot",
+        "desc": "Travel tips aur trip planning wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! ✈️ Main tumhara travel bot hoon — trip ki tip chahiye to /trip likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! ✈️ Main tumhara travel bot hoon — trip ki tip chahiye to /trip likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/trip — aaj ki travel tip\n\nKeywords: travel, trip, ghumo, yatra", "buttons": []},
+                "/trip": {"text": TRAVEL_TIPS[0], "buttons": []},
+            },
+            "keywords": {
+                "travel": "✈️ Travel tip chahiye? /trip likho — aaj ki tip milegi!",
+                "trip": "✈️ Trip ki tip chahiye? /trip likho — ghumne ki taiyaari karo!",
+                "ghumo": "✈️ Ghumne ka plan hai? /trip likho — ek travel tip milegi!",
+                "yatra": "✈️ Yatra ki tip chahiye? /trip likho — safar ki taiyaari karo!",
+            },
+            "travel_tips": TRAVEL_TIPS,
+        },
+    },
 }
 
 
@@ -2031,6 +2079,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /birthday never answers on a
     # bot that was re-templated away from Birthday Bot.
     bot["birthday_wishes"] = list(patch.get("birthday_wishes", []))
+    # v1.1.28: same for the Travel template's fixed tip list — any
+    # other template clears it, so /trip never answers on a bot
+    # that was re-templated away from Travel Bot.
+    bot["travel_tips"] = list(patch.get("travel_tips", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3097,6 +3149,7 @@ def build_stats_export_text(bot: dict) -> str:
     if bh is not None:
         lines.append(f"Sabse active hour: {bh:02d}:00–{bh:02d}:59")
     # (v1.1.27) Peak hour with its count, same as the Stats screen.
+    # (v1.1.28) Both hour lines now read the one hour_counts list.
     peak = peak_hour_text(bot)
     if peak:
         lines.append(peak)
@@ -3370,32 +3423,15 @@ def busiest_hour(bot: dict):
     return best
 
 
-def record_hour_msgs(bot: dict, now=None) -> None:
-    """Count one message in its IST hour bucket (v1.1.27):
-    bot["hour_msgs"] is 24 buckets (0–23 IST) — the "Peak hour"
-    stat. Same counting point as record_hour_msg / msg_count, so
-    quiet-hours / banned-word / blocked messages never count.
-    Pure — the caller saves the bot."""
-    if now is None:
-        now = datetime.now(IST)
-    elif now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
-    hour = now.astimezone(IST).hour
-    counts = bot.get("hour_msgs")
-    if (not isinstance(counts, list) or len(counts) != 24
-            or not all(isinstance(n, int) for n in counts)):
-        counts = bot["hour_msgs"] = [0] * 24
-    counts[hour] += 1
-
-
 def peak_hour(bot: dict):
-    """The bot's peak hour (v1.1.27): (hour 0–23, count) for the IST
-    hour with the most counted messages, ties → earliest hour.
-    None when no message has been counted yet — pre-v1.1.27 bots
-    read as None. (v1.1.17's hour_counts/busiest_hour tracks the
-    same hours for the "Sabse active hour" line; hour_msgs is the
-    separate bucket list the Peak hour line reads, with its count.)"""
-    counts = bot.get("hour_msgs")
+    """The bot's peak hour (v1.1.27, merged v1.1.28): (hour 0–23,
+    count) for the IST hour with the most counted messages, ties
+    → earliest hour. None when no message has been counted yet —
+    pre-v1.1.27 bots read as None. (v1.1.28) This now reads the
+    SAME hour_counts buckets as busiest_hour — v1.1.27's separate
+    hour_msgs list was merged into hour_counts, so the two lines
+    can never disagree."""
+    counts = bot.get("hour_counts")
     if (not isinstance(counts, list) or len(counts) != 24
             or not any(isinstance(n, int) and n > 0 for n in counts)):
         return None
@@ -3409,7 +3445,8 @@ def peak_hour(bot: dict):
 
 
 def peak_hour_text(bot: dict) -> str:
-    """The "Peak hour" line for the Stats screen / export (v1.1.27):
+    """The "Peak hour" line for the Stats screen / export (v1.1.27,
+    merged v1.1.28 — reads hour_counts now):
     "Peak hour: HH:00–HH+1:00 (N msgs)", or "" when no message has
     been counted yet — a fresh bot shows no line at all."""
     peak = peak_hour(bot)
@@ -3921,8 +3958,10 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.16) Every message also rolls bot["weekly_msgs"] forward
     (count for this week, IST, Monday–Sunday).
     (v1.1.17) Every message also ticks bot["hour_counts"] (its IST
-    hour bucket) — the "Sabse active hour" stat. Same point, so
-    quiet-hours / banned-word / blocked messages never count.
+    hour bucket) — the "Sabse active hour" AND "Peak hour" stats.
+    (v1.1.28) The v1.1.27 second bucket list hour_msgs was merged
+    into hour_counts — one tick now feeds both lines. Same point,
+    so quiet-hours / banned-word / blocked messages never count.
     (v1.1.19) Every message also stamps bot["last_msg_at"] (IST) —
     the "Aakhri message" stat. Same point, so quiet-hours /
     banned-word / blocked messages never stamp it.
@@ -3932,9 +3971,6 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.26) Every message also ticks bot["dm_msgs"] (DM) or
     bot["group_msgs"] (group) — the DM vs group split. Same point,
     so quiet-hours / banned-word / blocked messages never count.
-    (v1.1.27) Every message also ticks bot["hour_msgs"] (its IST
-    hour bucket) — the "Peak hour" stat. Same point, so
-    quiet-hours / banned-word / blocked messages never count.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     if is_group:
@@ -3944,7 +3980,6 @@ def record_bot_message(bot: dict, text: str, now=None,
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
-    record_hour_msgs(bot, now=now)
     record_last_msg(bot, now=now)
     # (v1.1.24) Every message also rolls bot["monthly_msgs"]
     # forward (count for this month, IST). Same point, so
@@ -4042,6 +4077,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         if bh is not None else "")
     # (v1.1.27) The peak hour line (with its message count) appears
     # only once a message has been counted — same rule as above.
+    # (v1.1.28) It now reads hour_counts, merged with busiest_hour.
     peak = peak_hour_text(bot)
     peak_line = f"{peak}\n" if peak else ""
     # (v1.1.20) The last-7-days list appears only once a message
@@ -4321,6 +4357,26 @@ def bot_users_text(bot: dict, limit: int = 10) -> str:
     return "\n".join(lines)
 
 
+def bot_groups_text(bot: dict) -> str:
+    """Read-only group list for My Bots → Groups (v1.1.28):
+    total + each known group chat id, newest first (the stored
+    list keeps first-seen order, so it is reversed here — the
+    same newest-first style as broadcast history). Group ids are
+    negative Telegram ids, recorded on counted group messages
+    since v1.1.27. No network calls, no new stored field."""
+    groups = bot_group_ids(bot)
+    lines = [
+        f"👥 **{bot.get('name')} — Groups**\n",
+        f"Total groups: {len(groups)}\n",
+    ]
+    if not groups:
+        lines.append("Abhi koi group nahi hai 🙂")
+        return "\n".join(lines)
+    for gid in reversed(groups):
+        lines.append(f"• Group • `{gid}`")
+    return "\n".join(lines)
+
+
 def bot_user_detail(bot: dict, user_id: int):
     """One user's detail for My Bots → Users → user (v1.1.23):
     name, Telegram id, messages count (bot["user_msgs"]), last seen
@@ -4532,6 +4588,32 @@ def edit_bot_schedule_text(store: Store, bot: dict, index: int,
     sched["text"] = text
     store.set_bot(bot)
     return True, "Schedule message badal gaya ✅"
+
+
+def edit_bot_schedule_time(store: Store, bot: dict, index: int,
+                             time_str: str) -> tuple:
+    """Change ONE schedule's HH:MM time (v1.1.28): the same strict
+    two-digit HH:MM IST validation as the add flow — "9:30",
+    "25:00" and "09:60" are all rejected with a polite message.
+    Only the time changes — message, last_sent, enabled and
+    repeat are untouched, so the send-once-a-day guard (last_sent)
+    stays exactly as-is. Returns (ok, message)."""
+    when = parse_schedule_time(time_str)
+    if not when:
+        return False, (
+            "Time galat hai — HH:MM format me likho (jaise 09:30). "
+            "Ghanta 00–23, minute 00–59."
+        )
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    sched["time"] = when
+    store.set_bot(bot)
+    return True, (
+        f"Schedule time badal gaya ✅ — ab roz {when} (IST) pe bhejega.")
 
 
 def due_schedules(store: Store, now=None) -> list:
@@ -4835,6 +4917,29 @@ def all_bots_overview_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+def bots_health_text(store: Store) -> str:
+    """Owner Panel Bots health check (v1.1.28): read-only health
+    line per child bot — 🟢 ON / 🔴 OFF, users, messages, last
+    message time (or "—"). Stored state only — no network calls,
+    nothing is started or stopped. Same 50-bot cap pattern as the
+    All Bots overview."""
+    bots = list(store.data.get("bots", {}).values())
+    lines = [f"🏥 **Bots health check**\n",
+             f"Total bots: {len(bots)}\n"]
+    for b in bots[:50]:
+        lines.append(
+            f"{'🟢' if b.get('on') else '🔴'} {b.get('name')} "
+            f"(@{b.get('username')})\n"
+            f"   Users: {len(b.get('users', []))} | "
+            f"Messages: {b.get('msg_count', 0)} | "
+            f"Last msg: {last_msg_text(b)}")
+    if len(bots) > 50:
+        lines.append(f"\n...aur {len(bots) - 50} bots")
+    if not bots:
+        lines.append("Abhi koi bot nahi hai.")
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------
 # v1.1.9 — per-bot top-commands analytics (see record_bot_message /
 # top_commands above), per-bot new-user alert, per-bot reset stats,
@@ -4914,12 +5019,15 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
     count goes back to 0 too. (v1.1.25) The AI-errors count goes
     back to 0 too. (v1.1.26) The DM/group split goes back to 0 too.
-    (v1.1.27) The peak-hour buckets go back to all zeros too.
-    (v1.1.24) Monthly counts are NOT
-    reset — same precedent as daily_msgs (daily/weekly/monthly
-    buckets roll on their own). Users, keywords, commands,
-    schedules and everything else are untouched. Saves and returns
-    the confirmation text."""
+    (v1.1.28) The hour buckets go back to all zeros too — and
+    since the v1.1.27 hour_msgs buckets were MERGED into
+    hour_counts, resetting the one canonical field resets BOTH
+    hour lines ("Sabse active hour" and "Peak hour") at once, so
+    they can never disagree after a reset. (v1.1.24) Monthly
+    counts are NOT reset — same precedent as daily_msgs
+    (daily/weekly/monthly buckets roll on their own). Users,
+    keywords, commands, schedules and everything else are
+    untouched. Saves and returns the confirmation text."""
     bot["msg_count"] = 0
     bot["cmd_count"] = 0
     bot["cmd_counts"] = {}
@@ -4927,10 +5035,12 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["ai_errors"] = 0
     bot["dm_msgs"] = 0
     bot["group_msgs"] = 0
-    # (v1.1.27) The peak-hour buckets go back to all zeros too.
-    # (v1.1.17's hour_counts is NOT reset — same precedent as
-    # daily_msgs: buckets that roll on their own stay.)
-    bot["hour_msgs"] = [0] * 24
+    # (v1.1.28) The hour buckets go back to all zeros too.
+    # (v1.1.17's hour_counts was NOT reset before — same precedent
+    # as daily_msgs — but the v1.1.28 merge makes it the single
+    # canonical field, so it IS reset now, and both hour lines
+    # agree. Deliberate change, documented in the v1.1.28 notes.)
+    bot["hour_counts"] = [0] * 24
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -5636,6 +5746,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if wishes:
                 idx = bot.get("msg_count", 0) % len(wishes)
                 return {"text": wishes[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/trip":
+            # v1.1.28: Travel Bot's /trip rotates through the
+            # bot's fixed travel-tip list (by message count — every
+            # /trip is a message, so consecutive /trips differ).
+            # A bot with no tip list falls through to its /trip
+            # command text.
+            tips = [t for t in (bot.get("travel_tips") or [])
+                    if isinstance(t, str) and t.strip()]
+            if tips:
+                idx = bot.get("msg_count", 0) % len(tips)
+                return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -6369,6 +6491,8 @@ def manage_kb(bot):
               f"flood:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
+        # v1.1.28: read-only list of the groups this bot is in.
+        [_btn("👥 Groups", f"bgroups:{bot['id']}")],
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
@@ -6687,6 +6811,11 @@ def schedules_kb(bot):
             rows.append([_btn(
                 "✏️ Message badlo — " + str(sched.get("time", "?")),
                 f"schededit:{bot['id']}:{i}")])
+            # (v1.1.28) Edit the time (HH:MM, IST) — only the time
+            # changes, message / last_sent / pause / repeat stay.
+            rows.append([_btn(
+                "⏰ Time badlo — " + str(sched.get("time", "?")),
+                f"schedtime:{bot['id']}:{i}")])
             current = schedule_repeat_label(sched)
             rows.append([
                 _btn(("✅ " if current == "Daily" else "")
@@ -6787,6 +6916,8 @@ def panel_kb(store=None):
          _btn("🔴 Sab bots Off", "panel_all_off")],
         # v1.1.26: recent child-bot AI errors (read-only screen).
         [_btn("⚠️ Recent AI errors", "panel_ai_errors")],
+        # v1.1.28: read-only health check for every child bot.
+        [_btn("🏥 Bots health check", "panel_health")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -7129,6 +7260,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
         # v1.1.10: tap a user to open their block/unblock screen.
         return bot_users_text(bot), bot_users_kb(bot)
+    if screen == "botgroups":
+        # v1.1.28: read-only list of the groups this bot is in —
+        # count + each group id, newest first. Back only.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return bot_groups_text(bot), InlineKeyboardMarkup([[_back_btn()]])
     if screen == "botuser":
         # v1.1.23: one user's detail screen — name, id, messages,
         # last seen (IST date), blocked status; the same Block/
@@ -7394,6 +7532,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # v1.1.8: read-only summary of every child bot — name, ON/OFF,
         # user count, message count. Back button only.
         return (all_bots_overview_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_health":
+        # v1.1.28: read-only health line per child bot — ON/OFF,
+        # users, messages, last message time. Back only.
+        return (bots_health_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bcast_history":
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
@@ -9268,6 +9411,34 @@ def register_master_handlers(app: Client):
                             return
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.28: schedule time edit -----------------------
+            if data.startswith("schedtime:"):
+                parts = data[len("schedtime:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        scheds = bot.get("schedules", []) or []
+                        idx = int(parts[1])
+                        if 0 <= idx < len(scheds):
+                            sched = scheds[idx]
+                            sess["mode"] = "sched_time"
+                            sess["bot_id"] = bot["id"]
+                            sess["sched_idx"] = idx
+                            await query.message.edit_text(
+                                f"⏰ **Schedule time badlo**\n\n"
+                                f"Abhi ka time: "
+                                f"`{sched.get('time', '?')}` (IST)\n"
+                                f"Message: "
+                                f"{(sched.get('text') or '')[:120]}\n\n"
+                                "Naya time bhejo — HH:MM format me "
+                                "(jaise 09:30). Message, repeat aur "
+                                "pause state waise hi rahenge.",
+                                reply_markup=InlineKeyboardMarkup(
+                                    [[_back_btn()]]),
+                            )
+                            return
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.24: "Abhi bhejo" — send one schedule now -----
             if data.startswith("schednow:"):
                 parts = data[len("schednow:"):].rsplit(":", 1)
@@ -9323,6 +9494,11 @@ def register_master_handlers(app: Client):
                 return
             if data.startswith("busers:"):
                 nav.push("botusers", bot_id=data[len("busers:"):])
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.28: per-bot groups list ----------------------
+            if data.startswith("bgroups:"):
+                nav.push("botgroups", bot_id=data[len("bgroups:"):])
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.13: per-bot users export (text file) -----------
@@ -9979,6 +10155,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_bots_overview":
                 nav.push("panel_bots_overview")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_health":
+                nav.push("panel_health")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_bcast_history":
@@ -10786,6 +10966,47 @@ def register_master_handlers(app: Client):
                     and isinstance(scheds[idx], dict) else "?")
             log_event(store, bot["id"],
                       f"schedule message badla: {when}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["sched_idx"] = None
+            listing = "\n".join(
+                f"• `{s.get('time')}` — {(s.get('text') or '')[:80]} "
+                f"({schedule_state_label(s)} · "
+                f"{schedule_repeat_label(s)})"
+                for s in scheds if isinstance(s, dict)
+            ) or "Koi schedule nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n⏰ **{bot['name']} — Schedules** "
+                f"({len(scheds)}/{MAX_SCHEDULES_PER_BOT}):\n{listing}",
+                reply_markup=schedules_kb(bot),
+            )
+            return
+        if mode == "sched_time":
+            # v1.1.28: change ONE schedule's HH:MM time. Only the
+            # time changes — message, last_sent, enabled and
+            # repeat stay untouched. Invalid time is rejected and
+            # the mode stays, so the owner can retry. The list
+            # re-renders after save.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            idx = sess.get("sched_idx")
+            if not bot or not isinstance(idx, int):
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = edit_bot_schedule_time(store, bot, idx, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            scheds = bot.get("schedules", []) or []
+            when = (scheds[idx].get("time", "?")
+                    if 0 <= idx < len(scheds)
+                    and isinstance(scheds[idx], dict) else "?")
+            log_event(store, bot["id"],
+                      f"schedule time badla: {when}")
             sess["mode"] = "idle"
             sess["bot_id"] = None
             sess["sched_idx"] = None

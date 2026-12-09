@@ -8408,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8716,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9874,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10311,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10740,7 +10740,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11349,7 +11349,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11774,7 +11774,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12320,7 +12320,7 @@ class TestV1126(unittest.TestCase):
 
     # -- (a) Health Bot template -------------------------------------
     def test_health_template_is_20th(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["health"]
         self.assertEqual(tpl["label"], "🏋️ Health Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12886,7 +12886,7 @@ class TestV1127(unittest.TestCase):
 
     # -- (a) Birthday Bot template -----------------------------------
     def test_birthday_template_is_21st(self):
-        self.assertEqual(len(bm.TEMPLATES), 21)
+        self.assertEqual(len(bm.TEMPLATES), 22)
         tpl = bm.TEMPLATES["birthday"]
         self.assertEqual(tpl["label"], "🎂 Birthday Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12968,43 +12968,50 @@ class TestV1127(unittest.TestCase):
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["birthday_wishes"], bm.BIRTHDAY_WISHES)
 
-    # -- (b) Stats — peak hour ---------------------------------------
-    def test_record_bot_message_ticks_hour_msgs(self):
+    # -- (b) Stats — peak hour (merged v1.1.28: hour_counts is now
+    # the single source of truth for both hour lines) --------------
+    def test_record_bot_message_ticks_hour_counts(self):
         for _ in range(3):
             bm.record_bot_message(self.bot, "hi", now=self.HOUR_20)
         bm.record_bot_message(self.bot, "hi", now=self.HOUR_09)
         self.assertEqual(self.bot["msg_count"], 4)
-        self.assertEqual(self.bot["hour_msgs"][20], 3)
-        self.assertEqual(self.bot["hour_msgs"][9], 1)
-        self.assertEqual(sum(self.bot["hour_msgs"]), 4)
+        self.assertEqual(self.bot["hour_counts"][20], 3)
+        self.assertEqual(self.bot["hour_counts"][9], 1)
+        self.assertEqual(sum(self.bot["hour_counts"]), 4)
+        # Peak hour reads the same buckets as busiest hour now.
         self.assertEqual(bm.peak_hour(self.bot), (20, 3))
+        self.assertEqual(bm.busiest_hour(self.bot), 20)
         self.assertEqual(bm.peak_hour_text(self.bot),
                          "Peak hour: 20:00–21:00 (3 msgs)")
+        # The merged field is gone — no second bucket list.
+        self.assertNotIn("hour_msgs", self.bot)
 
     def test_peak_hour_none_when_empty(self):
         self.assertIsNone(bm.peak_hour(self.bot))
         self.assertEqual(bm.peak_hour_text(self.bot), "")
 
     def test_peak_hour_ties_go_earliest(self):
-        self.bot["hour_msgs"][5] = 2
-        self.bot["hour_msgs"][9] = 2
-        self.bot["hour_msgs"][20] = 1
+        self.bot["hour_counts"][5] = 2
+        self.bot["hour_counts"][9] = 2
+        self.bot["hour_counts"][20] = 1
         self.assertEqual(bm.peak_hour(self.bot), (5, 2))
         self.assertEqual(bm.peak_hour_text(self.bot),
                          "Peak hour: 05:00–06:00 (2 msgs)")
 
     def test_peak_hour_last_hour_formats_24(self):
-        self.bot["hour_msgs"][23] = 4
+        self.bot["hour_counts"][23] = 4
         self.assertEqual(bm.peak_hour(self.bot), (23, 4))
         self.assertEqual(bm.peak_hour_text(self.bot),
                          "Peak hour: 23:00–24:00 (4 msgs)")
 
     def test_stats_screen_and_export_show_peak_hour(self):
-        self.bot["hour_msgs"][20] = 3
+        self.bot["hour_counts"][20] = 3
         text = bm.bot_detail_stats_text(self.bot)
         self.assertIn("Peak hour: 20:00–21:00 (3 msgs)", text)
+        self.assertIn("Sabse active hour: 20:00–20:59", text)
         export = bm.build_stats_export_text(self.bot)
         self.assertIn("Peak hour: 20:00–21:00 (3 msgs)", export)
+        self.assertIn("Sabse active hour: 20:00–20:59", export)
         # A fresh bot shows no peak line anywhere.
         fresh = _make_bot(self.store, owner=222)
         self.assertNotIn("Peak hour",
@@ -13012,43 +13019,68 @@ class TestV1127(unittest.TestCase):
         self.assertNotIn("Peak hour",
                          bm.build_stats_export_text(fresh))
 
-    def test_reset_stats_zeroes_hour_msgs(self):
+    def test_reset_stats_zeroes_hour_counts(self):
         self.bot["msg_count"] = 9
-        self.bot["hour_msgs"][20] = 5
-        self.bot["hour_msgs"][9] = 2
-        bm.reset_bot_stats(self.store, self.bot)
-        got = self.store.get_bot(self.bot["id"])
-        self.assertEqual(got["hour_msgs"], [0] * 24)
-        self.assertEqual(got["msg_count"], 0)
-        # hour_counts (the v1.1.17 buckets) are NOT reset — same
-        # precedent as daily_msgs.
         self.bot["hour_counts"][20] = 5
+        self.bot["hour_counts"][9] = 2
         bm.reset_bot_stats(self.store, self.bot)
         got = self.store.get_bot(self.bot["id"])
-        self.assertEqual(got["hour_counts"][20], 5)
+        self.assertEqual(got["hour_counts"], [0] * 24)
+        self.assertEqual(got["msg_count"], 0)
+        # v1.1.28 DELIBERATE change: hour_counts IS reset now (it
+        # was not before the merge) — the single canonical field
+        # resets both hour lines at once, so they agree.
+        self.assertNotIn("Peak hour",
+                         bm.bot_detail_stats_text(got))
+        self.assertNotIn("Sabse active hour",
+                         bm.bot_detail_stats_text(got))
 
-    def test_hour_msgs_backfill_and_roundtrip(self):
+    def test_hour_msgs_migrated_into_hour_counts_on_load(self):
+        # A v1.1.27 bot file still carrying hour_msgs: the old
+        # buckets merge element-wise (max per bucket) into
+        # hour_counts, and hour_msgs is dropped.
         with open(self.path, encoding="utf-8") as fh:
             data = json.load(fh)
         b = data["bots"][self.bot["id"]]
-        b.pop("hour_msgs", None)
+        b["hour_counts"] = [0] * 24
+        b["hour_counts"][20] = 2
+        b["hour_counts"][9] = 7
+        b["hour_msgs"] = [0] * 24
+        b["hour_msgs"][20] = 5
+        b["hour_msgs"][9] = 3
+        b["hour_msgs"][5] = 1
         with open(self.path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
         got = bm.Store(self.path).get_bot(self.bot["id"])
-        self.assertEqual(got["hour_msgs"], [0] * 24)
-        # Round-trip keeps real buckets.
-        self.bot["hour_msgs"][20] = 4
+        self.assertNotIn("hour_msgs", got)
+        self.assertEqual(got["hour_counts"][20], 5)
+        self.assertEqual(got["hour_counts"][9], 7)
+        self.assertEqual(got["hour_counts"][5], 1)
+        self.assertEqual(bm.peak_hour(got), (9, 7))
+        # A damaged hour_msgs is just dropped, hour_counts kept.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["hour_msgs"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertNotIn("hour_msgs", got)
+        self.assertEqual(got["hour_counts"][9], 7)
+
+    def test_hour_counts_roundtrip(self):
+        self.bot["hour_counts"][20] = 4
         raw = bm.export_data_bytes(self.store)
         ok, info = bm.import_data_bytes(self.store, raw)
         self.assertTrue(ok, info)
         got = self.store.get_bot(self.bot["id"])
-        self.assertEqual(got["hour_msgs"][20], 4)
+        self.assertEqual(got["hour_counts"][20], 4)
+        self.assertNotIn("hour_msgs", got)
 
-    def test_hour_msgs_damaged_reset_on_record(self):
-        self.bot["hour_msgs"] = "nope"
+    def test_hour_counts_damaged_reset_on_record(self):
+        self.bot["hour_counts"] = "nope"
         bm.record_bot_message(self.bot, "hi")
-        self.assertEqual(sum(self.bot["hour_msgs"]), 1)
-        self.assertEqual(max(self.bot["hour_msgs"]), 1)
+        self.assertEqual(sum(self.bot["hour_counts"]), 1)
+        self.assertEqual(max(self.bot["hour_counts"]), 1)
 
     # -- (c) Broadcast DM / Groups targets ---------------------------
     def test_bot_broadcast_recipients_dm_and_groups(self):
@@ -13541,6 +13573,311 @@ class TestV1127Flows(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("{name}", t)
             self.assertNotIn("{date}", t)
             self.assertNotIn("{time}", t)
+
+
+class TestV1128(unittest.TestCase):
+    """v1.1.28: Travel Bot template (22nd), hour-bucket merge
+    (hour_msgs → hour_counts), schedule time edit, per-bot groups
+    list, Owner Panel Bots health check."""
+
+    NOW_UTC = datetime(2026, 12, 9, 9, 21, tzinfo=timezone.utc)
+    HOUR_20 = datetime(2026, 12, 9, 14, 30, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Travel Bot template -----------------------------------
+    def test_travel_template_is_22nd(self):
+        self.assertEqual(len(bm.TEMPLATES), 22)
+        tpl = bm.TEMPLATES["travel"]
+        self.assertEqual(tpl["label"], "✈️ Travel Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"travel", "trip", "ghumo", "yatra"})
+        self.assertIn("/trip", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["travel_tips"]), 5)
+
+    def test_apply_travel_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "travel"))
+        self.assertEqual(self.bot["travel_tips"], bm.TRAVEL_TIPS)
+        self.assertEqual(self.bot["commands"]["/trip"]["text"],
+                         bm.TRAVEL_TIPS[0])
+        self.assertEqual(
+            self.bot["keywords"]["ghumo"],
+            "✈️ Ghumne ka plan hai? /trip likho — ek travel tip milegi!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_travel_tips(self):
+        bm.apply_template(self.bot, "travel")
+        self.assertEqual(len(self.bot["travel_tips"]), 5)
+        bm.apply_template(self.bot, "birthday")
+        self.assertEqual(self.bot["travel_tips"], [])
+        self.assertEqual(len(self.bot["birthday_wishes"]), 5)
+
+    def test_trip_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "travel")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/trip", 555)["text"],
+            bm.TRAVEL_TIPS[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/trip", 555)["text"],
+            bm.TRAVEL_TIPS[1])
+        # Wraps around after the 5th tip.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/trip", 555)["text"],
+            bm.TRAVEL_TIPS[0])
+
+    def test_trip_falls_through_without_list(self):
+        self.bot["commands"]["/trip"] = {
+            "text": "Fixed tip yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/trip", 555)
+        self.assertEqual(r["text"], "Fixed tip yahan")
+
+    def test_trip_keywords_route(self):
+        bm.apply_template(self.bot, "travel")
+        r = bm.route_child_message(self.bot, "travel karna hai", 555)
+        self.assertIn("/trip", r["text"])
+        r = bm.route_child_message(self.bot, "yatra", 555)
+        self.assertIn("/trip", r["text"])
+
+    def test_travel_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("travel_tips", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["travel_tips"], [])
+        # A damaged travel_tips value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["travel_tips"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["travel_tips"], [])
+
+    def test_travel_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "travel")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["travel_tips"], bm.TRAVEL_TIPS)
+
+    # -- (b) Hour merge — both lines read the one field ------------
+    def test_both_hour_lines_agree_and_reset_together(self):
+        for _ in range(3):
+            bm.record_bot_message(self.bot, "hi", now=self.HOUR_20)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Sabse active hour: 20:00–20:59", text)
+        self.assertIn("Peak hour: 20:00–21:00 (3 msgs)", text)
+        # One reset clears both lines at once.
+        bm.reset_bot_stats(self.store, self.bot)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["hour_counts"], [0] * 24)
+        self.assertNotIn("Sabse active hour",
+                         bm.bot_detail_stats_text(got))
+        self.assertNotIn("Peak hour",
+                         bm.bot_detail_stats_text(got))
+
+    # -- (c) Schedule time edit ------------------------------------
+    def test_edit_schedule_time_ok_and_validation(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah!")
+        ok, info = bm.edit_bot_schedule_time(
+            self.store, self.bot, 0, "18:45")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["schedules"][0]["time"], "18:45")
+        # Invalid times are rejected, time untouched.
+        for bad in ("9:30", "25:00", "09:60", "ab:cd", "", "  "):
+            ok, _ = bm.edit_bot_schedule_time(
+                self.store, self.bot, 0, bad)
+            self.assertFalse(ok, bad)
+        self.assertEqual(self.bot["schedules"][0]["time"], "18:45")
+        # Bad index rejected.
+        ok, _ = bm.edit_bot_schedule_time(self.store, self.bot, 5, "10:00")
+        self.assertFalse(ok)
+
+    def test_edit_time_keeps_text_last_sent_enabled_repeat(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Purana")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        bm.toggle_bot_schedule(self.store, self.bot, 0)  # pause
+        self.bot["schedules"][0]["last_sent"] = "2026-12-09"
+        ok, _ = bm.edit_bot_schedule_time(self.store, self.bot, 0, "20:00")
+        self.assertTrue(ok)
+        sched = self.bot["schedules"][0]
+        self.assertEqual(sched["time"], "20:00")
+        self.assertEqual(sched["text"], "Purana")
+        self.assertEqual(sched["last_sent"], "2026-12-09")
+        self.assertFalse(sched["enabled"])
+        self.assertEqual(sched["repeat"], "weekdays")
+
+    def test_schedules_kb_has_time_button(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        cbs = _kb_callbacks(bm.schedules_kb(self.bot))
+        self.assertIn(f"schedtime:{self.bot['id']}:0", cbs)
+        # The edit button is still there too.
+        self.assertIn(f"schededit:{self.bot['id']}:0", cbs)
+
+    # -- (d) Per-bot groups list ------------------------------------
+    def test_bot_groups_text_empty(self):
+        text = bm.bot_groups_text(self.bot)
+        self.assertIn("Total groups: 0", text)
+        self.assertIn("Abhi koi group nahi hai 🙂", text)
+
+    def test_bot_groups_text_newest_first(self):
+        bm.record_bot_group(self.bot, -1001)
+        bm.record_bot_group(self.bot, -1002)
+        bm.record_bot_group(self.bot, -1003)
+        text = bm.bot_groups_text(self.bot)
+        self.assertIn("Total groups: 3", text)
+        # Newest first: -1003 before -1002 before -1001.
+        self.assertLess(text.index("-1003"), text.index("-1002"))
+        self.assertLess(text.index("-1002"), text.index("-1001"))
+
+    def test_manage_kb_has_groups_button(self):
+        cbs = _kb_callbacks(bm.manage_kb(self.bot))
+        self.assertIn(f"bgroups:{self.bot['id']}", cbs)
+
+    def test_botgroups_screen(self):
+        bm.record_bot_group(self.bot, -100123)
+        nav = bm.NavStack()
+        nav.push("botgroups", bot_id=self.bot["id"])
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Total groups: 1", text)
+        self.assertIn("-100123", text)
+        # Back only — no action buttons on this screen.
+        self.assertEqual(_kb_callbacks(kb), ["back"])
+
+    # -- (e) Owner Panel Bots health check --------------------------
+    def test_bots_health_text(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_message(self.bot, "hi", now=self.HOUR_20)
+        second = _make_bot(self.store, owner=111)
+        second["name"] = "Dusra Bot"
+        second["on"] = False
+        self.store.set_bot(second)
+        text = bm.bots_health_text(self.store)
+        self.assertIn("Total bots: 2", text)
+        self.assertIn("🟢 Test Bot", text)
+        self.assertIn("Users: 1", text)
+        self.assertIn("Messages: 1", text)
+        self.assertIn("Last msg: 20:00, 09 Dec", text)
+        self.assertIn("🔴 Dusra Bot", text)
+        self.assertIn("Last msg: —", text)
+
+    def test_bots_health_text_empty(self):
+        store, _ = _make_store()
+        text = bm.bots_health_text(store)
+        self.assertIn("Total bots: 0", text)
+        self.assertIn("Abhi koi bot nahi hai.", text)
+
+    def test_bots_health_text_caps_at_50(self):
+        for i in range(51):
+            b = _make_bot(self.store, owner=1000 + i)
+            b["name"] = f"Bot{i}"
+            self.store.set_bot(b)
+        text = bm.bots_health_text(self.store)
+        self.assertIn("...aur 2 bots", text)
+        self.assertNotIn("Bot50", text)
+
+    def test_panel_kb_has_health_button(self):
+        cbs = _kb_callbacks(bm.panel_kb(self.store))
+        self.assertIn("panel_health", cbs)
+
+    def test_panel_health_screen(self):
+        nav = bm.NavStack()
+        nav.push("panel_health")
+        text, kb = bm.screen_for(self.store, nav, 7966027018)
+        self.assertIn("Bots health check", text)
+        self.assertIn("Test Bot", text)
+        self.assertEqual(_kb_callbacks(kb), ["back"])
+
+
+class TestV1128ScheduleTimeFlow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.28 (c): the ⏰ button per schedule opens the time edit —
+    a bad time is rejected (mode stays), a good one saves, only the
+    time changes, list re-renders."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.add_bot_schedule(self.store, self.bot,
+                            "09:30", "Purana message")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        self.store.set_bot(self.bot)
+
+    async def test_schedule_time_flow(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"sched:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"schedtime:{self.bot['id']}:0", cbs)
+            # Tap ⏰ — time prompt shows the current time + message.
+            q2 = await h.callback(f"schedtime:{self.bot['id']}:0")
+            self.assertEqual(h.sess()["mode"], "sched_time")
+            self.assertEqual(h.sess()["sched_idx"], 0)
+            self.assertIn("09:30", q2.message.edited[-1][0])
+            self.assertIn("Purana message", q2.message.edited[-1][0])
+            # A bad time is rejected, mode stays for a retry.
+            msg = await h.text("25:00")
+            self.assertTrue(any("Time galat hai" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "sched_time")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["time"], "09:30")
+            # A good time saves and the list re-renders.
+            msg2 = await h.text("18:45")
+            self.assertTrue(any("Schedule time badal gaya" in t
+                                for t, _ in msg2.replied))
+            self.assertEqual(h.sess()["mode"], "idle")
+            sched = self.store.get_bot(self.bot["id"])["schedules"][0]
+            self.assertEqual(sched["time"], "18:45")
+            self.assertEqual(sched["text"], "Purana message")
+            self.assertEqual(sched["repeat"], "weekdays")
+
+
+class TestV1128GroupsAndHealthFlow(unittest.IsolatedAsyncioTestCase):
+    """v1.1.28 (d)+(e): the 👥 Groups button opens the read-only
+    groups screen, and the Owner Panel 🏥 button opens the health
+    check — both through the real callback dispatch."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.record_bot_group(self.bot, -100123)
+        bm.record_bot_group(self.bot, -100456)
+        self.store.set_bot(self.bot)
+
+    async def test_groups_screen_flow(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"bot:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"bgroups:{self.bot['id']}", cbs)
+            q2 = await h.callback(f"bgroups:{self.bot['id']}")
+            text2 = q2.message.edited[-1][0]
+            self.assertIn("Total groups: 2", text2)
+            self.assertIn("-100456", text2)
+            self.assertIn("-100123", text2)
+
+    async def test_health_screen_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback("panel")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_health", cbs)
+            q2 = await h.callback("panel_health")
+            text2 = q2.message.edited[-1][0]
+            self.assertIn("Bots health check", text2)
+            self.assertIn("🟢 Test Bot", text2)
 
 
 if __name__ == "__main__":
