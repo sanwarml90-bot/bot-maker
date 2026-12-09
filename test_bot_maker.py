@@ -8408,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8716,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9874,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10311,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10479,6 +10479,7 @@ class TestV1122(unittest.TestCase):
         src["first_greeting"] = False
         src["new_user_alert"] = False
         src["daily_ai_limit"] = 25
+        src["ai_short"] = True
         # Never-copied: identity, stats, schedules, key, favourite, note.
         src["msg_count"] = 42
         src["cmd_count"] = 7
@@ -10740,7 +10741,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11349,7 +11350,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11774,7 +11775,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12329,7 +12330,7 @@ class TestV1126(unittest.TestCase):
 
     # -- (a) Health Bot template -------------------------------------
     def test_health_template_is_20th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["health"]
         self.assertEqual(tpl["label"], "🏋️ Health Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12897,7 +12898,7 @@ class TestV1127(unittest.TestCase):
 
     # -- (a) Birthday Bot template -----------------------------------
     def test_birthday_template_is_21st(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["birthday"]
         self.assertEqual(tpl["label"], "🎂 Birthday Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13601,7 +13602,7 @@ class TestV1128(unittest.TestCase):
 
     # -- (a) Travel Bot template -----------------------------------
     def test_travel_template_is_22nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["travel"]
         self.assertEqual(tpl["label"], "✈️ Travel Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13905,7 +13906,7 @@ class TestV1129(unittest.TestCase):
 
     # -- (a) Cricket Bot template ----------------------------------
     def test_cricket_template_is_23rd(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["cricket"]
         self.assertEqual(tpl["label"], "🏏 Cricket Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14291,10 +14292,10 @@ class TestV1130(unittest.TestCase):
 
     # -- (a) Movie Bot template ----------------------------------
     def test_movie_template_is_24th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         # "shopping" is last now (v1.1.36), "horoscope"
         # second-last, "finance" third-last — movie sits just before tech.
-        self.assertEqual(list(bm.TEMPLATES)[-7], "movie")
+        self.assertEqual(list(bm.TEMPLATES)[-8], "movie")
         tpl = bm.TEMPLATES["movie"]
         self.assertEqual(tpl["label"], "🎬 Movie Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14688,10 +14689,10 @@ class TestV1131(unittest.TestCase):
 
     # -- (a) Tech Bot template -----------------------------------
     def test_tech_template_is_25th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         # "shopping" is last now (v1.1.36), "horoscope"
         # second-last — tech sits just before finance.
-        self.assertEqual(list(bm.TEMPLATES)[-6], "tech")
+        self.assertEqual(list(bm.TEMPLATES)[-7], "tech")
         tpl = bm.TEMPLATES["tech"]
         self.assertEqual(tpl["label"], "💻 Tech Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15242,7 +15243,7 @@ class TestV1132(unittest.TestCase):
     # -- (a) /motivate rotation ------------------------------------
     def test_motivation_template_has_lines(self):
         # (v1.1.35) Horoscope Bot added — the count is now 27.
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         tpl = bm.TEMPLATES["motivation"]
         self.assertEqual(tpl["label"], "💪 Motivation Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15552,9 +15553,9 @@ class TestV1133(unittest.TestCase):
 
     # -- (a) Finance Bot template ----------------------------------
     def test_finance_template_is_26th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
+        self.assertEqual(len(bm.TEMPLATES), 31)
         # "shopping" is last now (v1.1.36) — finance sits just before horoscope.
-        self.assertEqual(list(bm.TEMPLATES)[-5], "finance")
+        self.assertEqual(list(bm.TEMPLATES)[-6], "finance")
         tpl = bm.TEMPLATES["finance"]
         self.assertEqual(tpl["label"], "💰 Finance Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15592,7 +15593,7 @@ class TestV1133(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:finance", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         30)
+                         31)
 
     # -- (b) Stats pichle 7 din total -------------------------------
     def test_msgs_last_7d_total_sums_history(self):
@@ -16313,8 +16314,8 @@ class TestV1135(unittest.TestCase):
 
     # -- (c) Horoscope Bot template (27th) -------------------------
     def test_horoscope_template_is_27th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
-        self.assertEqual(list(bm.TEMPLATES)[-4], "horoscope")
+        self.assertEqual(len(bm.TEMPLATES), 31)
+        self.assertEqual(list(bm.TEMPLATES)[-5], "horoscope")
         tpl = bm.TEMPLATES["horoscope"]
         self.assertEqual(tpl["label"], "🔮 Horoscope Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -16355,7 +16356,7 @@ class TestV1135(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:horoscope", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         30)
+                         31)
 
     # -- (d) Stats quietest day ------------------------------------
     def test_quietest_msg_day_lowest_with_ties_earliest(self):
@@ -16539,8 +16540,8 @@ class TestV1136(unittest.TestCase):
 
     # -- (a) Shopping Bot template (28th) ---------------------------
     def test_shopping_template_is_28th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
-        self.assertEqual(list(bm.TEMPLATES)[-3], "shopping")
+        self.assertEqual(len(bm.TEMPLATES), 31)
+        self.assertEqual(list(bm.TEMPLATES)[-4], "shopping")
         tpl = bm.TEMPLATES["shopping"]
         self.assertEqual(tpl["label"], "🛍️ Shopping Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -16604,7 +16605,7 @@ class TestV1136(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:shopping", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         30)
+                         31)
 
     def test_offers_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17007,8 +17008,8 @@ class TestV1137(unittest.TestCase):
 
     # -- (a) Weather Bot template (29th) ---------------------------
     def test_weather_template_is_29th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
-        self.assertEqual(list(bm.TEMPLATES)[-2], "weather")
+        self.assertEqual(len(bm.TEMPLATES), 31)
+        self.assertEqual(list(bm.TEMPLATES)[-3], "weather")
         tpl = bm.TEMPLATES["weather"]
         self.assertEqual(tpl["label"], "🌤️ Weather Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -17076,7 +17077,7 @@ class TestV1137(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:weather", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         30)
+                         31)
 
     def test_weather_tips_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17545,8 +17546,8 @@ class TestV1138(unittest.TestCase):
 
     # -- (a') Bhakti Bot template (30th) ---------------------------
     def test_bhakti_template_is_30th(self):
-        self.assertEqual(len(bm.TEMPLATES), 30)
-        self.assertEqual(list(bm.TEMPLATES)[-1], "bhakti")
+        self.assertEqual(len(bm.TEMPLATES), 31)
+        self.assertEqual(list(bm.TEMPLATES)[-2], "bhakti")
         tpl = bm.TEMPLATES["bhakti"]
         self.assertEqual(tpl["label"], "🙏 Bhakti Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -17616,7 +17617,7 @@ class TestV1138(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:bhakti", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         30)
+                         31)
 
     def test_bhajan_lines_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17992,6 +17993,503 @@ class TestV1138Flows(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Saare AI models", text)
             self.assertIn("Test Bot — Auto (default) (AI ON)", text)
             self.assertIn("panel_aimodels",
+                          _kb_callbacks(bm.panel_kb(self.store)))
+
+
+class TestV1139(unittest.TestCase):
+    """v1.1.39: Sports Bot template (31st), per-bot AI short-replies
+    toggle, export-this-bot (single-bot JSON), schedule start date,
+    Owner Panel Storage info.
+
+    NOTE on the brief — one of the five briefed items already
+    existed in code and was verified before building, so it was
+    NOT rebuilt (substitute below, same kind):
+    - Stats "Aaj ke messages": the Stats screen already shows
+      "Aaj: N msgs" (v1.1.10 — daily_msgs_today) and the stats
+      export already has "Messages today: N" (v1.1.14) — the exact
+      line, on the exact screen and in the exact file the brief
+      asked for. Replaced by schedule "start date" (shuru ki
+      tareekh): a schedule only fires on/after its start date.
+    - The briefed Sports Bot is NOT a rebuild of the Cricket Bot
+      (v1.1.29): cricket alone was already covered (keywords
+      cricket/score/match/khel + /cricket), but football was not
+      covered by any template and /match is a new command mixing
+      both games — the shared keywords are fine because templates
+      are a per-bot choice. Documented in the template comment.
+    - The briefed "AI screen" for the short-replies toggle does not
+      exist as a separate screen: AI settings live on the bot
+      detail (manage) screen next to the other AI toggles, so the
+      toggle button lives there (same pattern as AI ON/OFF).
+    - The briefed single-bot export needed NO import change: the
+      file is {"bots": {id: bot}, "users": {owner: ...}} — the
+      exact shape import_data_bytes already accepts — verified by
+      a round-trip test below."""
+
+    # Wed 2026-12-09 20:56 IST = 15:26 UTC (cycle 35 run time).
+    NOW_UTC = datetime(2026, 12, 9, 15, 26, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Sports Bot template (31st) ---------------------------
+    def test_sports_template_is_31st(self):
+        self.assertEqual(len(bm.TEMPLATES), 31)
+        self.assertEqual(list(bm.TEMPLATES)[-1], "sports")
+        tpl = bm.TEMPLATES["sports"]
+        self.assertEqual(tpl["label"], "⚽ Sports Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"cricket", "football", "khel", "match"})
+        self.assertEqual(
+            set(tpl["patch"]["commands"]),
+            {"/start", "/help", "/match", "/about"})
+        # First line = the /match command text AND the line the
+        # welcome mentions (warm-up tip).
+        self.assertEqual(
+            tpl["patch"]["commands"]["/match"]["text"],
+            bm.SPORTS_LINES[0])
+        self.assertIn("warm-up", tpl["patch"]["welcome"])
+        self.assertIn("warm-up", bm.SPORTS_LINES[0])
+        self.assertEqual(len(bm.SPORTS_LINES), 5)
+        self.assertEqual(tpl["patch"]["sports_lines"], bm.SPORTS_LINES)
+
+    def test_apply_sports_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "sports"))
+        self.assertIn("sports", self.bot["welcome"].lower())
+        self.assertIn("warm-up",
+                      self.bot["commands"]["/match"]["text"])
+        self.assertEqual(
+            self.bot["keywords"]["football"],
+            "⚽ Football ki baat hai? /match likho — aaj ka sports line milega!")
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertEqual(self.bot["sports_lines"], bm.SPORTS_LINES)
+        # Re-templating replaces the commands and clears the list
+        # (no /match on the Bhakti Bot).
+        bm.apply_template(self.bot, "bhakti")
+        self.assertNotIn("/match", self.bot["commands"])
+        self.assertEqual(self.bot["sports_lines"], [])
+
+    def test_match_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "sports")
+        self.bot["msg_count"] = 0
+        r = bm.route_child_message(self.bot, "/match", 999)
+        self.assertEqual(r["text"], bm.SPORTS_LINES[0])
+        self.bot["msg_count"] = 1
+        r = bm.route_child_message(self.bot, "/match", 999)
+        self.assertEqual(r["text"], bm.SPORTS_LINES[1])
+        self.bot["msg_count"] = 5
+        r = bm.route_child_message(self.bot, "/match", 999)
+        self.assertEqual(r["text"], bm.SPORTS_LINES[0])
+        # No sports list → the fixed /match command text answers.
+        self.bot["sports_lines"] = []
+        r = bm.route_child_message(self.bot, "/match", 999)
+        self.assertIn("warm-up", r["text"])
+
+    def test_sports_lines_sanitize_backfill(self):
+        old = dict(self.bot)
+        old["sports_lines"] = "not a list"
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["sports_lines"], [])
+        old["sports_lines"] = ["  ", "ok", 7, None, "fine  "]
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["sports_lines"], ["ok", "fine  "])
+
+    # -- (b) AI short-replies toggle ------------------------------
+    def test_ai_short_default_off(self):
+        self.assertFalse(bm.is_ai_short(self.bot))
+        self.assertEqual(bm.ai_short_instruction(self.bot), "")
+        self.assertNotIn("chhota",
+                         bm.child_ai_system_prompt(self.bot))
+
+    def test_ai_short_on_appends_instruction(self):
+        bm.set_bot_ai_short(self.store, self.bot, True)
+        self.assertTrue(bm.is_ai_short(self.bot))
+        prompt = bm.child_ai_system_prompt(self.bot)
+        self.assertIn("Jawab hamesha chhota rakho (1-2 lines me).",
+                      prompt)
+        # Toggle back off — the prompt is byte-identical to before.
+        bm.set_bot_ai_short(self.store, self.bot, False)
+        self.assertFalse(bm.is_ai_short(self.bot))
+        self.assertNotIn("chhota",
+                         bm.child_ai_system_prompt(self.bot))
+
+    def test_ai_short_with_lang_tone_and_custom_prompt(self):
+        bm.set_bot_ai_lang(self.store, self.bot, "hindi")
+        bm.set_bot_ai_tone(self.store, self.bot, "funny")
+        bm.set_bot_ai_system_prompt(self.store, self.bot,
+                                    "Tum ek sports expert ho.")
+        bm.set_bot_ai_short(self.store, self.bot, True)
+        prompt = bm.child_ai_system_prompt(self.bot)
+        self.assertIn("Tum ek sports expert ho.", prompt)
+        self.assertIn("chhota rakho", prompt)
+        # Language + tone instructions still appended too.
+        self.assertIn("Hindi", prompt)
+        self.assertIn("funny", prompt.lower())
+
+    def test_ai_short_backfill_damaged(self):
+        old = dict(self.bot)
+        old["ai_short"] = "yes"
+        bm._normalize_bot_fields(old)
+        self.assertFalse(old["ai_short"])
+        old["ai_short"] = 1
+        bm._normalize_bot_fields(old)
+        self.assertFalse(old["ai_short"])
+
+    def test_ai_short_roundtrips_export_import(self):
+        bm.set_bot_ai_short(self.store, self.bot, True)
+        raw = bm.export_data_bytes(self.store)
+        store2, _ = _make_store()
+        ok, _msg = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok)
+        self.assertTrue(bm.is_ai_short(
+            store2.get_bot(self.bot["id"])))
+
+    def test_ai_short_in_clone_and_settings_export(self):
+        bm.set_bot_ai_short(self.store, self.bot, True)
+        target = _make_bot(self.store, owner=111)
+        bm.copy_bot_settings(self.store, target, self.bot)
+        self.assertTrue(bm.is_ai_short(target))
+        self.assertIn("Chhote jawab: ON",
+                      bm.build_settings_export_text(self.bot))
+        bm.set_bot_ai_short(self.store, self.bot, False)
+        self.assertIn("Chhote jawab: OFF",
+                      bm.build_settings_export_text(self.bot))
+
+    # -- (c) Export this bot (single-bot JSON) ---------------------
+    def test_single_bot_export_shape(self):
+        raw = bm.export_single_bot_bytes(self.store, self.bot)
+        data = json.loads(raw.decode("utf-8"))
+        self.assertEqual(set(data["bots"]), {self.bot["id"]})
+        self.assertEqual(data["bots"][self.bot["id"]]["name"],
+                         "Test Bot")
+        self.assertEqual(data["bots"][self.bot["id"]]["token"],
+                         "TOKEN-x")
+        self.assertEqual(data["users"],
+                         {"111": {"bots": [self.bot["id"]]}})
+        caption = bm.export_single_bot_caption(self.bot, 2048)
+        self.assertIn("Test Bot", caption)
+        self.assertIn("2.0 KB", caption)
+        self.assertIn("replace", caption)
+
+    def test_single_bot_export_imports_unchanged(self):
+        # A second bot in the store must NOT leak into the file.
+        other = _make_bot(self.store, owner=222)
+        raw = bm.export_single_bot_bytes(self.store, self.bot)
+        data = json.loads(raw.decode("utf-8"))
+        self.assertNotIn(other["id"], data["bots"])
+        # The file imports with NO import change — the existing
+        # import path accepts the bots-dict + users-dict shape.
+        store2, _ = _make_store()
+        ok, msg = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, msg)
+        got = store2.get_bot(self.bot["id"])
+        self.assertIsNotNone(got)
+        self.assertEqual(got["name"], "Test Bot")
+        self.assertEqual(got["token"], "TOKEN-x")
+        self.assertIsNone(store2.get_bot(other["id"]))
+
+    # -- (d') Schedule start date (substitute for "Aaj: N msgs") --
+    def test_aaj_msgs_already_exists_note(self):
+        # The briefed "Aaj ke messages" stat already exists — this
+        # pins it so a later cycle does not rebuild it: the Stats
+        # screen shows "Aaj: N msgs" (v1.1.10) and the stats export
+        # has "Messages today: N" (v1.1.14).
+        self.bot["daily_msgs"] = {"date": "2026-12-09", "count": 7}
+        self.assertEqual(bm.daily_msgs_today(self.bot, now=self.NOW_UTC),
+                         7)
+        text = bm.build_stats_export_text(self.bot)
+        self.assertIn("Messages today: 7", text)
+
+    def test_parse_schedule_date(self):
+        self.assertEqual(bm.parse_schedule_date("2026-12-15"),
+                         "2026-12-15")
+        self.assertEqual(bm.parse_schedule_date(" 2026-12-15 "),
+                         "2026-12-15")
+        self.assertIsNone(bm.parse_schedule_date("2026-02-30"))
+        self.assertIsNone(bm.parse_schedule_date("15-12-2026"))
+        self.assertIsNone(bm.parse_schedule_date("2026-13-01"))
+        self.assertIsNone(bm.parse_schedule_date(""))
+        self.assertIsNone(bm.parse_schedule_date("kal"))
+        self.assertIsNone(bm.parse_schedule_date(None))
+
+    def test_schedule_start_due(self):
+        # Wed 2026-12-09 20:56 IST.
+        now_ist = self.NOW_UTC.astimezone(bm.IST)
+        self.assertTrue(bm.schedule_start_due({}, now_ist))
+        self.assertTrue(bm.schedule_start_due(
+            {"start_date": None}, now_ist))
+        self.assertTrue(bm.schedule_start_due(
+            {"start_date": "2026-12-09"}, now_ist))
+        self.assertTrue(bm.schedule_start_due(
+            {"start_date": "2026-12-01"}, now_ist))
+        self.assertFalse(bm.schedule_start_due(
+            {"start_date": "2026-12-10"}, now_ist))
+        self.assertFalse(bm.schedule_start_due(
+            {"start_date": "2027-01-01"}, now_ist))
+        # A damaged start date never blocks — behaves as unset.
+        self.assertTrue(bm.schedule_start_due(
+            {"start_date": "garbage"}, now_ist))
+
+    def test_set_bot_schedule_start_date(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        ok, info = bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-15")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["schedules"][0]["start_date"],
+                         "2026-12-15")
+        self.assertIn("15 Dec 2026", info)
+        # Only the start date changed — time/text untouched.
+        self.assertEqual(self.bot["schedules"][0]["time"], "09:30")
+        self.assertEqual(self.bot["schedules"][0]["text"], "Hi!")
+        # Clear it again.
+        ok, info = bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "clear")
+        self.assertTrue(ok)
+        self.assertIsNone(self.bot["schedules"][0]["start_date"])
+        # Invalid date is rejected and the value is untouched.
+        ok, info = bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "kal")
+        self.assertFalse(ok)
+        self.assertIn("YYYY-MM-DD", info)
+        self.assertIsNone(self.bot["schedules"][0]["start_date"])
+        ok, _ = bm.set_bot_schedule_start_date(
+            self.store, self.bot, 9, "2026-12-15")
+        self.assertFalse(ok)
+
+    def test_due_schedules_skips_future_start(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-20")
+        # Wed 2026-12-09 09:30 IST = 04:00 UTC — the time matches,
+        # but the start date is 11 days away.
+        when = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+        self.assertEqual(bm.due_schedules(self.store, when), [])
+        # Start date reached → due again.
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-09")
+        due = bm.due_schedules(self.store, when)
+        self.assertEqual(len(due), 1)
+        self.assertEqual(due[0][1]["text"], "Hi!")
+
+    def test_next_schedule_run_respects_start_date(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-20")
+        sched = self.bot["schedules"][0]
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 9, 4, 0,
+                                tzinfo=timezone.utc))
+        self.assertIsNotNone(nxt)
+        self.assertEqual((nxt.day, nxt.hour, nxt.minute),
+                         (20, 9, 30))
+        # No start date → tomorrow (09:30 IST already passed at
+        # exactly 09:30 IST — cand <= now rolls to the next day).
+        sched["start_date"] = None
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 9, 4, 0,
+                                tzinfo=timezone.utc))
+        self.assertEqual((nxt.day, nxt.hour, nxt.minute),
+                         (10, 9, 30))
+
+    def test_schedule_line_shows_start_date(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        sched = self.bot["schedules"][0]
+        self.assertNotIn("Shuru:", bm.schedule_line_text(sched))
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-15")
+        self.assertIn("Shuru: 15 Dec 2026",
+                      bm.schedule_line_text(sched))
+        # Settings export lists the start date too.
+        self.assertIn("[Shuru: 15 Dec 2026]",
+                      bm.build_settings_export_text(self.bot))
+
+    def test_duplicate_copies_start_date(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-15")
+        ok, _ = bm.duplicate_bot_schedule(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        self.assertEqual(
+            self.bot["schedules"][1]["start_date"], "2026-12-15")
+        # ...but last_sent_at / sent_count still start fresh.
+        self.assertIsNone(self.bot["schedules"][1]["last_sent_at"])
+        self.assertEqual(self.bot["schedules"][1]["sent_count"], 0)
+
+    def test_start_date_backfill_damaged(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        sched = self.bot["schedules"][0]
+        sched["start_date"] = "garbage"
+        bm._normalize_bot_fields(self.bot)
+        self.assertIsNone(sched["start_date"])
+        sched["start_date"] = "2026-12-15"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(sched["start_date"], "2026-12-15")
+
+    # -- (e) Owner Panel Storage info ------------------------------
+    def test_storage_info_text(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        self.store.set_bot(self.bot)
+        text = bm.storage_info_text(self.store)
+        self.assertIn("Storage info", text)
+        self.assertIn("Total bots: 1", text)
+        self.assertIn("Total users: 2", text)
+        self.assertIn("Total schedules: 1", text)
+        # The store file was saved by set_bot, so a real size shows.
+        self.assertRegex(text, r"Data file: [\d.]+ KB")
+
+    def test_storage_info_missing_file_shows_dash(self):
+        # A store that was never saved has no data.json file yet —
+        # the size must read "—", never crash.
+        store, _ = _make_store()
+        text = bm.storage_info_text(store)
+        self.assertIn("Data file: —", text)
+        self.assertIn("Total bots: 0", text)
+        self.assertIn("Total users: 0", text)
+        self.assertIn("Total schedules: 0", text)
+
+
+class TestV1139Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.39 flows: the ai_short toggle on the manage screen,
+    single-bot export (owner only), the start-date button + text
+    flow (set / clear / invalid), the 60s loop skipping a
+    future-dated schedule, and the Owner Panel Storage screen."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Priya")
+        bm.record_bot_group(self.bot, -100)
+        bm.add_bot_schedule(self.store, self.bot,
+                            "09:30", "Good morning!")
+        self.store.set_bot(self.bot)
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+
+    # -- (b) ai_short toggle flow ----------------------------------
+    async def test_aishort_toggle_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aishort:{self.bot['id']}")
+            self.assertTrue(bm.is_ai_short(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in
+                      q.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertIn("✂️ Chhote jawab: ON ✅", labels)
+            q = await h.callback(f"aishort:{self.bot['id']}")
+            self.assertFalse(bm.is_ai_short(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in
+                      q.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertIn("✂️ Chhote jawab: OFF", labels)
+
+    # -- (c) single-bot export flow --------------------------------
+    async def test_botexp_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback(f"botexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            raw, caption = q.message.documents[0]
+            self.assertIn("Test Bot", caption)
+            self.assertIn("KB", caption)
+            data = json.loads(raw.getvalue().decode("utf-8"))
+            self.assertEqual(set(data["bots"]), {self.bot["id"]})
+            self.assertEqual(data["users"],
+                             {str(self.OWNER): {"bots": [self.bot["id"]]}})
+
+    async def test_botexp_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"botexp:{self.bot['id']}")
+            self.assertEqual(q.message.documents, [])
+
+    # -- (d') start-date button + text flow ------------------------
+    async def test_scheddate_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = await h.callback(f"scheddate:{self.bot['id']}:0")
+            self.assertEqual(h.sess()["mode"], "sched_date")
+            self.assertIn("shuru tareekh",
+                          q.message.edited[-1][0].lower())
+            msg = await h.text("2026-12-20")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["start_date"], "2026-12-20")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertTrue(any("Shuru tareekh set" in t
+                                for t, _ in msg.replied))
+            # The list button now shows the set date.
+            labels = [b.text for _, kb in msg.replied
+                      for row in kb.inline_keyboard for b in row]
+            self.assertTrue(any("20 Dec 2026" in l for l in labels))
+            # Clear it again with "clear".
+            await h.callback(f"scheddate:{self.bot['id']}:0")
+            msg = await h.text("clear")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["start_date"])
+            self.assertTrue(any("hata di" in t
+                                for t, _ in msg.replied))
+
+    async def test_scheddate_invalid_stays_in_mode(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            await h.callback(f"scheddate:{self.bot['id']}:0")
+            msg = await h.text("kal se")
+            self.assertEqual(h.sess()["mode"], "sched_date")
+            self.assertTrue(any("Tareekh galat hai" in t
+                                for t, _ in msg.replied))
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["start_date"])
+
+    # -- (d') 60s loop skips a future-dated schedule ---------------
+    async def test_tick_skips_future_start_schedule(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-20")
+        when = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 0)
+        self.assertEqual(sent_to, [])
+        # Start date reached → the same tick sends.
+        bm.set_bot_schedule_start_date(
+            self.store, self.bot, 0, "2026-12-09")
+        n = await bm.run_schedule_tick(self.store, when)
+        self.assertEqual(n, 1)
+        self.assertEqual(len(sent_to), 3)
+
+    # -- (e) Owner Panel Storage info flow -------------------------
+    async def test_panel_storage_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback("panel_storage")
+            text = q.message.edited[-1][0]
+            self.assertIn("Storage info", text)
+            self.assertIn("Total bots: 1", text)
+            self.assertIn("Total users: 2", text)
+            self.assertIn("Total schedules: 1", text)
+            self.assertIn("panel_storage",
                           _kb_callbacks(bm.panel_kb(self.store)))
 
 

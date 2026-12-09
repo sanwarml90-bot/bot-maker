@@ -1,7 +1,81 @@
-# Bot Creater v1.1.38 🤖
+# Bot Creater v1.1.39 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.39 — Sports Bot template, per-bot AI chhote jawab toggle, is bot ko export karo, schedule shuru tareekh, Owner Panel Storage info (2026-12-09)
+
+Cycle 35 of the 30-min improvement loop.
+
+- **⚽ Sports Bot template (31st)** — New Bot picker me 31st
+  template: fixed-reply bot, AI chat OFF — Bhakti Bot (v1.1.38) ki
+  shape pe. Welcome text, `/match` command jo 5 fixed sports lines
+  me se rotate karta hai (msg_count se, `/bhajan` ke pattern pe —
+  pehli line wahi hai jo welcome me likhi hai: warm-up tip),
+  `/about`, aur keywords cricket / football / khel / match with
+  short Hinglish replies. Kisi aur template pe switch karne se
+  sports_lines list clear ho jati hai (baaki rotation lists ki
+  tarah). Note: Cricket Bot (v1.1.29) pehle se cricket cover karta
+  hai (keywords cricket/score/match/khel + /cricket) — ye uska
+  rebuild nahi hai: football kisi template me nahi tha aur /match
+  naya command hai jo cricket + football dono mix karta hai;
+  shared keywords theek hain kyunki template per-bot choice hai.
+- **✂️ Per-bot AI chhote jawab toggle** — My Bots → bot detail →
+  "Chhote jawab: ON/OFF" (default OFF). ON hone par child AI
+  system prompt me "Jawab hamesha chhota rakho (1-2 lines me)."
+  jud jata hai, to child AI ke jawab chhote rehte hain. Prompt
+  ek hi jagah banta hai (`child_ai_system_prompt`) — wahi
+  lang/tone instructions ke saath judta hai, custom system prompt
+  ke saath bhi kaam karta hai, aur OFF hone par prompt bilkul
+  pehle jaisa rehta hai. Toggle save hota hai, Settings export me
+  "Chhote jawab: ON/OFF" dikhta hai, Settings copy me copy hota
+  hai, backfill False + export/import round-trip hai. Master ki AI
+  key kabhi child bot ke liye use nahi hoti — ye sirf prompt text
+  hai, key nahi.
+- **📦 Is bot ko export karo** — My Bots → bot detail → "Is bot
+  ko export karo": sirf us bot ki JSON file bhejta hai
+  (`<name>-bot.json`), caption me bot naam + file size (KB).
+  File ka shape wahi hai jo `/import` pehle se accept karta hai
+  (`{"bots": {id: bot}, "users": {owner: ...}}`) — import me koi
+  change nahi karna pada, round-trip test se verify kiya. Sirf
+  bot ka owner export kar sakta hai. Caption me wahi warning hai
+  jo /export me hai (token + AI keys hain) plus ye sach: import
+  karne par saara data replace ho jayega (import merge nahi karta).
+- **⏰ Schedule shuru tareekh** — Har schedule ke paas ab
+  `start_date` hai (YYYY-MM-DD, default None): Schedules screen
+  me "📅 Shuru tareekh" button se set/clear karo (galat date
+  reject hoti hai, mode me rehkar dobara try kar sakte ho).
+  Start date future me ho to 60s loop us schedule ko us din tak
+  nahi bhejta; "Abhi bhejo" tareekh ko ignore karta hai (repeat
+  ki tarah). "Agli baar" preview bhi start date se pehle ka din
+  kabhi nahi dikhata. List me "Shuru: 15 Dec 2026" dikhta hai,
+  Settings export me "[Shuru: 15 Dec 2026]" aata hai. Duplicate
+  karne se start date copy hoti hai (last_sent_at / sent_count
+  phir bhi fresh start karte hain). Backfill None + export/import
+  round-trip hai; kharab value None padhi jati hai, to purane
+  schedules bilkul waise hi chalte hain jaise pehle.
+- **💾 Owner Panel — Storage info** — Owner Panel me naya
+  read-only screen: data.json file ka size (KB), total child
+  bots, saare bots ke total known users, saare bots ke total
+  schedules. File kabhi save hui hi nahi (ya delete ho gayi) to
+  size "—" dikhta hai, crash nahi hota. Sirf padhta hai — kuch
+  change nahi karta, Back only.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 items me se
+  1 pehle se bana hua nikla — code me grep karke verify kiya,
+  isliye wo dobara nahi banaya gaya (uska substitute upar likha
+  hai): Stats "Aaj ke messages" — Stats screen pe "Aaj: N msgs"
+  (v1.1.10, `daily_msgs_today`) aur stats export me "Messages
+  today: N" (v1.1.14) dono pehle se hain — wahi line, wahi screen,
+  wahi file jo brief ne maanga tha; substitute: schedule shuru
+  tareekh. Baaki 4 items genuinely naye the. 19 purane
+  template-count tests (`len(TEMPLATES) == 30`), 5 picker-count
+  tests aur 7 positional assertions (movie/tech/finance/horoscope/
+  shopping/weather/bhakti) ko 31 pe update kiya gaya — naya
+  template add karne par ye har cycle me karna padta hai. Ek
+  purana clone test bhi update kiya gaya (source bot me `ai_short`
+  field add — naya clone field hone ki wajah se).
+- **Tests:** 1197 tests, sab pass (do baar run karke verify kiya;
+  baseline 1167 tha, +30 naye tests).
 
 ## v1.1.38 — Bhakti Bot template, Stats pehla active din, Owner Panel saare AI models, schedule last sent time, schedule repeat Ek baar (2026-12-09)
 
