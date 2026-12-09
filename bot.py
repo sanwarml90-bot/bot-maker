@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.35"
+VERSION = "1.1.36"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -342,6 +342,17 @@ MOTIVATION_LINES = [
     "🌟 Sapne bade rakho, mehnat usse badi — jo aaj mushkil lag raha hai, wahi kal tumhari kahani banega! 🙂",
     "💛 Thak gaye ho? Rukna mat, bas saans lo — ek chhota break lo, phir dobara shuru karo. Tum kar sakte ho! 🌈",
     "🚀 Aaj ka ek chhota kadam kal ki badi jeet hai — shuruaat kar di, to aadhi jeet already tumhari hai! 🎉",
+]
+# v1.1.36: fixed offers for the Shopping Bot template — /offer
+# rotates through these (by message count), like /joke rotates
+# through JOKES. OFFERS[0] is the same offer the welcome text
+# mentions (Kurta ₹499), so the first /offer matches the greeting.
+OFFERS = [
+    "🛍️ Aaj ki offer: Kurta sirf ₹499! Limited stock — jaldi karo 🙂",
+    "🛍️ Aaj ki offer: Sneakers pe 40% OFF — sirf ₹1,199! Offer aaj raat tak.",
+    "🛍️ Aaj ki offer: 2 T-shirts lo, 1 FREE — combo sirf ₹799! 🙂",
+    "🛍️ Aaj ki offer: Watches pe flat 50% OFF — starting ₹999!",
+    "🛍️ Aaj ki offer: Jeans sirf ₹699 + FREE delivery — aaj hi order karo! 🛒",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1396,6 +1407,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["motivation_lines"] = [ln for ln in lines
                                    if isinstance(ln, str) and ln.strip()]
+    # (v1.1.36): fixed offer list for the Shopping Bot template.
+    # A damaged offers is reset to empty (only non-empty strings
+    # survive) — so pre-v1.1.36 bots behave like new ones (their
+    # fixed /offer text still answers, the rotation just has no
+    # list to rotate).
+    offers = bot.get("offers")
+    if not isinstance(offers, list):
+        bot["offers"] = []
+    else:
+        bot["offers"] = [o for o in offers
+                         if isinstance(o, str) and o.strip()]
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -2296,6 +2318,34 @@ TEMPLATES = {
             },
         },
     },
+    # (v1.1.36) Shopping Bot — 28th template, same fixed-reply
+    # shape as the Finance Bot (v1.1.33): AI chat OFF, one fixed
+    # /offer text, /about, shopping keywords. /offer rotates
+    # through the fixed OFFERS list by msg_count (see
+    # route_child_message), so OFFERS[0] is the /offer command
+    # text AND the offer the welcome mentions (Kurta ₹499).
+    "shopping": {
+        "label": "🛍️ Shopping Bot",
+        "desc": "Offers aur shopping deals wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🛍️ Main tumhara shopping bot hoon — aaj ki offer: Kurta sirf ₹499! Aur offers ke liye /offer likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🛍️ Main tumhara shopping bot hoon — aaj ki offer: Kurta sirf ₹499! Aur offers ke liye /offer likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/offer — aaj ki offer\n/about — bot ke baare me\n\nKeywords: shopping, kharidari, offer, discount, price", "buttons": []},
+                "/offer": {"text": OFFERS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Shopping karo, bachat karo!", "buttons": []},
+            },
+            "keywords": {
+                "shopping": "🛍️ Shopping karni hai? /offer likho — aaj ki best offer milegi!",
+                "kharidari": "🛍️ Kharidari ka mood hai? /offer likho — aaj ki offer dekho!",
+                "offer": "🛍️ Offer chahiye? /offer likho — aaj ki deal milegi!",
+                "discount": "🛍️ Discount ki baat hai? /offer likho — aaj ki sabse badi deal dekho!",
+                "price": "🛍️ Price jaanna hai? /offer likho — aaj ki offer ka price milega!",
+            },
+            "offers": OFFERS,
+        },
+    },
 }
 
 
@@ -2366,6 +2416,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # — any other template clears it, so /motivate never rotates
     # on a bot that was re-templated away from Motivation Bot.
     bot["motivation_lines"] = list(patch.get("motivation_lines", []))
+    # v1.1.36: same for the Shopping template's fixed offer list —
+    # any other template clears it, so /offer never rotates on a
+    # bot that was re-templated away from Shopping Bot.
+    bot["offers"] = list(patch.get("offers", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3489,6 +3543,9 @@ def build_stats_export_text(bot: dict) -> str:
         # same 7-day history (opposite of "Sabse zyada", different
         # from the "Pichle 7 din (total)" sum above).
         f"Sabse shaant din: {quietest_msg_day_text(bot)}",
+        # (v1.1.36) Lagatar active din — consecutive active days
+        # from the same history, same value as the Stats screen.
+        f"Lagatar active din: {active_streak_text(bot)}",
         f"Active users (7 din): {active_users_7d_count(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
@@ -3510,6 +3567,108 @@ def build_stats_export_text(bot: dict) -> str:
         lines += [f"{cmd} — {n}" for cmd, n in top]
     else:
         lines.append("abhi koi nahi")
+    return "\n".join(lines)
+
+
+def build_settings_export_text(bot: dict) -> str:
+    """The bot's settings as a plain-text file body (v1.1.36): a
+    readable summary — welcome text + enabled, keywords (with hit
+    counts), custom commands, AI settings (enabled / model / lang /
+    tone / length / creativity), cooldown, quiet hours, banned
+    words, group toggles (AI in groups, mention-only, flood,
+    private mode), about / help / rules texts, schedules (HH:MM +
+    repeat + target). The file is ALWAYS sent, even when the bot
+    is mostly defaults — the caller never shows a polite message
+    instead. NO secrets in the file: the AI key appears only as
+    "Set ✅ / Not set ❌" per provider (bot_ai_key_status), never
+    its value — the bot token is not in here at all."""
+    lines = [
+        f"{bot.get('name')} — Settings",
+        "",
+        "Welcome:",
+        f"  {(bot.get('welcome') or '').strip() or '(khaali)'}",
+        f"  Enabled: {'ON' if is_welcome_enabled(bot) else 'OFF'}",
+        "",
+        "Keywords:",
+    ]
+    kws = bot.get("keywords") or {}
+    hits = bot.get("keyword_hits") or {}
+    if kws:
+        for word in sorted(kws):
+            n = hits.get(word) if isinstance(hits, dict) else 0
+            n = n if isinstance(n, int) else 0
+            lines.append(f"  {word} → {kws[word]} (×{n})")
+    else:
+        lines.append("  koi nahi")
+    lines.append("")
+    lines.append("Custom commands:")
+    cmds = bot.get("custom_commands") or {}
+    if cmds:
+        for name in sorted(cmds):
+            lines.append(f"  {name} → {cmds[name]}")
+    else:
+        lines.append("  koi nahi")
+    lines.append("")
+    model = get_bot_ai_model(bot)
+    model_label = _bot_model_label(model) if model else "Auto (default)"
+    lang = AI_LANGS.get(
+        (bot.get("ai_lang") or "hinglish").strip().lower(), "Hinglish")
+    lines += [
+        "AI settings:",
+        f"  AI chat: {'ON' if is_bot_ai_enabled(bot) else 'OFF'}",
+        f"  Model: {model_label}",
+        f"  Language: {lang}",
+        f"  Tone: {ai_tone_label(bot)}",
+        f"  Length: {ai_length_label(bot)}",
+        f"  Creativity: {ai_creativity_label(bot)}",
+    ]
+    for p in AI_PROVIDER_ORDER:
+        lines.append(
+            f"  {AI_PROVIDERS[p]['label']} key: "
+            f"{bot_ai_key_status(bot, p)}")
+    lines += [
+        "",
+        f"Cooldown: {cooldown_label(bot)}",
+        f"Quiet hours: {quiet_hours_label(bot)}",
+        "",
+        "Banned words:",
+    ]
+    words = bot.get("banned_words") or []
+    if words:
+        lines.append("  " + ", ".join(sorted(words)))
+    else:
+        lines.append("  koi nahi")
+    lines += [
+        "",
+        "Group settings:",
+        f"  AI in groups: "
+        f"{'ON' if is_ai_in_groups_enabled(bot) else 'OFF'}",
+        f"  AI sirf mention pe: "
+        f"{'ON' if is_ai_mention_only(bot) else 'OFF'}",
+        f"  Group flood: {group_flood_label(bot)}",
+        f"  Private mode: {'ON' if is_private_mode(bot) else 'OFF'}",
+        "",
+        "Texts:",
+        f"  About: {(bot.get('about_text') or '').strip() or '(default)'}",
+        f"  Help: {(bot.get('help_text') or '').strip() or '(default)'}",
+        f"  Rules: {(bot.get('rules_text') or '').strip() or '(default)'}",
+        "",
+        "Schedules:",
+    ]
+    scheds = bot.get("schedules") or []
+    if scheds:
+        for s in scheds:
+            if not isinstance(s, dict):
+                continue
+            state = ("Active" if s.get("enabled", True) is not False
+                     else "Paused")
+            lines.append(
+                f"  {s.get('time', '?')} "
+                f"({schedule_repeat_label(s)}, "
+                f"{schedule_target_label(s)}) [{state}]: "
+                f"{(s.get('text') or '').strip()}")
+    else:
+        lines.append("  koi nahi")
     return "\n".join(lines)
 
 
@@ -3661,10 +3820,27 @@ def build_feedbacks_export_text(bot: dict) -> str:
 
 def bot_feedbacks_kb(bot):
     """Feedbacks screen keyboard (v1.1.35): export the bot's
-    feedbacks as a .txt file, plus Back."""
+    feedbacks as a .txt file, plus Back. (v1.1.36) Each feedback
+    also gets a "Jawab do" button — index-based callback, same
+    order as bot_feedbacks_text (newest first), so the button
+    always addresses the feedback shown on its line."""
+    rows = [[_btn("📤 Feedbacks export karo", f"fbexp:{bot['id']}")]]
+    entries = [fb for fb in (bot.get("feedbacks") or [])
+               if isinstance(fb, dict)][:MAX_FEEDBACKS_PER_BOT]
+    for idx, fb in enumerate(entries):
+        name = ((fb.get("name") or "—").strip() or "—")[:12]
+        rows.append([_btn(f"💬 Jawab do: {name}",
+                          f"fbans:{bot['id']}:{idx}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def fbans_confirm_kb():
+    """Feedback-reply confirm (v1.1.36) — mirrors the per-user DM
+    confirm (busermsg_confirm_kb), with its own callbacks."""
     return InlineKeyboardMarkup([
-        [_btn("📤 Feedbacks export karo", f"fbexp:{bot['id']}")],
-        [_back_btn()],
+        [_btn("✅ Haan, bhejo", "fbans_send")],
+        [_btn("❌ Cancel", "fbans_cancel")],
     ])
 
 
@@ -4618,6 +4794,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Sabse zyada: {best_msg_day_text(bot)}\n"
         # (v1.1.35) Quietest day — same value as the stats export.
         f"Sabse shaant din: {quietest_msg_day_text(bot)}\n"
+        # (v1.1.36) Lagatar active din — consecutive active days
+        # from msg_history, same value as the stats export.
+        f"Lagatar active din: {active_streak_text(bot)}\n"
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"{peak_line}"
@@ -5913,6 +6092,42 @@ def all_banned_words_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+def all_ai_keys_text(store: Store) -> str:
+    """Owner Panel all-AI-keys overview (v1.1.36): read-only list
+    of every child bot's AI key status — bot display name + which
+    provider's key is set (first provider in AI_PROVIDER_ORDER
+    with a usable key) with only its LAST 4 chars, or "❌ nahi
+    hai" when no provider key is set. Capped at 50 rows with an
+    "…aur N bots" line, same cap pattern as bots_health_text
+    (v1.1.28). Stored state only — no network calls, no editing
+    from this screen (editing stays in My Bots → AI Key). The full
+    key is NEVER displayed or logged — bot_ai_key_masked is the
+    only key display, and only its last-4 part is used here. The
+    MASTER's keys are never read here — bot_ai_key reads
+    bot["ai_keys"] only."""
+    bots = [b for b in store.data.get("bots", {}).values()
+            if isinstance(b, dict)]
+    bots.sort(key=lambda b: bot_display_name(b))
+    lines = [f"🔑 **Saare AI keys**\n",
+             f"Total bots: {len(bots)}\n"]
+    if not bots:
+        lines.append("Abhi koi bot nahi hai.")
+        return "\n".join(lines)
+    for b in bots[:50]:
+        provider = next(
+            (p for p in AI_PROVIDER_ORDER if bot_ai_key(b, p)), None)
+        if provider:
+            key = bot_ai_key(b, provider)
+            lines.append(
+                f"• {bot_display_name(b)} — ✅ "
+                f"{AI_PROVIDERS[provider]['label']} set (…{key[-4:]})")
+        else:
+            lines.append(f"• {bot_display_name(b)} — ❌ nahi hai")
+    if len(bots) > 50:
+        lines.append(f"\n…aur {len(bots) - 50} bots")
+    return "\n".join(lines)
+
+
 def bots_health_text(store: Store) -> str:
     """Owner Panel Bots health check (v1.1.28): read-only health
     line per child bot — 🟢 ON / 🔴 OFF, users, messages, last
@@ -6821,6 +7036,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(lines)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/offer":
+            # v1.1.36: Shopping Bot's /offer rotates through the
+            # bot's fixed offer list (by message count — every
+            # /offer is a message, so consecutive /offers differ).
+            # A bot with no offer list falls through to its /offer
+            # command text.
+            offers = [o for o in (bot.get("offers") or [])
+                      if isinstance(o, str) and o.strip()]
+            if offers:
+                idx = bot.get("msg_count", 0) % len(offers)
+                return {"text": offers[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -7412,6 +7639,48 @@ def quietest_msg_day_text(bot: dict) -> str:
     return f"{count} msgs ({label})"
 
 
+def active_streak(bot: dict, now=None) -> int:
+    """Lagatar active din (v1.1.36): consecutive days ending today
+    (or yesterday when today has no message yet) with count > 0 in
+    bot["msg_history"]. A gap day breaks the streak. Pure —
+    computed from the existing history, no new stored field. The
+    history only keeps 7 dates, so a longer real streak reads as
+    at most 7 — same cap as every other msg_history stat."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return 0
+    today_str = today_ist_str(now)
+    try:
+        day = datetime.strptime(today_str, "%Y-%m-%d").date()
+    except ValueError:
+        return 0
+    counts = {}
+    for d, n in hist.items():
+        if isinstance(d, str) and isinstance(n, int):
+            try:
+                counts[datetime.strptime(d, "%Y-%m-%d").date()] = n
+            except ValueError:
+                continue
+    # Today has no message yet → the streak is judged from
+    # yesterday (a bot that was active yesterday is still on a
+    # streak this morning).
+    if counts.get(day, 0) <= 0:
+        day = day - timedelta(days=1)
+    streak = 0
+    while counts.get(day, 0) > 0:
+        streak += 1
+        day = day - timedelta(days=1)
+    return streak
+
+
+def active_streak_text(bot: dict, now=None) -> str:
+    """The streak as shown on Stats + the stats export (v1.1.36):
+    "3 din" — "0 din" when there is no history yet. Pinned apart
+    from "Sabse zyada" (best day) and the 7-day total: this one
+    counts CONSECUTIVE days, not the biggest day or the sum."""
+    return f"{active_streak(bot, now=now)} din"
+
+
 def active_users_7d_count(bot: dict, now=None) -> int:
     """How many of this bot's users were active in the last 7 days
     (v1.1.22): reuses bot_active_user_ids (v1.1.17) — a user's
@@ -7639,6 +7908,8 @@ def manage_kb(bot):
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         # v1.1.22: copy this bot's settings from another of my bots.
         [_btn("📋 Settings copy karo", f"cloneset:{bot['id']}")],
+        # v1.1.36: export this bot's settings as a .txt file.
+        [_btn("📤 Settings export karo", f"setexp:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
     ]
     # v1.1.13: open-bot link — a URL button (not a callback) to the
@@ -8159,6 +8430,8 @@ def panel_kb(store=None):
          _btn("📝 Saare custom commands", "panel_customcmds")],
         # v1.1.35: read-only overview of every bot's banned words.
         [_btn("🚫 Saare banned words", "panel_bannedwords")],
+        # v1.1.36: read-only overview of every bot's AI key status.
+        [_btn("🔑 Saare AI keys", "panel_aikeys")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -8836,6 +9109,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # → Banned words.
         return (all_banned_words_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_aikeys":
+        # v1.1.36: read-only overview of every child bot's AI key
+        # status — name + set (masked last-4) / not set. Back only;
+        # editing stays in My Bots → AI Key. The full key is never
+        # shown here.
+        return (all_ai_keys_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bcast_history":
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
         return (broadcast_history_text(store),
@@ -9014,6 +9294,7 @@ def get_session(user_id: int) -> dict:
                              # newkey | aikey | panel_broadcast | panel_prompt
                              # | welcome | kw_add | sched_add | sched_edit
                              # | rename | bbc_add (v1.1.7) | aiprompt (v1.1.17)
+                             # | busermsg (v1.1.11) | fbans (v1.1.36)
             "bot_id": None,
             "sched_idx": None,  # v1.1.25: index of the schedule being
                                 # edited (sched_edit mode)
@@ -9027,6 +9308,9 @@ def get_session(user_id: int) -> dict:
                                   # (all/active) for the pending broadcast
             "pending_busermsg": None,  # v1.1.11: DM text for one user
             "busermsg_uid": None,  # v1.1.11: target user id for the DM
+            "pending_fbans": None,  # v1.1.36: feedback-reply text
+            "fbans_bot_id": None,  # v1.1.36: bot whose feedback is answered
+            "fbans_idx": None,  # v1.1.36: index of that feedback
             "bc_target": "all",  # v1.1.5: broadcast target (all/owners/no_bots)
             "bc_bot_id": None,  # v1.1.23: the picked bot for the
                                  # "one_bot" broadcast target
@@ -11010,6 +11294,30 @@ def register_master_handlers(app: Client):
                         reply_markup=bot_users_kb(bot),
                     )
                 return
+            # -- v1.1.36: per-bot settings export (text file) ------
+            if data.startswith("setexp:"):
+                bot_id = data[len("setexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                # Never an error when the bot is mostly defaults —
+                # the file goes out with the defaults listed (same
+                # "always send" rule as the stats export, v1.1.14).
+                body = build_settings_export_text(bot)
+                filename = f"{bot.get('name')}-settings.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=f"📤 **{bot.get('name')} — Settings**",
+                    )
+                    log_event(store, bot["id"], "settings export bheja")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=manage_kb(bot),
+                    )
+                return
             # -- v1.1.14: per-bot stats export (text file) -----------
             if data.startswith("bstatsexp:"):
                 bot_id = data[len("bstatsexp:"):]
@@ -11334,6 +11642,99 @@ def register_master_handlers(app: Client):
             if data == "busermsg_cancel":
                 sess["pending_busermsg"] = None
                 sess["busermsg_uid"] = None
+                sess["mode"] = "idle"
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.36: reply to one feedback ----------------------
+            if data.startswith("fbans:"):
+                parts = data[len("fbans:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    idx = int(parts[1])
+                    if bot and bot["owner_id"] == user_id:
+                        entries = [fb for fb in
+                                   (bot.get("feedbacks") or [])
+                                   if isinstance(fb, dict)]
+                        if 0 <= idx < len(entries):
+                            fb = entries[idx]
+                            uid = fb.get("user")
+                            name = ((fb.get("name") or "—").strip()
+                                    or "—")
+                            if uid == bot.get("owner_id"):
+                                await query.message.edit_text(
+                                    "Owner ko is tarah message nahi "
+                                    "bhej sakte 🙂",
+                                    reply_markup=bot_feedbacks_kb(bot),
+                                )
+                                return
+                            if isinstance(uid, int) and \
+                                    is_bot_user_blocked(bot, uid):
+                                await query.message.edit_text(
+                                    "🚫 Ye user blocked hai — pehle "
+                                    "unblock karo, phir jawab do.",
+                                    reply_markup=bot_feedbacks_kb(bot),
+                                )
+                                return
+                            sess["mode"] = "fbans"
+                            sess["bot_id"] = bot["id"]
+                            sess["fbans_bot_id"] = bot["id"]
+                            sess["fbans_idx"] = idx
+                            await query.message.edit_text(
+                                f"💬 **{name}** (`{uid}`) ko jawab do\n\n"
+                                f"Feedback: "
+                                f"{(fb.get('text') or '').strip()[:200]}\n\n"
+                                f"Jawab likho (max "
+                                f"{MAX_USER_MESSAGE_LEN} chars). Ye is "
+                                f"bot se user ko DM jayega.",
+                                reply_markup=InlineKeyboardMarkup(
+                                    [[_back_btn()]]),
+                            )
+                return
+            if data == "fbans_send":
+                body = (sess.get("pending_fbans") or "").strip()
+                bot_id = sess.get("fbans_bot_id")
+                idx = sess.get("fbans_idx")
+                bot = store.get_bot(bot_id) if bot_id else None
+                entries = ([fb for fb in (bot.get("feedbacks") or [])
+                            if isinstance(fb, dict)]
+                           if bot else [])
+                if not body or not bot or idx is None or \
+                        not (0 <= idx < len(entries)):
+                    await query.message.edit_text(
+                        "Jawab nahi mila — dobara try karo.",
+                        reply_markup=main_menu_kb(user_id),
+                    )
+                    return
+                if bot["owner_id"] != user_id:
+                    return
+                fb = entries[idx]
+                uid = fb.get("user")
+                name = ((fb.get("name") or "—").strip() or "—")
+                client = CHILD_CLIENTS.get(bot["id"])
+                ok, err = await maybe_send_user_message(
+                    client, bot, uid, body)
+                sess["pending_fbans"] = None
+                sess["fbans_bot_id"] = None
+                sess["fbans_idx"] = None
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                if ok:
+                    log_event(store, bot["id"],
+                              f"feedback ka jawab bheja: {uid}")
+                    await query.message.edit_text(
+                        f"✅ Jawab bhej diya — {name} ko.",
+                        reply_markup=bot_feedbacks_kb(bot),
+                    )
+                else:
+                    await query.message.edit_text(
+                        f"❌ Jawab nahi bheja ja saka — {err}",
+                        reply_markup=bot_feedbacks_kb(bot),
+                    )
+                return
+            if data == "fbans_cancel":
+                sess["pending_fbans"] = None
+                sess["fbans_bot_id"] = None
+                sess["fbans_idx"] = None
                 sess["mode"] = "idle"
                 await show_screen(query, store, sess)
                 return
@@ -11854,6 +12255,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_bannedwords":
                 nav.push("panel_bannedwords")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_aikeys":
+                nav.push("panel_aikeys")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_bcast_history":
@@ -12537,6 +12942,52 @@ def register_master_handlers(app: Client):
                 f"✉️ **Message preview** — {name} (`{uid}`) ko jayega:\n\n"
                 f"{text}\n\nBhejun?",
                 reply_markup=busermsg_confirm_kb(),
+            )
+            return
+        if mode == "fbans":
+            # v1.1.36: feedback reply text -> preview + confirm.
+            bot_id = sess.get("fbans_bot_id")
+            idx = sess.get("fbans_idx")
+            bot = store.get_bot(bot_id) if bot_id else None
+            entries = ([fb for fb in (bot.get("feedbacks") or [])
+                        if isinstance(fb, dict)] if bot else [])
+            if not bot or idx is None or not (0 <= idx < len(entries)):
+                await msg.reply_text("Feedback nahi mila.")
+                sess["mode"] = "idle"
+                return
+            fb = entries[idx]
+            uid = fb.get("user")
+            if uid == bot.get("owner_id"):
+                await msg.reply_text(
+                    "Owner ko is tarah message nahi bhej sakte 🙂")
+                sess["mode"] = "idle"
+                return
+            if isinstance(uid, int) and is_bot_user_blocked(bot, uid):
+                await msg.reply_text(
+                    "🚫 Ye user blocked hai — pehle unblock karo.",
+                    reply_markup=manage_kb(bot),
+                )
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                return
+            # Empty text never reaches here — _texts returns early
+            # on blank input, so the mode stays "fbans" and nothing
+            # is sent (the empty-reply rejection).
+            if len(text) > MAX_USER_MESSAGE_LEN:
+                await msg.reply_text(
+                    f"❌ Jawab bahut lamba hai ({len(text)} chars) — "
+                    f"max {MAX_USER_MESSAGE_LEN} chars.\n"
+                    "Dobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            name = ((fb.get("name") or "—").strip() or "—")
+            sess["pending_fbans"] = text
+            sess["mode"] = "idle"
+            await msg.reply_text(
+                f"💬 **Jawab preview** — {name} (`{uid}`) ko jayega:\n\n"
+                f"{text}\n\nBhejun?",
+                reply_markup=fbans_confirm_kb(),
             )
             return
         if mode == "kw_add":

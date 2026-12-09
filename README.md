@@ -1,7 +1,64 @@
-# Bot Creater v1.1.35 🤖
+# Bot Creater v1.1.36 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.36 — Shopping Bot template, Stats lagatar active din, feedback ka jawab, Owner Panel saare AI keys, per-bot settings export (2026-12-09)
+
+Cycle 32 of the 30-min improvement loop.
+
+- **🛍️ Shopping Bot template (28th)** — New Bot picker me 28th
+  template: fixed-reply bot, AI chat OFF — Finance Bot (v1.1.33) ki
+  shape pe. Welcome text, `/offer` command jo 5 fixed offers me se
+  rotate karta hai (msg_count se, `/joke` ke pattern pe — pehli offer
+  wahi hai jo welcome me likhi hai: Kurta sirf ₹499), `/about`, aur
+  keywords shopping / kharidari / offer / discount / price with short
+  Hinglish replies. Kisi aur template pe switch karne se offers list
+  clear ho jati hai (baaki rotation lists ki tarah).
+- **📊 Stats — Lagatar active din** — Stats screen + stats export me
+  nayi line: "Lagatar active din: N din" — `msg_history` se bane
+  consecutive active din (aaj, ya kal se jab aaj abhi koi message
+  nahi aaya). Sirf computed hai, koi naya field nahi. "Sabse zyada"
+  (best day, v1.1.22) aur "Pichle 7 din (total)" sum se alag hai —
+  ye consecutive din ginta hai, sabse bada din ya total nahi. IST
+  midnight boundary ka dhyaan rakha gaya hai (UTC date nahi, IST
+  date se ginta hai).
+- **💬 Feedback ka jawab** — Per-bot Feedbacks screen me har feedback
+  ke saath "💬 Jawab do" button: owner jawab likhta hai (max 300
+  chars), preview + Confirm/Cancel, phir jawab us user ko child bot
+  ke apne client se DM jata hai (per-user DM, v1.1.11 wala send path).
+  Blocked user ko polite "blocked hai" notice, kuch nahi bheja jata;
+  khaali jawab ignore hota hai, bahut lamba reject hota hai. Feedbacks
+  list waise hi rehti hai.
+- **🔑 Owner Panel → Saare AI keys** — Read-only overview: har child
+  bot ek line — name + "✅ OpenRouter set (…XXXX)" (sirf last 4 chars)
+  ya "❌ nahi hai". Bot name se sorted, cap 50 + "…aur N bots" line;
+  "Saare keywords" / "Saare banned words" (v1.1.34/35) ke exact
+  pattern pe. Full key kabhi dikhayi ya log nahi hoti; master ki keys
+  kabhi read nahi hoti — sirf har bot ki apni `ai_keys`.
+- **📤 Per-bot Settings export karo** — My Bots → bot detail me naya
+  button: `{bot-name}-settings.txt` bhejta hai — welcome text +
+  enabled, keywords (hit counts ke saath), custom commands, AI
+  settings (enabled / model / lang / tone / length / creativity +
+  har provider ki key status), cooldown, quiet hours, banned words,
+  group toggles (AI in groups, mention-only, flood, private mode),
+  about / help / rules texts, schedules (HH:MM + repeat + target).
+  File hamesha bhejta hai, chahe sab defaults hon. Koi secret nahi —
+  AI key sirf "Set / Not set" dikhti hai, kabhi value nahi.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 items me se
+  koi bhi pehle se bana hua nahi tha — code me grep karke verify kiya
+  (koi Shopping template / "offer" rotation nahi, koi "Lagatar" streak
+  nahi, per-bot Feedbacks view (v1.1.33) aur uska export (v1.1.35)
+  hain par "Jawab do" nahi, "Saare keywords/custom commands/banned
+  words" overviews hain par "Saare AI keys" nahi, aur stats/keywords/
+  commands/banned-words/feedbacks exports hain par settings export
+  nahi). Koi substitute nahi chahiye tha. 16 purane template-count
+  tests (`len(TEMPLATES) == 27`) aur 4 positional assertions
+  (movie/tech/finance/horoscope) + 2 picker-count tests ko 28 pe
+  update kiya gaya — naya template add karne par ye har cycle me
+  karna padta hai.
+- **Tests:** 1098 tests, sab pass (do baar run karke verify kiya;
+  baseline 1065 tha, +33 naye tests).
 
 ## v1.1.35 — Owner Panel saare banned words, banned words export, Horoscope Bot template, Stats sabse shaant din, per-bot feedbacks export (2026-12-09)
 
