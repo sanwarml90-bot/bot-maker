@@ -1,7 +1,44 @@
-# Bot Creater v1.1.20 🤖
+# Bot Creater v1.1.21 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.21 — Quote Bot template, keyword reply edit, favourite bot, Stats average/day, per-bot private mode (2026-12-09)
+
+Cycle 17 of the 30-min improvement loop.
+
+- **📖 New template: Quote Bot** — New Bot picker me pandrahvaan
+  template. Anmol vichaar wala welcome, keywords (`quote`, `anmol`,
+  `vichaar`, `suvichar` — har ek pe chhoti Hinglish reply) aur
+  `/quote` command jo 5 fixed quotes me se ek dikhata hai — har
+  /quote pe agla quote (message count se rotate, Joke Bot ke /joke
+  ki tarah). AI chat OFF rehta hai — ye template Joke/Shayari/
+  Study/Music/Game/News/Dice/Poll template ki tarah fixed replies
+  se chalta hai. Doosra template lagane pe quotes clear ho jate
+  hain, to /quote galat bot pe kabhi nahi chalta.
+- **✏️ Keyword reply edit** — My Bots → Keywords me har keyword pe
+  ab ✏️ edit button bhi hai: tap karo, nayi reply bhejo (max 300
+  chars) — keyword wahi rehta hai aur uska hit count (×N) bhi
+  waise hi rehta hai; sirf reply badalti hai. ❌ delete button
+  pehle jaisa hi hai — delete karne pe keyword ke saath uska hit
+  count bhi delete hota hai.
+- **⭐ Favourite bot** — My Bots → bot → Favourite toggle (default
+  OFF): ON karne pe bot My Bots list me sabse upar aata hai, ⭐
+  mark ke saath. Purane bots ke liye backfill False hota hai;
+  export/import me round-trip karta hai.
+- **📊 Stats — Average messages/day** — Stats screen pe nayi line
+  "Aust: N/day (pichle 7 din)": pichle 7 din ki history
+  (`msg_history`) ka total / usme maujood dinon ki ginti — koi
+  history na ho to "—". Koi naya stored field nahi hai; ye line
+  stats export file me bhi aati hai.
+- **🔒 Per-bot private mode** — My Bots → bot → Private mode toggle
+  (default OFF, AI in Groups ke paas): ON karne pe child bot sirf
+  apne owner ko jawab deta hai — koi aur user (DM ya group) kuch
+  bhi bheje to use sirf ek polite notice milta hai ("Ye bot
+  private hai 🙂") aur kuch nahi: na reply, na AI call, na
+  counting, na user record, na alert, na keyword/command
+  processing. Owner kabhi block nahi hota. Purane bots ke liye
+  backfill False hota hai; export/import me round-trip karta hai.
 
 ## v1.1.20 — Stats 7-din history, keyword hit counts, welcome buttons, group anti-flood, AI key masked status (2026-12-09)
 

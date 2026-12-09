@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.20"
+VERSION = "1.1.21"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -185,6 +185,20 @@ FEEDBACK_THANKS = "Shukriya! Feedback bhej diya ✅"
 # v1.1.10: polite notice a user blocked on ONE child bot gets instead
 # of any reply from that bot (master-level BLOCKED_MSG se alag hai).
 BOT_BLOCKED_MSG = "Is bot par aapko rok diya gaya hai 🙂"
+# v1.1.21: polite notice a NON-owner gets from a bot whose private
+# mode is ON — one notice per message, nothing else (no reply, no AI
+# call, no counting, no user record, no alert). The owner is never
+# blocked by it.
+PRIVATE_MODE_NOTICE = "Ye bot private hai 🙂"
+# v1.1.21: fixed quotes for the Quote Bot template — /quote rotates
+# through these (by message count), like /joke rotates through JOKES.
+QUOTES = [
+    "📖 \"Mehnat hi safalta ki kunji hai — jo aaj mehnat karta hai, kal wo hi chamakta hai.\"",
+    "📖 \"Waqt sabse bada ustaad hai — jo waqt ki kadar karta hai, waqt uski kadar karta hai.\"",
+    "📖 \"Sapne wo nahi jo neend me aaye — sapne wo hain jo neend uda de.\"",
+    "📖 \"Haar tab nahi hoti jab tum gir jate ho — haar tab hoti hai jab tum uthna chhod dete ho.\"",
+    "📖 \"Chhoti soch se bade sapne kabhi poore nahi hote — soch badi rakho, kadam chhote rakho.\"",
+]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
 COOLDOWN_OPTIONS = (0, 10, 30, 60)
@@ -545,6 +559,16 @@ class Store:
             # Fixed dice faces (v1.1.16): the Game template's list
             # — /dice rotates through these. [] for every other bot.
             "dice": [],
+            # Fixed quotes (v1.1.21): the Quote template's list —
+            # /quote rotates through these. [] for every other bot.
+            "quotes": [],
+            # Favourite (v1.1.21): the owner can star a bot — it
+            # shows first in My Bots (marked ⭐). Default False.
+            "favourite": False,
+            # Private mode (v1.1.21): ON means the child bot replies
+            # ONLY to its own owner — anyone else gets one polite
+            # notice per message and nothing else. Default False.
+            "private_mode": False,
             # Messages this week (v1.1.16): {"week_start": Monday
             # YYYY-MM-DD (IST), "count": N} — rolls forward on the
             # first message of a new week, same counting point as
@@ -965,6 +989,20 @@ def _normalize_bot_fields(bot: dict) -> None:
     flood = bot.get("group_flood")
     bot["group_flood"] = (
         flood if flood in GROUP_FLOOD_OPTIONS else "off")
+    # (v1.1.21): fixed quote list, favourite flag and private mode.
+    # A damaged quotes list is reset to empty (only non-empty
+    # strings survive); a non-bool favourite / private_mode reads
+    # as False — pre-v1.1.21 bots behave like new ones.
+    quotes = bot.get("quotes")
+    if not isinstance(quotes, list):
+        bot["quotes"] = []
+    else:
+        bot["quotes"] = [q for q in quotes
+                         if isinstance(q, str) and q.strip()]
+    if not isinstance(bot.get("favourite"), bool):
+        bot["favourite"] = False
+    if not isinstance(bot.get("private_mode"), bool):
+        bot["private_mode"] = False
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1517,6 +1555,26 @@ TEMPLATES = {
             },
         },
     },
+    "quote": {
+        "label": "📖 Quote Bot",
+        "desc": "Anmol vichaar aur quotes wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 📖 Main tumhara quote bot hoon — anmol vichaar sunna ho to /quote likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 📖 Main tumhara quote bot hoon — anmol vichaar sunna ho to /quote likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/quote — aaj ka anmol vichaar\n\nKeywords: quote, anmol, vichaar, suvichar", "buttons": []},
+                "/quote": {"text": QUOTES[0], "buttons": []},
+            },
+            "keywords": {
+                "quote": "📖 Anmol vichaar sunna hai? /quote likho 🙂",
+                "anmol": "📖 Anmol vichaar ke liye /quote likho — aaj ka vichaar suno!",
+                "vichaar": "📖 Ek achha vichaar sunna hai? /quote likho 🙂",
+                "suvichar": "📖 Suvichar sunna hai to /quote likho — dil ko chhoo jayega!",
+            },
+            "quotes": QUOTES,
+        },
+    },
 }
 
 
@@ -1539,6 +1597,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears them, so /dice never answers on a bot
     # that was re-templated away from Game Bot.
     bot["dice"] = list(patch.get("dice", []))
+    # v1.1.21: same for the Quote template's fixed quote list — any
+    # other template clears it, so /quote never answers on a bot
+    # that was re-templated away from Quote Bot.
+    bot["quotes"] = list(patch.get("quotes", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2580,6 +2642,9 @@ def build_stats_export_text(bot: dict) -> str:
         f"Messages today: {daily_msgs_today(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
         f"Aakhri message: {last_msg_text(bot)}",
+        # (v1.1.21) Average messages/day over the days in the
+        # 7-day history — "—" when nothing has been counted yet.
+        f"Aust (pichle 7 din): {avg_msgs_per_day_text(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
     # at least one message has been counted).
@@ -3356,6 +3421,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         f"Aakhri message: {last_msg_text(bot)}\n"
         f"{history_block}"
+        f"Aust: {avg_msgs_per_day_text(bot)} (pichle 7 din)\n"
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -4270,7 +4336,10 @@ def route_child_message(bot: dict, text: str, user_id: int,
     (a bot without a joke list falls through to its /joke command
     text, then to custom commands). (v1.1.16) /dice rotates through
     the bot's fixed dice faces the same way (a bot without a dice
-    list falls through to its /dice command text). (v1.1.18) /id
+    list falls through to its /dice command text). (v1.1.21) /quote
+    rotates through the bot's fixed quote list the same way (a bot
+    without a quote list falls through to its /quote command text).
+    (v1.1.18) /id
     replies with the user's own Telegram id (+ first name when the
     caller passes user_name) for every bot, even with AI off, and is
     never counted as a command; /roll replies with a random 1–6 dice
@@ -4364,6 +4433,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
             if faces:
                 idx = bot.get("msg_count", 0) % len(faces)
                 return {"text": faces[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/quote":
+            # v1.1.21: Quote Bot's /quote rotates through the bot's
+            # fixed quote list (by message count — every /quote is
+            # a message, so consecutive /quotes differ). A bot with
+            # no quote list falls through to its /quote command text.
+            quotes = [q for q in (bot.get("quotes") or [])
+                      if isinstance(q, str) and q.strip()]
+            if quotes:
+                idx = bot.get("msg_count", 0) % len(quotes)
+                return {"text": quotes[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
@@ -4717,6 +4797,91 @@ def bot_ai_key_masked(bot: dict, provider: str = "openrouter") -> str:
 
 
 # --------------------------------------------------------------------------
+# v1.1.21 — Quote Bot template, keyword reply edit, favourite bot,
+# Stats average messages/day, per-bot private mode. Pure helpers (no
+# network) except the store saves. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def is_bot_favourite(bot: dict) -> bool:
+    """True only when the owner starred this bot (v1.1.21). Bots
+    created before v1.1.21 have no field — they read as not
+    favourite (My Bots keeps its old order for them)."""
+    return bot.get("favourite", False) is True
+
+
+def set_bot_favourite(store: Store, bot: dict, on: bool) -> None:
+    """Star/unstar a child bot and save. Favourites sort first in
+    My Bots (mybots_kb) — nothing else about the bot changes."""
+    bot["favourite"] = bool(on)
+    store.set_bot(bot)
+
+
+def is_private_mode(bot: dict) -> bool:
+    """True only when the owner switched this bot's private mode ON
+    (v1.1.21). Bots created before v1.1.21 have no field — they
+    read as public (everyone can talk to them, as before)."""
+    return bot.get("private_mode", False) is True
+
+
+def set_private_mode(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's private mode on/off and save. ON means
+    the bot replies only to its own owner — the child handler
+    (_route) enforces it before any counting, user record, alert
+    or reply, so a non-owner gets just the polite notice."""
+    bot["private_mode"] = bool(on)
+    store.set_bot(bot)
+
+
+def avg_msgs_per_day(bot: dict):
+    """Average messages/day (v1.1.21): total counted messages in
+    bot["msg_history"] divided by the number of days present in
+    that dict (days with at least one message). None when there is
+    no history — a fresh bot has no average yet. Pure."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return None
+    days = [n for n in hist.values()
+            if isinstance(n, int) and n > 0]
+    if not days:
+        return None
+    return sum(days) / len(days)
+
+
+def avg_msgs_per_day_text(bot: dict) -> str:
+    """The average messages/day as shown on Stats + the stats
+    export (v1.1.21): "3.5/day", a whole number without the ".0"
+    ("3/day"), or "—" when there is no history yet."""
+    avg = avg_msgs_per_day(bot)
+    if avg is None:
+        return "—"
+    return f"{avg:.1f}".rstrip("0").rstrip(".") + "/day"
+
+
+def edit_bot_keyword_reply(store: Store, bot: dict, keyword: str,
+                           reply: str) -> tuple:
+    """Change one keyword's reply (v1.1.21): the keyword itself
+    stays exactly as stored and its hit count (keyword_hits) is
+    preserved — only the reply text changes. Case-insensitive
+    match, so "Price" edits the stored "price". Returns
+    (ok, message)."""
+    reply = (reply or "").strip()
+    if not reply:
+        return False, "Reply khaali hai."
+    if len(reply) > MAX_KEYWORD_REPLY_LEN:
+        return False, (
+            f"Reply bahut lambi hai ({len(reply)} chars) — "
+            f"max {MAX_KEYWORD_REPLY_LEN} chars."
+        )
+    kws = bot.get("keywords") or {}
+    for key in list(kws):
+        if key.lower() == (keyword or "").strip().lower():
+            kws[key] = reply
+            store.set_bot(bot)
+            return True, f"Keyword '{key}' ki reply badal gayi ✅"
+    return False, "Keyword nahi mila."
+
+
+# --------------------------------------------------------------------------
 # Master-bot navigation (pure state machine — Back works on every screen)
 # --------------------------------------------------------------------------
 
@@ -4776,8 +4941,13 @@ def newbot_kb():
 
 
 def mybots_kb(bots):
-    rows = [[_btn(f"{'🟢' if b.get('on') else '🔴'} {bot_display_name(b)} (@{b.get('username')})",
-                  f"bot:{b['id']}")] for b in bots]
+    # (v1.1.21) Favourites sort first (⭐ marked), the rest keep
+    # their stored order — a stable sort, so nothing else moves.
+    ordered = sorted(bots, key=lambda b: not is_bot_favourite(b))
+    rows = [[_btn(f"{'⭐ ' if is_bot_favourite(b) else ''}"
+                  f"{'🟢' if b.get('on') else '🔴'} "
+                  f"{bot_display_name(b)} (@{b.get('username')})",
+                  f"bot:{b['id']}")] for b in ordered]
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -4803,6 +4973,14 @@ def manage_kb(bot):
     greet_toggle = ("👋 First greeting: ON ✅"
                     if is_first_greeting_enabled(bot)
                     else "👋 First greeting: OFF ⛔")
+    # v1.1.21: favourite star + private mode toggle (private sits
+    # next to the AI-in-groups row — it gates who the bot answers).
+    fav_toggle = ("⭐ Favourite: ON ✅"
+                  if is_bot_favourite(bot)
+                  else "⭐ Favourite: OFF")
+    private_toggle = ("🔒 Private mode: ON ✅"
+                      if is_private_mode(bot)
+                      else "🔒 Private mode: OFF ⛔")
     # v1.1.14: group welcome toggle shows its state.
     gwelcome_toggle = ("👋 Group Welcome: ON ✅"
                        if is_group_welcome_enabled(bot)
@@ -4815,6 +4993,9 @@ def manage_kb(bot):
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
         [_btn(f"✂️ AI Length: {ai_length_label(bot)}", f"ailen:{bot['id']}"),
          _btn(aigroups_toggle, f"aigroups:{bot['id']}")],
+        # v1.1.21: favourite star + private mode toggle.
+        [_btn(fav_toggle, f"fav:{bot['id']}"),
+         _btn(private_toggle, f"priv:{bot['id']}")],
         [_btn(mention_toggle, f"aimention:{bot['id']}"),
          _btn(greet_toggle, f"firstgreet:{bot['id']}")],
         # v1.1.20: group anti-flood picker.
@@ -5058,10 +5239,13 @@ def groupflood_kb(bot):
 def keywords_kb(bot):
     """Keywords screen keyboard (v1.1.5): one delete button per pair
     (index-based, so long keywords stay under the 64-byte callback
-    limit), plus Add."""
+    limit), plus Add. (v1.1.21) Each keyword also gets an ✏️ edit
+    button — tap it to change just that keyword's reply (the
+    keyword itself and its hit count stay untouched)."""
     rows = []
     for i, word in enumerate(sorted((bot.get("keywords") or {}).keys())):
-        rows.append([_btn(f"❌ {word[:30]}", f"kwdel:{bot['id']}:{i}")])
+        rows.append([_btn(f"✏️ {word[:25]}", f"kwedit:{bot['id']}:{i}"),
+                     _btn("❌", f"kwdel:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add keyword", f"kwadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
@@ -5312,6 +5496,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
             "🤖 Bot kholo, ✍️ AI Prompt, 🎛️ AI sirf mention pe, "
             "👋 First greeting, 🛡️ Group Flood, 🧹 Users saaf karo, "
+            "⭐ Favourite, 🔒 Private mode, ✏️ Keyword reply edit, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -5361,7 +5546,9 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"{MAX_CUSTOM_COMMANDS_PER_BOT} | "
                 f"Cooldown: {cooldown_label(bot)}\n"
                 f"Users: {len(bot.get('users', []))} | "
-                f"Messages: {bot.get('msg_count', 0)}",
+                f"Messages: {bot.get('msg_count', 0)}\n"
+                f"Favourite: {'⭐ Haan' if is_bot_favourite(bot) else '—'} | "
+                f"Private mode: {'ON ✅' if is_private_mode(bot) else 'OFF ⛔'}",
                 manage_kb(bot))
     if screen == "logs":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -6030,6 +6217,16 @@ def _register_child_handlers(client: Client, bot_id: str):
             return
         user = msg.from_user
         if not user or user.is_bot:
+            return
+        # v1.1.21: private mode — the bot replies ONLY to its own
+        # owner. Anyone else gets ONE polite notice per message and
+        # nothing else: no user record, no counting, no alert, no
+        # keyword/command/AI handling. The owner is never blocked.
+        if is_private_mode(bot) and user.id != bot.get("owner_id"):
+            try:
+                await msg.reply_text(PRIVATE_MODE_NOTICE)
+            except Exception:
+                pass
             return
         # v1.1.10: a user blocked on THIS bot gets one polite notice
         # and nothing else — no user record, no counting, no alert,
@@ -7118,6 +7315,33 @@ def register_master_handlers(app: Client):
                                       f"keyword delete: {words[idx]}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.21: keyword reply edit ("Reply badlo") --------
+            if data.startswith("kwedit:"):
+                parts = data[len("kwedit:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        words = sorted((bot.get("keywords") or {}).keys())
+                        idx = int(parts[1])
+                        if 0 <= idx < len(words):
+                            word = words[idx]
+                            sess["mode"] = "kw_edit_reply"
+                            sess["bot_id"] = bot["id"]
+                            sess["kw_word"] = word
+                            await query.message.edit_text(
+                                f"✏️ **Keyword `{word}` — Reply badlo**\n\n"
+                                f"Abhi ki reply:\n"
+                                f"{(bot.get('keywords') or {}).get(word, '')}\n\n"
+                                f"Nayi reply bhejo (max "
+                                f"{MAX_KEYWORD_REPLY_LEN} chars). "
+                                "Keyword aur uska hit count waise hi "
+                                "rahenge.",
+                                reply_markup=InlineKeyboardMarkup(
+                                    [[_back_btn()]]),
+                            )
+                            return
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.6: per-bot AI model picker -----------------------
             if data.startswith("aimodel:"):
                 bot_id = data[len("aimodel:"):]
@@ -7550,6 +7774,33 @@ def register_master_handlers(app: Client):
                         store, bot["id"],
                         "AI in groups "
                         + ("ON" if is_ai_in_groups_enabled(bot) else "OFF")
+                        + " kiya")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.21: favourite star + private mode toggles -----
+            if data.startswith("fav:"):
+                bot_id = data[len("fav:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_favourite(store, bot,
+                                      not is_bot_favourite(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Favourite "
+                        + ("ON" if is_bot_favourite(bot) else "OFF")
+                        + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("priv:"):
+                bot_id = data[len("priv:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_private_mode(store, bot,
+                                     not is_private_mode(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Private mode "
+                        + ("ON" if is_private_mode(bot) else "OFF")
                         + " kiya")
                 await show_screen(query, store, sess)
                 return
@@ -8436,6 +8687,40 @@ def register_master_handlers(app: Client):
             kws = bot.get("keywords") or {}
             listing = "\n".join(
                 f"• `{w}` → {kws[w][:80]}" for w in sorted(kws)
+            ) or "Koi keyword nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n🔑 **{bot['name']} — Keywords** "
+                f"({len(kws)}/{MAX_KEYWORDS_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "kw_edit_reply":
+            # v1.1.21: change ONE keyword's reply ("Reply badlo").
+            # The keyword itself and its hit count stay untouched.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            word = sess.get("kw_word")
+            if not bot or not word:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = edit_bot_keyword_reply(store, bot, word, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"keyword reply badli: {word}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["kw_word"] = None
+            kws = bot.get("keywords") or {}
+            listing = "\n".join(
+                f"• `{w}` → {kws[w][:80]} "
+                f"(×{keyword_hit_count(bot, w)})"
+                for w in sorted(kws)
             ) or "Koi keyword nahi hai."
             await msg.reply_text(
                 f"✅ {info}\n\n🔑 **{bot['name']} — Keywords** "

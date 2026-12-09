@@ -8395,7 +8395,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 14)
+        self.assertEqual(len(bm.TEMPLATES), 15)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8703,7 +8703,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 14)
+        self.assertEqual(len(bm.TEMPLATES), 15)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9843,6 +9843,447 @@ class TestV1120Flows(unittest.IsolatedAsyncioTestCase):
             q = await h.callback(f"kw:{self.bot['id']}")
             text = q.message.edited[-1][0]
             self.assertIn("`hi` → Hiee! 🙂 (×2)", text)
+
+
+# --------------------------------------------------------------------------
+# v1.1.21 — Quote Bot template, keyword reply edit, favourite bot,
+# Stats average messages/day, per-bot private mode.
+# --------------------------------------------------------------------------
+
+class TestV1121(unittest.TestCase):
+    """v1.1.21: Quote Bot template (15th), ✏️ keyword reply edit,
+    ⭐ favourite bot, 📊 Stats average/day, 🔒 per-bot private mode."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Quote Bot template ---------------------------------------
+    def test_quote_template_is_15th(self):
+        self.assertEqual(len(bm.TEMPLATES), 15)
+        tpl = bm.TEMPLATES["quote"]
+        self.assertEqual(tpl["label"], "📖 Quote Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"quote", "anmol", "vichaar", "suvichar"})
+        self.assertIn("/quote", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["quotes"]), 5)
+
+    def test_apply_quote_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "quote"))
+        self.assertEqual(self.bot["quotes"], bm.QUOTES)
+        self.assertEqual(self.bot["commands"]["/quote"]["text"],
+                         bm.QUOTES[0])
+        self.assertEqual(self.bot["keywords"]["anmol"],
+                         "📖 Anmol vichaar ke liye /quote likho — aaj ka vichaar suno!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_quotes(self):
+        bm.apply_template(self.bot, "quote")
+        self.assertEqual(len(self.bot["quotes"]), 5)
+        bm.apply_template(self.bot, "joke")
+        self.assertEqual(self.bot["quotes"], [])
+        self.assertEqual(len(self.bot["jokes"]), 5)
+
+    def test_quote_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "quote")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/quote", 555)["text"],
+            bm.QUOTES[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/quote", 555)["text"],
+            bm.QUOTES[1])
+        # Wraps around after the 5th quote.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/quote", 555)["text"],
+            bm.QUOTES[0])
+
+    def test_quote_falls_through_without_list(self):
+        self.bot["commands"]["/quote"] = {
+            "text": "Fixed quote yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/quote", 555)
+        self.assertEqual(r["text"], "Fixed quote yahan")
+
+    def test_quote_keywords_route(self):
+        bm.apply_template(self.bot, "quote")
+        r = bm.route_child_message(self.bot, "anmol vichaar sunao", 555)
+        self.assertIn("/quote", r["text"])
+        r = bm.route_child_message(self.bot, "suvichar", 555)
+        self.assertIn("/quote", r["text"])
+
+    # -- (b) Keyword reply edit ---------------------------------------
+    def test_edit_keyword_reply_changes_only_reply(self):
+        bm.add_bot_keyword(self.store, self.bot, "price", "Plans dekho")
+        bm.route_child_message(self.bot, "price kya hai", 555)
+        self.assertEqual(self.bot["keyword_hits"], {"price": 1})
+        ok, info = bm.edit_bot_keyword_reply(
+            self.store, self.bot, "price", "Naye plans yahan dekho 🙂")
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["keywords"],
+                         {"price": "Naye plans yahan dekho 🙂"})
+        # Keyword key + hit count untouched.
+        self.assertEqual(list(got["keywords"]), ["price"])
+        self.assertEqual(got["keyword_hits"], {"price": 1})
+
+    def test_edit_keyword_reply_case_insensitive(self):
+        bm.add_bot_keyword(self.store, self.bot, "Price", "Plans dekho")
+        ok, info = bm.edit_bot_keyword_reply(
+            self.store, self.bot, "PRICE", "Nayi reply")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["keywords"], {"Price": "Nayi reply"})
+
+    def test_edit_keyword_reply_rejects_empty_and_long(self):
+        bm.add_bot_keyword(self.store, self.bot, "price", "Plans dekho")
+        ok, _ = bm.edit_bot_keyword_reply(self.store, self.bot,
+                                          "price", "   ")
+        self.assertFalse(ok)
+        ok, info = bm.edit_bot_keyword_reply(
+            self.store, self.bot, "price", "x" * 301)
+        self.assertFalse(ok)
+        self.assertIn("300", info)
+        self.assertEqual(self.bot["keywords"], {"price": "Plans dekho"})
+
+    def test_edit_keyword_reply_unknown(self):
+        ok, _ = bm.edit_bot_keyword_reply(
+            self.store, self.bot, "nope", "reply")
+        self.assertFalse(ok)
+
+    # -- (c) Favourite bot --------------------------------------------
+    def test_favourite_default_false_and_toggle(self):
+        self.assertFalse(bm.is_bot_favourite(self.bot))
+        bm.set_bot_favourite(self.store, self.bot, True)
+        self.assertTrue(self.store.get_bot(self.bot["id"])["favourite"])
+        bm.set_bot_favourite(self.store, self.bot, False)
+        self.assertFalse(self.store.get_bot(self.bot["id"])["favourite"])
+
+    def test_mybots_kb_favourites_first_with_star(self):
+        other = _make_bot(self.store, owner=111)
+        other["name"] = "Second Bot"
+        self.store.set_bot(other)
+        bm.set_bot_favourite(self.store, other, True)
+        kb = bm.mybots_kb(self.store.user_bots(111))
+        texts = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertTrue(texts[0].startswith("⭐"))
+        self.assertIn("Second Bot", texts[0])
+        self.assertNotIn("⭐", texts[1])
+        self.assertIn("Test Bot", texts[1])
+
+    def test_favourite_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("favourite", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertFalse(got["favourite"])
+        # A damaged value reads as False, never trusted.
+        b["favourite"] = "yes"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertFalse(got["favourite"])
+
+    # -- (d) Stats average messages/day -------------------------------
+    def test_avg_msgs_per_day(self):
+        d1 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        d2 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hello", now=d2)
+        self.assertEqual(bm.avg_msgs_per_day(self.bot), 1.5)
+        self.assertEqual(bm.avg_msgs_per_day_text(self.bot), "1.5/day")
+        # A whole-number average drops the ".0".
+        self.bot["msg_history"] = {"2026-12-08": 3, "2026-12-09": 3}
+        self.assertEqual(bm.avg_msgs_per_day_text(self.bot), "3/day")
+        # Zero-count days are not days at all.
+        self.bot["msg_history"] = {"2026-12-08": 0, "2026-12-09": 4}
+        self.assertEqual(bm.avg_msgs_per_day(self.bot), 4.0)
+
+    def test_avg_msgs_per_day_empty_history(self):
+        self.assertIsNone(bm.avg_msgs_per_day(self.bot))
+        self.assertEqual(bm.avg_msgs_per_day_text(self.bot), "—")
+
+    def test_stats_text_shows_avg(self):
+        d1 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        d2 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hello", now=d2)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Aust: 1.5/day (pichle 7 din)", text)
+        # A fresh bot shows the dash, not a fake average.
+        fresh = _make_bot(self.store, owner=222)
+        self.assertIn("Aust: — (pichle 7 din)",
+                      bm.bot_detail_stats_text(fresh))
+
+    def test_stats_export_shows_avg(self):
+        d1 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        bm.record_bot_message(self.bot, "hi", now=d1)
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Aust (pichle 7 din): 2/day", body)
+        fresh = _make_bot(self.store, owner=222)
+        self.assertIn("Aust (pichle 7 din): —",
+                      bm.build_stats_export_text(fresh))
+
+    # -- (e) Private mode ----------------------------------------------
+    def test_private_mode_default_false_and_toggle(self):
+        self.assertFalse(bm.is_private_mode(self.bot))
+        bm.set_private_mode(self.store, self.bot, True)
+        self.assertTrue(self.store.get_bot(self.bot["id"])["private_mode"])
+        bm.set_private_mode(self.store, self.bot, False)
+        self.assertFalse(self.store.get_bot(self.bot["id"])["private_mode"])
+
+    def test_private_mode_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("private_mode", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertFalse(got["private_mode"])
+
+    def test_export_import_roundtrips_new_fields(self):
+        bm.apply_template(self.bot, "quote")
+        bm.set_bot_favourite(self.store, self.bot, True)
+        bm.set_private_mode(self.store, self.bot, True)
+        bm.add_bot_keyword(self.store, self.bot, "price", "Plans dekho")
+        bm.route_child_message(self.bot, "price?", 555)
+        self.store.set_bot(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["quotes"], bm.QUOTES)
+        self.assertTrue(got["favourite"])
+        self.assertTrue(got["private_mode"])
+        self.assertEqual(got["keyword_hits"], {"price": 1})
+
+
+class TestV1121ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: private mode
+    blocks every non-owner message (DM + group, commands included)
+    with one polite notice and no counting/record/alert, while the
+    owner keeps working normally."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _handlers(self):
+        app = Client("t-child-v1121", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        found = {}
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                found[hh.callback.__name__] = hh.callback
+        self.assertIn("_route", found)
+        return found
+
+    class _FakeChildUser:
+        def __init__(self, uid, name, username=None):
+            self.id = uid
+            self.first_name = name
+            self.username = username
+            self.is_bot = False
+
+    class _FakeChat:
+        def __init__(self, ctype):
+            self.type = ctype
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, ctype=None, reply_to=None,
+                     members=None):
+            self.from_user = TestV1121ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = reply_to
+            self.new_chat_members = members
+            self.replied = []  # [(text, reply_markup)]
+            if ctype is not None:
+                self.chat = TestV1121ChildRoute._FakeChat(ctype)
+
+        async def reply_text(self, text, reply_markup=None, **_kw):
+            self.replied.append((text, reply_markup))
+
+    # -- (e) Private mode via the real handler ------------------------
+    async def test_private_mode_non_owner_dm_gets_only_notice(self):
+        bm.set_private_mode(self.store, self.bot, True)
+        h = await self._handlers()
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await h["_route"](None, msg)
+        self.assertEqual([t for t, _ in msg.replied],
+                         [bm.PRIVATE_MODE_NOTICE])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 0)
+        self.assertEqual(got["users"], [])
+        self.assertEqual(self.client.sent, [])
+
+    async def test_private_mode_non_owner_group_gets_only_notice(self):
+        bm.set_private_mode(self.store, self.bot, True)
+        h = await self._handlers()
+        msg = self._FakeChildMsg(555, "Rahul", "hi there",
+                                 ctype="group")
+        await h["_route"](None, msg)
+        self.assertEqual([t for t, _ in msg.replied],
+                         [bm.PRIVATE_MODE_NOTICE])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 0)
+
+    async def test_private_mode_non_owner_command_blocked(self):
+        bm.set_private_mode(self.store, self.bot, True)
+        h = await self._handlers()
+        msg = self._FakeChildMsg(555, "Rahul", "/start")
+        await h["_route"](None, msg)
+        self.assertEqual([t for t, _ in msg.replied],
+                         [bm.PRIVATE_MODE_NOTICE])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 0)
+
+    async def test_private_mode_owner_still_works(self):
+        bm.set_private_mode(self.store, self.bot, True)
+        h = await self._handlers()
+        # The owner (111) is never blocked — and never gets the
+        # first-DM greeting either, so exactly one reply: the
+        # keyword reply.
+        msg = self._FakeChildMsg(111, "Sanji", "hi there")
+        await h["_route"](None, msg)
+        self.assertEqual([t for t, _ in msg.replied], ["Hiee! 🙂"])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 1)
+        self.assertEqual(bm.bot_user_ids(got), [111])
+
+    async def test_private_mode_off_non_owner_normal(self):
+        h = await self._handlers()
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await h["_route"](None, msg)
+        self.assertEqual([t for t, _ in msg.replied][1], "Hiee! 🙂")
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 1)
+
+
+class TestV1121Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots → Keywords ✏️ reply edit, ⭐ Favourite + 🔒 Private
+    toggles, favourites-first list — driven through the master
+    harness."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["keywords"] = {"price": "Plans dekho"}
+        self.store.set_bot(self.bot)
+
+    async def test_kwedit_buttons_present(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"kw:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"kwedit:{self.bot['id']}:0", cbs)
+            self.assertIn(f"kwdel:{self.bot['id']}:0", cbs)
+
+    async def test_kwedit_flow_preserves_keyword_and_hits(self):
+        bm.route_child_message(self.bot, "price kya hai", 555)
+        self.assertEqual(self.bot["keyword_hits"], {"price": 1})
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            await h.callback(f"kw:{self.bot['id']}")
+            q = await h.callback(f"kwedit:{self.bot['id']}:0")
+            self.assertEqual(h.sess()["mode"], "kw_edit_reply")
+            text = q.message.edited[-1][0]
+            self.assertIn("Reply badlo", text)
+            self.assertIn("Plans dekho", text)
+            msg = await h.text("Naye plans yahan dekho 🙂")
+            shown = msg.replied[-1][0]
+            self.assertIn("✅ Keyword 'price' ki reply badal gayi ✅",
+                          shown)
+            self.assertIn("Naye plans yahan dekho 🙂", shown)
+            self.assertEqual(h.sess()["mode"], "idle")
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["keywords"],
+                         {"price": "Naye plans yahan dekho 🙂"})
+        self.assertEqual(got["keyword_hits"], {"price": 1})
+
+    async def test_kwedit_too_long_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            await h.callback(f"kw:{self.bot['id']}")
+            await h.callback(f"kwedit:{self.bot['id']}:0")
+            msg = await h.text("x" * 301)
+            self.assertIn("300", msg.replied[-1][0])
+            self.assertEqual(h.sess()["mode"], "kw_edit_reply")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["keywords"],
+                {"price": "Plans dekho"})
+
+    async def test_fav_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"bot:{self.bot['id']}")
+            self.assertIn("Favourite: —", q.message.edited[-1][0])
+            self.assertIn(f"fav:{self.bot['id']}",
+                          _kb_callbacks(q.message.edited[-1][1]))
+            q = await h.callback(f"fav:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Favourite: ⭐ Haan", text)
+            self.assertIn("⭐ Favourite: ON ✅",
+                          [b.text for row in q.message.edited[-1][1].inline_keyboard for b in row])
+            self.assertTrue(
+                self.store.get_bot(self.bot["id"])["favourite"])
+            q = await h.callback(f"fav:{self.bot['id']}")
+            self.assertIn("Favourite: —", q.message.edited[-1][0])
+            self.assertFalse(
+                self.store.get_bot(self.bot["id"])["favourite"])
+
+    async def test_priv_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"bot:{self.bot['id']}")
+            self.assertIn("Private mode: OFF ⛔", q.message.edited[-1][0])
+            self.assertIn(f"priv:{self.bot['id']}",
+                          _kb_callbacks(q.message.edited[-1][1]))
+            q = await h.callback(f"priv:{self.bot['id']}")
+            self.assertIn("Private mode: ON ✅", q.message.edited[-1][0])
+            self.assertTrue(
+                self.store.get_bot(self.bot["id"])["private_mode"])
+            q = await h.callback(f"priv:{self.bot['id']}")
+            self.assertIn("Private mode: OFF ⛔", q.message.edited[-1][0])
+            self.assertFalse(
+                self.store.get_bot(self.bot["id"])["private_mode"])
+
+    async def test_mybots_list_favourite_first_flow(self):
+        other = _make_bot(self.store, owner=111)
+        other["name"] = "Second Bot"
+        self.store.set_bot(other)
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{other['id']}")
+            await h.callback(f"fav:{other['id']}")
+            q = await h.callback("mybots")
+            texts = [b.text for row in q.message.edited[-1][1].inline_keyboard for b in row]
+            self.assertTrue(texts[0].startswith("⭐"))
+            self.assertIn("Second Bot", texts[0])
+            self.assertIn("Test Bot", texts[1])
 
 
 if __name__ == "__main__":
