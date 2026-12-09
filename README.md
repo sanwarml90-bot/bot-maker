@@ -1,7 +1,45 @@
-# Bot Creater v1.1.17 🤖
+# Bot Creater v1.1.18 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.18 — Dice Bot template, Kal (yesterday) stat, child-bot /id, /start quick buttons, Owner Panel activity feed (2026-12-09)
+
+Cycle 14 of the 30-min improvement loop.
+
+- **🎲 New template: Dice Bot** — New Bot picker me teerahvaan
+  template. Kismat aazmane wala welcome, keywords (`dice`, `pasha`,
+  `number`, `luck` — har ek pe chhoti Hinglish reply) aur `/roll`
+  command jo har baar random 1–6 dice result deta hai (🎲 Dice gira
+  — N!). AI chat OFF rehta hai — ye template Joke/Music/News/Game
+  template ki tarah fixed replies se chalta hai. `/roll` ab har bot
+  ke liye built-in hai (isliye custom command ke roop me reserved
+  hai — `/start`, `/help` ki tarah overwrite nahi ho sakta).
+- **📅 Stats — Kal: N msgs** — Stats screen pe "Aaj: N msgs" ke
+  saath ab "Kal: N msgs" bhi dikhta hai: IST date badalte hi pichle
+  din ka count `prev_day_msgs` me save ho jata hai. Purane bots ke
+  liye backfill 0 hota hai; export/import me round-trip karta hai.
+- **🆔 Child-bot /id command** — Koi bhi user child bot me `/id`
+  likhe to use apni Telegram ID (+ first name) milti hai, jaise
+  "Tumhari ID: 123456789". AI chat OFF ho tab bhi kaam karta hai,
+  `/help` me listed hai, aur `/feedback` ki tarah kabhi command
+  count me nahi gina jata. Owners ise custom command se overwrite
+  nahi kar sakte — `id` reserved list me hai.
+- **🔘 /start quick buttons** — Child bot ka private `/start` reply
+  ab teen quick buttons ke saath aata hai — ℹ️ About, ❓ Help,
+  💬 Feedback — jo pehle se maujood /about, /help aur /feedback
+  behaviour pe le jate hain (Feedback button /feedback likhne ka
+  prompt deta hai). Owner ke stored URL buttons bhi saath me rehte
+  hain. Group me /start aur group welcome messages button-free
+  rehte hain — buttons sirf private /start pe aate hain.
+- **📜 Owner Panel → Activity feed** — Owner Panel me naya button:
+  haal ki events ki list (newest first, max 20) — naya user pehli
+  baar child bot me aaye, /feedback mile, per-bot broadcast bheja
+  jaye, ya owner broadcast bheja jaye. Har line me time (IST) +
+  bot + event. Read-only screen hai (Back only); khaali ho to
+  "Abhi koi activity nahi hai." dikhta hai. Export/import me
+  round-trip karta hai; purane stores ke liye backfill khaali list
+  hoti hai.
 
 ## v1.1.17 — News Bot template, busiest-hour stat, custom AI system prompt, broadcast active-users target, auto-backup interval (2026-12-09)
 

@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.17 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.18 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -7,7 +7,7 @@ Architecture (single process, one Railway service later):
     child token, started/stopped on demand from the master.
   * Data: local JSON store (path via env BOTMAKER_DATA_FILE), no database.
   * Owner Panel: owner-only (/panel + main-menu button) — dashboard, users,
-    all bots, AI settings, broadcast, logs, maintenance.
+    all bots, AI settings, broadcast, logs, maintenance, activity feed.
 
 Secrets live ONLY in env vars — never in code, tests, docs or data files.
 Child bot tokens are stored in data.json (needed to run them) and are NEVER
@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.17"
+VERSION = "1.1.18"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -126,6 +126,14 @@ AI_DAILY_LIMIT_NOTICE = (
 # v1.1.16: per-bot broadcast history entries kept (same cap as the
 # owner broadcast history, MAX_BROADCAST_HISTORY).
 MAX_BOT_BROADCAST_HISTORY = 5
+# v1.1.18: Owner Panel activity-feed entries kept (newest first).
+MAX_ACTIVITY_ENTRIES = 20
+# v1.1.18: prompt the child Feedback quick button sends the user —
+# tells them to type /feedback <text>.
+CHILD_FEEDBACK_PROMPT = (
+    "💬 Feedback bhejne ke liye likho:\n"
+    "/feedback <apni baat> — jaise: /feedback bot bahut achha hai 🙂"
+)
 # v1.1.17: per-bot custom AI system prompt (My Bots -> AI Prompt).
 # Empty / Reset = the built-in default prompt (ai_prompt).
 MAX_AI_SYSTEM_PROMPT_LEN = 500
@@ -361,6 +369,11 @@ class Store:
         # v1.1.9: owner broadcast history (newest last in storage,
         # shown newest first) — capped at MAX_BROADCAST_HISTORY.
         data.setdefault("broadcast_history", [])
+        # v1.1.18: Owner Panel activity feed (newest first, capped at
+        # MAX_ACTIVITY_ENTRIES) — a damaged value is reset to empty,
+        # so stores created before v1.1.18 behave like new ones.
+        if not isinstance(data.get("activity"), list):
+            data["activity"] = []
         for bot in data.get("bots", {}).values():
             if isinstance(bot, dict):
                 _normalize_bot_fields(bot)
@@ -494,6 +507,10 @@ class Store:
                 "date": datetime.now(IST).strftime("%Y-%m-%d"),
                 "count": 0,
             },
+            # Messages yesterday (v1.1.18): the previous IST day's
+            # count, stored when daily_msgs rolls over (see
+            # record_daily_msg) — shown as "Kal: N msgs" on Stats.
+            "prev_day_msgs": 0,
             # New users today (v1.1.14): {"date": YYYY-MM-DD (IST),
             # "count": N} — counts a user only the FIRST time this
             # bot sees them (same rollover pattern as daily_msgs).
@@ -772,6 +789,10 @@ def _normalize_bot_fields(bot: dict) -> None:
             "date": datetime.now(IST).strftime("%Y-%m-%d"),
             "count": 0,
         }
+    # (v1.1.18): messages yesterday — a damaged value (not an int)
+    # is reset to 0, so pre-v1.1.18 bots behave like new ones.
+    if not isinstance(bot.get("prev_day_msgs"), int):
+        bot["prev_day_msgs"] = 0
     # (v1.1.14): custom /rules text, group welcome (toggle + text),
     # new-users-today and the fixed joke list. A damaged
     # daily_new_users (same shape as daily_msgs) is backfilled to
@@ -1381,6 +1402,25 @@ TEMPLATES = {
                 "khabar": "📰 Khabar sunni hai? /news likho — aaj ki headlines milegi!",
                 "headline": "📰 Aaj ki headlines dekhni hain? /news likho!",
                 "taaza": "📰 Taaza khabar ke liye /news likho 🙂",
+            },
+        },
+    },
+    "dicebot": {
+        "label": "🎲 Dice Bot",
+        "desc": "Dice roll aur kismat aazmane wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎲 Main tumhara dice bot hoon — kismat aazmani ho to /roll likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎲 Main tumhara dice bot hoon — kismat aazmani ho to /roll likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/roll — dice roll karo (1–6)\n\nKeywords: dice, pasha, number, luck", "buttons": []},
+                "/roll": {"text": "🎲 Dice roll karna hai? /roll likho 🙂", "buttons": []},
+            },
+            "keywords": {
+                "dice": "🎲 Dice roll karna hai? /roll likho — kismat aazmao!",
+                "pasha": "🎲 Pasha phenkna hai? /roll likho 🙂",
+                "number": "🔢 Apna lucky number dekhna hai? /roll likho — dice batayega!",
+                "luck": "🍀 Kismat aazmani hai? /roll likho, dice girao!",
             },
         },
     },
@@ -2113,6 +2153,38 @@ def markup_from_buttons(buttons):
     ])
 
 
+def child_start_markup(buttons):
+    """The child bot's /start keyboard (v1.1.18): the owner's stored
+    URL buttons (if any) plus one row of quick buttons — About, Help
+    and Feedback — as callback buttons. Private /start only; group
+    welcomes never get buttons."""
+    rows = []
+    base = markup_from_buttons(buttons)
+    if base is not None:
+        rows = [list(row) for row in base.inline_keyboard]
+    rows.append([
+        InlineKeyboardButton("ℹ️ About", callback_data="child_about"),
+        InlineKeyboardButton("❓ Help", callback_data="child_help"),
+        InlineKeyboardButton("💬 Feedback",
+                             callback_data="child_feedback"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
+def child_quick_button_reply(bot: dict, data: str):
+    """The reply text for a child /start quick button (v1.1.18):
+    About -> the bot's /about text, Help -> its /help text, Feedback
+    -> a prompt to type /feedback <text>. None for anything else.
+    Pure — the async handler just sends what this returns."""
+    if data == "child_about":
+        return bot_about_text(bot)
+    if data == "child_help":
+        return help_text(bot)
+    if data == "child_feedback":
+        return CHILD_FEEDBACK_PROMPT
+    return None
+
+
 def help_text(bot: dict) -> str:
     # v1.1.10: the owner's custom /help text wins when set — the
     # auto-built list is only the default.
@@ -2126,6 +2198,9 @@ def help_text(bot: dict) -> str:
     cmds = set((bot.get("commands") or {}).keys())
     cmds |= set((bot.get("custom_commands") or {}).keys())
     cmds.add("/feedback")
+    # v1.1.18: /id is a built-in child command for every bot (own
+    # Telegram id), so it is listed too.
+    cmds.add("/id")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -3051,7 +3126,8 @@ def record_bot_message(bot: dict, text: str, now=None,
     bot["cmd_counts"] ({"command": n}) — /start, /help, /about and
     custom commands all count, with any @botname mention stripped.
     (v1.1.10) /feedback is a message, not a counted command — it bumps
-    msg_count only, never cmd_count/cmd_counts. Every message also
+    msg_count only, never cmd_count/cmd_counts. (v1.1.18) /id is the
+    same — a message, never a counted command. Every message also
     rolls bot["daily_msgs"] forward (count for today, IST).
     (v1.1.15) When user_id is given, the message is also counted in
     bot["user_msgs"] (the Top users leaderboard) — at this same
@@ -3073,6 +3149,10 @@ def record_bot_message(bot: dict, text: str, now=None,
     if stripped.startswith("/"):
         cmd = stripped.split()[0].split("@")[0].lower()
         if cmd == "/feedback":
+            return
+        # (v1.1.18) /id is a message, not a counted command — it bumps
+        # msg_count only, never cmd_count/cmd_counts, like /feedback.
+        if cmd == "/id":
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -3119,6 +3199,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
+        f"Kal: {daily_msgs_yesterday(bot)} msgs\n"
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
         f"{busiest_line}"
@@ -3491,7 +3572,11 @@ _CUSTOM_CMD_RE = re.compile(r"^/[a-z0-9_]{1,31}$")
 # Built-ins a custom command must never shadow: /start + /help (spec),
 # plus /about (served from about_text for every bot), /stats (owner-only)
 # and /broadcast (owner-only) — a custom one would silently never fire.
-RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast")
+# (v1.1.18) /id (every user's own id, works even with AI off) and
+# /roll (the Dice Bot's random 1–6 roll, served for every bot) are
+# built-ins too, so they are reserved for the same reason.
+RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
+                     "/id", "/roll")
 
 
 def validate_custom_command_name(name: str):
@@ -3516,7 +3601,7 @@ def add_bot_custom_command(store: Store, bot: dict, name: str,
         return False, (
             "Command galat hai — '/' se shuru ho, 2–32 chars, sirf "
             "chhote akshar/digits/underscore. /start, /help, /about, "
-            "/stats aur /broadcast reserved hain."
+            "/stats, /broadcast, /id aur /roll reserved hain."
         )
     reply = (reply or "").strip()
     if not reply:
@@ -3781,6 +3866,44 @@ def broadcast_history_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+def record_activity(store: Store, bot_name: str, text: str,
+                    now=None) -> None:
+    """Record one event in the Owner Panel activity feed (v1.1.18):
+    {time IST, bot, text}, newest first, capped at
+    MAX_ACTIVITY_ENTRIES. Pure storage — the caller saves via the
+    store. A damaged activity list is reset to empty first."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    entries = store.data.get("activity")
+    if not isinstance(entries, list):
+        entries = store.data["activity"] = []
+    entries.insert(0, {
+        "time": now.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST"),
+        "bot": str(bot_name or "—"),
+        "text": str(text),
+    })
+    del entries[MAX_ACTIVITY_ENTRIES:]
+    store.save()
+
+
+def activity_feed_text(store: Store) -> str:
+    """Owner Panel activity feed (v1.1.18): the last 20 recorded
+    events, newest first — time (IST) + bot + text per line.
+    Empty state when nothing has been recorded yet."""
+    entries = store.data.get("activity") or []
+    lines = ["📜 **Activity**\n"]
+    if not entries:
+        lines.append("Abhi koi activity nahi hai.")
+        return "\n".join(lines)
+    for entry in entries:
+        lines.append(
+            f"• {entry.get('time', '?')} — {entry.get('bot', '?')}: "
+            f"{entry.get('text', '')}")
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------------
 # v1.1.10 — custom /help text, per-bot restart, per-bot block/unblock,
 # child-bot /feedback, messages-today stats. Pure helpers (no network)
@@ -3810,12 +3933,26 @@ def daily_msgs_today(bot: dict, now=None) -> int:
     return count if isinstance(count, int) else 0
 
 
+def daily_msgs_yesterday(bot: dict) -> int:
+    """Messages this bot got YESTERDAY (IST). Stored when daily_msgs
+    rolls over (see record_daily_msg); a bot that never rolled over
+    reads as 0. Pure — no date math here, the rollover did it."""
+    prev = bot.get("prev_day_msgs")
+    return prev if isinstance(prev, int) else 0
+
+
 def record_daily_msg(bot: dict, now=None) -> None:
     """Count one message for today (IST): same date bumps the count,
-    a new date resets it to 1. Pure — the caller saves the bot."""
+    a new date resets it to 1. (v1.1.18) On a new date the OLD day's
+    count is first stored in bot["prev_day_msgs"], so the Stats
+    screen can show "Kal: N msgs". Pure — the caller saves the bot."""
     today = today_ist_str(now)
     daily = bot.get("daily_msgs")
     if not isinstance(daily, dict) or daily.get("date") != today:
+        if isinstance(daily, dict):
+            old = daily.get("count")
+            if isinstance(old, int):
+                bot["prev_day_msgs"] = old
         bot["daily_msgs"] = {"date": today, "count": 1}
         return
     count = daily.get("count")
@@ -3907,6 +4044,10 @@ async def maybe_send_feedback(client, store: Store, bot: dict,
     # (v1.1.15) Also store it in the bot's feedback inbox (newest
     # first, last 10 kept) — the Owner Panel reads it from there.
     record_feedback(bot, user_id, name, text)
+    # (v1.1.18) Record it in the Owner Panel activity feed too.
+    record_activity(store, bot.get("name"),
+                    f"Feedback: {(name or '—').strip() or '—'} "
+                    f"({user_id})")
     store.set_bot(bot)
     owner_id = bot.get("owner_id")
     if client is None or not owner_id:
@@ -3947,7 +4088,8 @@ async def restart_child_bot(store: Store, bot: dict) -> tuple:
 
 
 def route_child_message(bot: dict, text: str, user_id: int,
-                        now: float = None, is_group: bool = False) -> dict:
+                        now: float = None, is_group: bool = False,
+                        user_name: str = "") -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
     ai=True means: no fixed reply — answer with the bot's AI chat.
@@ -3967,7 +4109,13 @@ def route_child_message(bot: dict, text: str, user_id: int,
     (a bot without a joke list falls through to its /joke command
     text, then to custom commands). (v1.1.16) /dice rotates through
     the bot's fixed dice faces the same way (a bot without a dice
-    list falls through to its /dice command text)."""
+    list falls through to its /dice command text). (v1.1.18) /id
+    replies with the user's own Telegram id (+ first name when the
+    caller passes user_name) for every bot, even with AI off, and is
+    never counted as a command; /roll replies with a random 1–6 dice
+    result for every bot (the Dice Bot template's command); /start
+    carries "start": True so the handler can add the About/Help/
+    Feedback quick buttons in a private chat."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -4008,8 +4156,27 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 text = cfg.get("text") or bot.get("welcome", "")
             else:
                 text = default_welcome_text(bot)
+            # (v1.1.18) "start": True tells the handler this is a
+            # /start reply, so it can add the About/Help/Feedback
+            # quick buttons in a private chat (never in a group).
             return {"text": text,
-                    "buttons": cfg.get("buttons") or None, "ai": False}
+                    "buttons": cfg.get("buttons") or None, "ai": False,
+                    "start": True}
+        if cmd == "/id":
+            # v1.1.18: /id works for EVERY bot, even when AI chat is
+            # OFF — the user's own Telegram id (+ first name when
+            # the caller passed it). Never a counted command.
+            reply = f"🆔 Tumhari ID: {user_id}"
+            name = (user_name or "").strip()
+            if name:
+                reply += f"\nNaam: {name}"
+            return {"text": reply, "buttons": None, "ai": False}
+        if cmd == "/roll":
+            # v1.1.18: the Dice Bot's /roll — a random 1–6 dice result
+            # for every bot (same face style as the Game Bot's /dice).
+            # It runs before the command lookup, so it always rolls.
+            return {"text": f"🎲 Dice gira — {random.randint(1, 6)}!",
+                    "buttons": None, "ai": False}
         if cmd == "/joke":
             # v1.1.14: Joke Bot's /joke rotates through the bot's
             # fixed joke list (by message count — every /joke is a
@@ -4491,7 +4658,8 @@ def panel_kb(store=None):
         [_btn("📊 Dashboard", "panel_dashboard"), _btn("👥 Users", "panel_users")],
         [_btn("🤖 All Bots", "panel_bots"), _btn("🧠 AI Settings", "panel_ai")],
         [_btn("📣 Broadcast", "panel_broadcast"), _btn("📜 Logs", "panel_logs")],
-        [_btn("📜 Broadcast history", "panel_bcast_history")],
+        [_btn("📜 Broadcast history", "panel_bcast_history"),
+         _btn("📜 Activity", "panel_activity")],
         [_btn("📊 Usage", "panel_usage")],
         [_btn("🏆 Top bots", "panel_topbots")],
         [_btn("💬 Feedbacks", "panel_feedbacks"),
@@ -5032,6 +5200,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # Back only.
         return (feedbacks_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_activity":
+        # v1.1.18: the activity feed — recent events across all bots,
+        # newest first. Read-only: Back only.
+        return (activity_feed_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -5255,6 +5428,26 @@ def _register_child_handlers(client: Client, bot_id: str):
             except Exception:
                 pass
 
+    @client.on_callback_query()
+    async def _quick_buttons(_c, query: CallbackQuery):
+        # (v1.1.18) The /start quick buttons — About / Help /
+        # Feedback. The reply text comes from the pure helper, so
+        # the routing is unit-testable without the network.
+        bot = store.get_bot(bot_id)
+        if not bot or not bot.get("on"):
+            return
+        reply = child_quick_button_reply(bot, query.data or "")
+        if reply is None:
+            return
+        try:
+            await query.answer()
+        except Exception:
+            pass
+        try:
+            await query.message.reply_text(reply)
+        except Exception:
+            pass
+
     @client.on_message(filters.private | filters.group)
     async def _route(_c, msg: Message):
         bot = store.get_bot(bot_id)
@@ -5313,6 +5506,13 @@ def _register_child_handlers(client: Client, bot_id: str):
         sender = MASTER_CLIENT if MASTER_CLIENT is not None else _c
         await maybe_send_new_user_alert(
             sender, bot, user.id, user.first_name or "", is_new)
+        # (v1.1.18) A first sighting is also an activity-feed event —
+        # recorded whether or not the owner alert is switched on.
+        if is_new:
+            record_activity(
+                store, bot.get("name"),
+                f"Naya user: {(user.first_name or '—').strip() or '—'} "
+                f"({user.id})")
 
         # Owner-only broadcast: /broadcast <text> (or reply to a message).
         if text.startswith("/broadcast") and user.id == bot.get("owner_id"):
@@ -5331,12 +5531,16 @@ def _register_child_handlers(client: Client, bot_id: str):
                     continue
             # v1.1.16: record it in this bot's broadcast history.
             record_bot_broadcast(bot, sent)
+            # (v1.1.18) And in the Owner Panel activity feed.
+            record_activity(store, bot.get("name"),
+                            f"Broadcast: {sent} users ko bheja")
             log_event(store, bot_id, f"broadcast: {sent} users ko bheja")
             await msg.reply_text(f"📣 Broadcast ho gaya — {sent} users ko bheja.")
             return
 
         routed = route_child_message(bot, text, user.id,
-                                     is_group=_msg_is_group(msg))
+                                     is_group=_msg_is_group(msg),
+                                     user_name=user.first_name or "")
         # v1.1.10: /feedback — forward it to the bot's owner (the
         # master bot's client sends it when available, else this
         # child bot's client) and count it. The thanks reply comes
@@ -5379,9 +5583,16 @@ def _register_child_handlers(client: Client, bot_id: str):
                 await msg.reply_text(bot_ai_fallback_text(bot))
             return
         if routed.get("text"):
+            # (v1.1.18) A private /start gets the About/Help/Feedback
+            # quick buttons; a group /start keeps only the owner's
+            # stored URL buttons (group welcomes stay button-free).
+            if routed.get("start") and not _msg_is_group(msg):
+                markup = child_start_markup(routed.get("buttons"))
+            else:
+                markup = markup_from_buttons(routed.get("buttons"))
             await msg.reply_text(
                 routed["text"],
-                reply_markup=markup_from_buttons(routed.get("buttons")),
+                reply_markup=markup,
             )
 
 
@@ -5839,6 +6050,11 @@ def register_master_handlers(app: Client):
                 record_broadcast_history(
                     store, BROADCAST_TARGETS.get(target, "All users"),
                     sent)
+                # (v1.1.18) And in the Owner Panel activity feed.
+                record_activity(
+                    store, "Bot Creater",
+                    f"Broadcast [{BROADCAST_TARGETS.get(target, 'All users')}]: "
+                    f"{sent}/{len(recipients)} users ko bheja")
                 nav.reset()
                 nav.push("panel")
                 await query.message.edit_text(
@@ -6882,6 +7098,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_feedbacks":
                 nav.push("panel_feedbacks")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_activity":
+                nav.push("panel_activity")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_restart_all":
