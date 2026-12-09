@@ -11923,9 +11923,10 @@ class TestV1125(unittest.TestCase):
             "Weekend")
         # Unknown repeat + bad index are rejected, value untouched.
         # ("monthly" was the invalid value here before v1.1.31 made
-        # it a real repeat — "yearly" is still invalid.)
+        # it a real repeat, "yearly" before v1.1.34 — "hourly" is
+        # still invalid.)
         ok, _ = bm.set_bot_schedule_repeat(
-            self.store, self.bot, 0, "yearly")
+            self.store, self.bot, 0, "hourly")
         self.assertFalse(ok)
         ok, _ = bm.set_bot_schedule_repeat(
             self.store, self.bot, 5, "weekdays")
@@ -11959,11 +11960,12 @@ class TestV1125(unittest.TestCase):
             {"repeat": "weekend"}, sunday.astimezone(bm.IST)))
         # Missing / damaged repeat reads as daily — never blocks.
         # ("monthly" was the damaged value here before v1.1.31 made
-        # it a real repeat — "yearly" is still invalid.)
+        # it a real repeat, "yearly" before v1.1.34 — "hourly" is
+        # still invalid.)
         self.assertTrue(bm.schedule_repeat_due(
             {}, monday.astimezone(bm.IST)))
         self.assertTrue(bm.schedule_repeat_due(
-            {"repeat": "yearly"}, saturday.astimezone(bm.IST)))
+            {"repeat": "hourly"}, saturday.astimezone(bm.IST)))
 
     def test_due_schedules_honour_repeat(self):
         bm.add_bot_schedule(self.store, self.bot, "09:30", "Daily msg")
@@ -11998,10 +12000,11 @@ class TestV1125(unittest.TestCase):
         self.assertEqual(got["schedules"][0]["repeat"], "daily")
         # A damaged repeat backfills to daily too. ("monthly"
         # was the damaged value here before v1.1.31 made it a real
-        # repeat — "yearly" is still invalid.)
+        # repeat, "yearly" before v1.1.34 — "hourly" is still
+        # invalid.)
         with open(self.path, encoding="utf-8") as fh:
             data = json.load(fh)
-        data["bots"][self.bot["id"]]["schedules"][0]["repeat"] = "yearly"
+        data["bots"][self.bot["id"]]["schedules"][0]["repeat"] = "hourly"
         with open(self.path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
         got = bm.Store(self.path).get_bot(self.bot["id"])
@@ -15780,6 +15783,440 @@ class TestV1133Flows(unittest.IsolatedAsyncioTestCase):
             q = await h.callback(f"bfeedback:{self.bot['id']}")
             self.assertIn("Abhi koi feedback nahi hai.",
                           q.message.edited[-1][0])
+
+
+class TestV1134(unittest.TestCase):
+    """v1.1.34: schedule repeat "Yearly", per-bot "Saare banned words
+    saaf karo", per-bot "Saare custom commands saaf karo", Owner
+    Panel "Saare keywords" + "Saare custom commands" overviews,
+    /rules reserved (drive-by hardening).
+
+    NOTE on the brief: three of the five briefed items already
+    existed in code and were verified, not built —
+    (a) the Music Bot template (v1.1.15, TEMPLATES["music"]: label
+    "🎵 Music Bot", /song command, keywords gaana/music/song);
+    (b) child-bot /rules (v1.1.14: route_child_message serves
+    bot_rules_text — the owner's custom text when set, else the
+    default group rules — DM + group, and CHILD_MENU_COMMANDS
+    already lists ("/rules", "Group rules")); the only gap was
+    "/rules" missing from RESERVED_COMMANDS, closed here;
+    (c) the Stats last-7-days daily breakdown (v1.1.20:
+    msg_history_lines + the "Pichle 7 din:" block in
+    bot_detail_stats_text — one "YYYY-MM-DD: N msgs" line per day,
+    newest first — already visibly different from both the
+    "Is hafte" calendar-week line and the v1.1.33 "Pichle 7 din
+    (total)" line). Replacements, per the brief's backup rule:
+    Yearly repeat, clear-all banned words, and the Owner Panel
+    custom-commands overview."""
+
+    # Wed 2026-12-09 18:22 IST = 12:52 UTC (cycle 30 run time).
+    NOW_UTC = datetime(2026, 12, 9, 12, 52, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (sub 1) Schedule repeat "Yearly" ---------------------------
+    def test_yearly_repeat_due_jan_first_only(self):
+        jan1 = datetime(2027, 1, 1, 4, 0,
+                        tzinfo=timezone.utc).astimezone(bm.IST)
+        jan2 = datetime(2027, 1, 2, 4, 0,
+                        tzinfo=timezone.utc).astimezone(bm.IST)
+        dec31 = datetime(2026, 12, 31, 4, 0,
+                         tzinfo=timezone.utc).astimezone(bm.IST)
+        self.assertTrue(
+            bm.schedule_repeat_due({"repeat": "yearly"}, jan1))
+        self.assertFalse(
+            bm.schedule_repeat_due({"repeat": "yearly"}, jan2))
+        self.assertFalse(
+            bm.schedule_repeat_due({"repeat": "yearly"}, dec31))
+
+    def test_set_repeat_yearly_ok_and_label(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        ok, info = bm.set_bot_schedule_repeat(
+            self.store, self.bot, 0, "yearly")
+        self.assertTrue(ok, info)
+        self.assertEqual(self.bot["schedules"][0]["repeat"], "yearly")
+        self.assertEqual(
+            bm.schedule_repeat_label(self.bot["schedules"][0]),
+            "Yearly")
+        self.assertIn("Yearly", info)
+        # The invalid-repeat error now names Yearly as a real pick.
+        ok, info = bm.set_bot_schedule_repeat(
+            self.store, self.bot, 0, "hourly")
+        self.assertFalse(ok)
+        self.assertIn("Yearly", info)
+        self.assertEqual(self.bot["schedules"][0]["repeat"], "yearly")
+
+    def test_next_run_yearly_reaches_next_jan_first(self):
+        # From 09 Dec 2026, a 09:30 yearly schedule fires next on
+        # 1 Jan 2027 — the 366-day lookahead reaches it.
+        nxt = bm.next_schedule_run(
+            {"time": "09:30", "repeat": "yearly"}, now=self.NOW_UTC)
+        self.assertIsNotNone(nxt)
+        self.assertEqual((nxt.year, nxt.month, nxt.day), (2027, 1, 1))
+        self.assertEqual((nxt.hour, nxt.minute), (9, 30))
+        # Past 09:30 on 1 Jan 2027 itself: next run is 1 Jan 2028.
+        jan1_late = datetime(2027, 1, 1, 4, 30, tzinfo=timezone.utc)
+        nxt2 = bm.next_schedule_run(
+            {"time": "09:30", "repeat": "yearly"}, now=jan1_late)
+        self.assertEqual((nxt2.year, nxt2.month, nxt2.day),
+                         (2028, 1, 1))
+        # The longer lookahead did not break monthly: from 09 Dec
+        # 2026 a monthly 09:30 schedule still lands on 1 Jan 2027.
+        nxt3 = bm.next_schedule_run(
+            {"time": "09:30", "repeat": "monthly"}, now=self.NOW_UTC)
+        self.assertEqual((nxt3.year, nxt3.month, nxt3.day),
+                         (2027, 1, 1))
+
+    def test_yearly_due_schedules_only_on_jan_first(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Saalana!")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "yearly")
+        jan1 = datetime(2027, 1, 1, 4, 0, tzinfo=timezone.utc)
+        jan2 = datetime(2027, 1, 2, 4, 0, tzinfo=timezone.utc)
+        due_jan1 = [s["text"] for _b, s in
+                    bm.due_schedules(self.store, jan1)]
+        self.assertEqual(due_jan1, ["Saalana!"])
+        due_jan2 = [s["text"] for _b, s in
+                    bm.due_schedules(self.store, jan2)]
+        self.assertEqual(due_jan2, [])
+
+    def test_repeat_picker_has_yearly_button(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Hi!")
+        cbs = _kb_callbacks(bm.schedules_kb(self.bot))
+        self.assertIn(f"schedrep:{self.bot['id']}:0:yearly", cbs)
+        self.assertIn(f"schedrep:{self.bot['id']}:0:monthly", cbs)
+
+    # -- (b) /rules reserved (drive-by hardening) -------------------
+    def test_rules_is_reserved_and_in_menu(self):
+        self.assertFalse(bm.add_bot_custom_command(
+            self.store, self.bot, "/rules", "fake")[0])
+        self.assertIn("/rules", bm.RESERVED_COMMANDS)
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertIn(("/rules", "Group rules"), menu)
+        # A template never duplicates the base /rules entry.
+        bm.apply_template(self.bot, "welcome")
+        cmds = [c for c, _ in bm.build_child_menu_commands(self.bot)]
+        self.assertEqual(cmds.count("/rules"), 1)
+
+    def test_rules_routes_custom_then_default_dm_and_group(self):
+        r = bm.route_child_message(self.bot, "/rules", 999)
+        self.assertIn("Group Rules", r["text"])
+        self.assertFalse(r["ai"])
+        r = bm.route_child_message(self.bot, "/rules", 999,
+                                   is_group=True)
+        self.assertIn("Group Rules", r["text"])
+        ok, _ = bm.set_bot_rules_text(self.store, self.bot,
+                                      "Mere rules: no spam.")
+        self.assertTrue(ok)
+        r = bm.route_child_message(self.bot, "/rules", 999)
+        self.assertEqual(r["text"], "Mere rules: no spam.")
+        r = bm.route_child_message(self.bot, "/rules", 999,
+                                   is_group=True)
+        self.assertEqual(r["text"], "Mere rules: no spam.")
+
+    # -- (sub 2) Saare banned words saaf karo -----------------------
+    def test_clear_bot_banned_words_removes_only_this_bot(self):
+        bot2 = _make_bot(self.store, owner=111)
+        for w in ("spam", "bad"):
+            self.assertTrue(
+                bm.add_bot_banned_word(self.store, self.bot, w)[0])
+        self.assertTrue(
+            bm.add_bot_banned_word(self.store, bot2, "junk")[0])
+        self.assertEqual(
+            bm.clear_bot_banned_words(self.store, self.bot), 2)
+        self.assertEqual(self.bot["banned_words"], [])
+        self.assertEqual(bot2["banned_words"], ["junk"])
+        # Empty already: 0, no crash, other bot still untouched.
+        self.assertEqual(
+            bm.clear_bot_banned_words(self.store, self.bot), 0)
+        self.assertEqual(bot2["banned_words"], ["junk"])
+
+    def test_clear_banned_preserves_other_bot_fields(self):
+        bm.apply_template(self.bot, "finance")
+        bm.add_bot_keyword(self.store, self.bot, "hi", "Hiee! 🙂")
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah")
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        bm.clear_bot_banned_words(self.store, self.bot)
+        self.assertEqual(self.bot["banned_words"], [])
+        self.assertIn("hi", self.bot["keywords"])
+        self.assertIn("/price", self.bot["custom_commands"])
+        self.assertIn("/tip", self.bot["commands"])
+        self.assertEqual(len(self.bot["schedules"]), 1)
+
+    def test_banned_kb_clear_button_only_when_words(self):
+        cbs = _kb_callbacks(bm.banned_kb(self.bot))
+        self.assertNotIn(f"bannedclear:{self.bot['id']}", cbs)
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        cbs = _kb_callbacks(bm.banned_kb(self.bot))
+        self.assertIn(f"bannedclear:{self.bot['id']}", cbs)
+
+    def test_banned_words_text_matches_screen(self):
+        # The extracted helper renders exactly the old screen text.
+        self.assertIn("0/10 words", bm.banned_words_text(self.bot))
+        self.assertIn("Abhi koi banned word nahi hai",
+                      bm.banned_words_text(self.bot))
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        text = bm.banned_words_text(self.bot)
+        self.assertIn("1/10 words", text)
+        self.assertIn("• `spam`", text)
+
+    # -- (d) Saare custom commands saaf karo -----------------------
+    def test_clear_bot_custom_commands_removes_only_this_bot(self):
+        bot2 = _make_bot(self.store, owner=111)
+        self.assertTrue(bm.add_bot_custom_command(
+            self.store, self.bot, "/price", "₹100")[0])
+        self.assertTrue(bm.add_bot_custom_command(
+            self.store, self.bot, "/hello", "Hi!")[0])
+        self.assertTrue(bm.add_bot_custom_command(
+            self.store, bot2, "/other", "x")[0])
+        self.assertEqual(
+            bm.clear_bot_custom_commands(self.store, self.bot), 2)
+        self.assertEqual(self.bot["custom_commands"], {})
+        self.assertEqual(list(bot2["custom_commands"]), ["/other"])
+        self.assertEqual(
+            bm.clear_bot_custom_commands(self.store, self.bot), 0)
+
+    def test_clear_commands_preserves_template_commands(self):
+        bm.apply_template(self.bot, "finance")
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        bm.clear_bot_custom_commands(self.store, self.bot)
+        self.assertEqual(self.bot["custom_commands"], {})
+        # Template commands (/tip) are NOT custom commands.
+        self.assertIn("/tip", self.bot["commands"])
+
+    def test_customcmds_kb_clear_button_only_when_commands(self):
+        cbs = _kb_callbacks(bm.customcmds_kb(self.bot))
+        self.assertNotIn(f"cmdclear:{self.bot['id']}", cbs)
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        cbs = _kb_callbacks(bm.customcmds_kb(self.bot))
+        self.assertIn(f"cmdclear:{self.bot['id']}", cbs)
+
+    def test_customcmds_text_matches_screen(self):
+        self.assertIn("0/10 commands", bm.customcmds_text(self.bot))
+        self.assertIn("Abhi koi custom command nahi hai",
+                      bm.customcmds_text(self.bot))
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        text = bm.customcmds_text(self.bot)
+        self.assertIn("1/10 commands", text)
+        self.assertIn("• `/price` → ₹100", text)
+
+    # -- (e) Owner Panel "Saare keywords" ---------------------------
+    def test_all_keywords_text_lists_all_bots_sorted(self):
+        bot2 = _make_bot(self.store, owner=111)
+        bot2["name"] = "Alpha Bot"
+        self.store.set_bot(bot2)
+        bm.add_bot_keyword(self.store, self.bot, "zebra", "Z reply")
+        bm.add_bot_keyword(self.store, bot2, "apple", "A reply")
+        text = bm.all_keywords_text(self.store)
+        self.assertIn("Total keywords: 2", text)
+        self.assertIn("Alpha Bot — `apple` → A reply", text)
+        self.assertIn("Test Bot — `zebra` → Z reply", text)
+        self.assertLess(text.index("Alpha Bot"), text.index("Test Bot"))
+
+    def test_all_keywords_text_truncates_long_reply(self):
+        bm.add_bot_keyword(self.store, self.bot, "hi", "x" * 100)
+        text = bm.all_keywords_text(self.store)
+        self.assertIn("x" * 40, text)
+        self.assertNotIn("x" * 41, text)
+
+    def test_all_keywords_text_empty(self):
+        text = bm.all_keywords_text(self.store)
+        self.assertIn("Total keywords: 0", text)
+        self.assertIn("Abhi koi keyword nahi hai", text)
+
+    def test_all_keywords_text_cap_30(self):
+        for owner in (222, 333, 444, 555):
+            b = _make_bot(self.store, owner=owner)
+            for i in range(10):
+                bm.add_bot_keyword(self.store, b, f"kw{i}",
+                                   f"reply {i}")
+        text = bm.all_keywords_text(self.store)
+        self.assertIn("Total keywords: 40", text)
+        self.assertIn("…aur 10 keywords", text)
+        self.assertEqual(text.count("• "), 30)
+
+    # -- (sub 3) Owner Panel "Saare custom commands" ---------------
+    def test_all_custom_commands_text_lists_custom_only(self):
+        bm.apply_template(self.bot, "finance")
+        bm.add_bot_custom_command(self.store, self.bot, "/hello",
+                                  "Hello dost!")
+        text = bm.all_custom_commands_text(self.store)
+        self.assertIn("Total custom commands: 1", text)
+        self.assertIn("Test Bot — `/hello` → Hello dost!", text)
+        # Template commands (/tip) are not custom commands.
+        self.assertNotIn("/tip", text)
+
+    def test_all_custom_commands_text_sorted_and_empty(self):
+        bot2 = _make_bot(self.store, owner=222)
+        bot2["name"] = "Alpha Bot"
+        self.store.set_bot(bot2)
+        bm.add_bot_custom_command(self.store, self.bot, "/zeta", "Z")
+        bm.add_bot_custom_command(self.store, bot2, "/alpha", "A")
+        text = bm.all_custom_commands_text(self.store)
+        self.assertIn("Total custom commands: 2", text)
+        self.assertLess(text.index("Alpha Bot"), text.index("Test Bot"))
+        # Empty store reads empty.
+        store2, _ = _make_store()
+        text2 = bm.all_custom_commands_text(store2)
+        self.assertIn("Total custom commands: 0", text2)
+        self.assertIn("Abhi koi custom command nahi hai", text2)
+
+    def test_all_custom_commands_text_cap_30(self):
+        for owner in (222, 333, 444, 555):
+            b = _make_bot(self.store, owner=owner)
+            for i in range(10):
+                bm.add_bot_custom_command(
+                    self.store, b, f"/c{i}", f"reply {i}")
+        text = bm.all_custom_commands_text(self.store)
+        self.assertIn("Total custom commands: 40", text)
+        self.assertIn("…aur 10 commands", text)
+        self.assertEqual(text.count("• "), 30)
+
+    def test_panel_kb_has_new_overview_buttons(self):
+        cbs = _kb_callbacks(bm.panel_kb(self.store))
+        self.assertIn("panel_keywords", cbs)
+        self.assertIn("panel_customcmds", cbs)
+        self.assertIn("panel_schedules", cbs)
+
+
+class TestV1134Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.34 flows: the banned-words and custom-commands clear-all
+    Confirm steps delete only that bot's items (Cancel keeps them),
+    and the two new Owner Panel overviews list every bot's rows."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        self.store.set_bot(self.bot)
+
+    async def test_banned_clear_all_flow(self):
+        other = _make_bot(self.store, owner=self.OWNER)
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        bm.add_bot_banned_word(self.store, other, "junk")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("banned", bot_id=self.bot["id"])
+            q = await h.callback(f"bannedclear:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Saare banned words saaf kar dun?", text)
+            self.assertIn("2 banned words", text)
+            q = await h.callback(f"bannedclear_yes:{self.bot['id']}")
+            self.assertIn("2 banned words saaf kar diye",
+                          q.message.edited[-1][0])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["banned_words"], [])
+        self.assertEqual(
+            self.store.get_bot(other["id"])["banned_words"], ["junk"])
+
+    async def test_banned_clear_cancel_keeps_words(self):
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("banned", bot_id=self.bot["id"])
+            await h.callback(f"bannedclear:{self.bot['id']}")
+            q = await h.callback("back")
+            text = q.message.edited[-1][0]
+            self.assertIn("`spam`", text)
+            self.assertIn("`bad`", text)
+        self.assertEqual(
+            len(self.store.get_bot(self.bot["id"])["banned_words"]), 2)
+
+    async def test_cmds_clear_all_flow(self):
+        other = _make_bot(self.store, owner=self.OWNER)
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        bm.add_bot_custom_command(self.store, self.bot, "/hello",
+                                  "Hi!")
+        bm.add_bot_custom_command(self.store, other, "/other", "x")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("customcmds", bot_id=self.bot["id"])
+            q = await h.callback(f"cmdclear:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Saare custom commands saaf kar dun?", text)
+            self.assertIn("2 custom commands", text)
+            q = await h.callback(f"cmdclear_yes:{self.bot['id']}")
+            self.assertIn("2 custom commands saaf kar diye",
+                          q.message.edited[-1][0])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["custom_commands"], {})
+        self.assertEqual(
+            list(self.store.get_bot(other["id"])["custom_commands"]),
+            ["/other"])
+
+    async def test_cmds_clear_cancel_keeps_commands(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("customcmds", bot_id=self.bot["id"])
+            await h.callback(f"cmdclear:{self.bot['id']}")
+            q = await h.callback("back")
+            self.assertIn("`/price`", q.message.edited[-1][0])
+        self.assertEqual(
+            list(self.store.get_bot(self.bot["id"])["custom_commands"]),
+            ["/price"])
+
+    async def test_panel_keywords_flow(self):
+        other = _make_bot(self.store, owner=self.OWNER)
+        bm.add_bot_keyword(self.store, self.bot, "hi", "Hiee! 🙂")
+        bm.add_bot_keyword(self.store, other, "bye", "Bye! 🙂")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback("panel")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_keywords", cbs)
+            self.assertIn("panel_customcmds", cbs)
+            q2 = await h.callback("panel_keywords")
+            text2 = q2.message.edited[-1][0]
+            self.assertIn("Saare keywords", text2)
+            self.assertIn("`hi` → Hiee!", text2)
+            self.assertIn("`bye` → Bye!", text2)
+
+    async def test_panel_customcmds_flow(self):
+        bm.add_bot_custom_command(self.store, self.bot, "/price",
+                                  "₹100")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            await h.callback("panel")
+            q = await h.callback("panel_customcmds")
+            text = q.message.edited[-1][0]
+            self.assertIn("Saare custom commands", text)
+            self.assertIn("`/price` → ₹100", text)
+
+    async def test_panel_keywords_flow_empty(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            await h.callback("panel")
+            q = await h.callback("panel_keywords")
+            self.assertIn("Abhi koi keyword nahi hai",
+                          q.message.edited[-1][0])
+
+    async def test_repeat_yearly_picker_flow(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Saalana!")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback(f"sched:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"schedrep:{self.bot['id']}:0:yearly", cbs)
+            q2 = await h.callback(
+                f"schedrep:{self.bot['id']}:0:yearly")
+            text2 = q2.message.edited[-1][0]
+            self.assertIn("Yearly", text2)
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])
+                ["schedules"][0]["repeat"], "yearly")
 
 
 if __name__ == "__main__":

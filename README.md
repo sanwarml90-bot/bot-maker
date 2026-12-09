@@ -1,7 +1,58 @@
-# Bot Creater v1.1.33 🤖
+# Bot Creater v1.1.34 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.34 — Schedule repeat Yearly, saare banned words saaf karo, saare custom commands saaf karo, Owner Panel saare keywords + saare custom commands, /rules reserved (2026-12-09)
+
+Cycle 30 of the 30-min improvement loop.
+
+- **⏰ Schedule repeat "Yearly"** — Repeat picker me paanchva
+  option: saal me ek baar, sirf 1 January (IST) ko — Monthly ka
+  saal-bhar wala analogue (Monthly sirf mahine ki 1 tareekh ko
+  bhejta hai, Yearly sirf 1 January ko). `next_schedule_run` ka
+  lookahead 32 din se 366 din hua, to "Agli baar" preview agle
+  1 January tak pahunch jata hai. Send-once-a-day guard waise hi
+  kaam karta hai — 1 January ko ek hi baar bhejega. Koi naya field
+  nahi; purane schedules waise hi chalte hain.
+- **🧹 Saare banned words saaf karo** — Banned words screen me naya
+  button (sirf jab words hon): Confirm screen poochta hai, phir us
+  bot ke SAARE banned words delete ho jate hain — doosre bots ke
+  words ko kuch nahi hota. Keywords saaf karne (v1.1.31) aur
+  schedules hatane (v1.1.33) ke exact pattern pe. Cancel wapas
+  Banned words screen pe le jata hai.
+- **🧹 Saare custom commands saaf karo** — Custom commands screen
+  me naya button (sirf jab commands hon): Confirm screen poochta
+  hai, phir us bot ke SAARE custom commands delete ho jate hain —
+  template ke commands (jaise `/tip`, `/start`) waise hi rahenge,
+  aur doosre bots ko kuch nahi hoga. Wahi Confirm/Cancel pattern.
+- **🔑 Owner Panel → Saare keywords** — Read-only overview: har
+  child bot ke keywords ek hi screen pe — bot name + `keyword →
+  reply` preview (reply 40 chars tak). Cap 30 rows + "…aur N
+  keywords" line; bot name, phir keyword se sorted. "Saare
+  schedules" (v1.1.29) ke exact pattern pe; editing My Bots →
+  Keywords me hi hoti hai.
+- **📝 Owner Panel → Saare custom commands** — Read-only overview:
+  har child bot ke custom commands ek hi screen pe — bot name +
+  `/cmd → reply` preview (40 chars tak). Cap 30 rows + "…aur N
+  commands" line. Sirf owner-added custom commands dikhte hain —
+  template commands nahi. Wahi pattern.
+- **🔒 /rules ab reserved hai** — Chhota hardening fix: `/rules`
+  pehle se har child bot pe chalta tha (custom rules text, warna
+  default group rules — v1.1.14) aur menu me bhi tha, lekin
+  reserved list me nahi tha, to owner ek custom `/rules` bana
+  sakta tha jo kabhi fire hi nahi hota (built-in pehle chalta
+  hai). Ab `/rules` reserved hai — `/time` (v1.1.33) ki tarah.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 me se 3
+  item pehle se bane hue the — Music Bot template (v1.1.15,
+  `TEMPLATES["music"]`: "🎵 Music Bot", `/song` command, keywords
+  `gaana`/`music`/`song`); child-bot `/rules` (v1.1.14, custom text
+  + default rules, DM + group, menu me pehle se — sirf reserved
+  list me kami thi, upar fix kiya); aur Stats last-7-days daily
+  breakdown (v1.1.20, "Pichle 7 din:" block — ek line per din,
+  "Is hafte" aur "Pichle 7 din (total)" dono se alag). Inki jagah
+  Yearly repeat, banned-words clear-all aur Owner Panel custom
+  commands overview banaye gaye (upar).
 
 ## v1.1.33 — Finance Bot template, Stats pichle 7 din total, per-bot feedbacks, saare schedules hatao, child-bot /time (2026-12-09)
 

@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.33"
+VERSION = "1.1.34"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -56,11 +56,14 @@ MAX_SCHEDULE_TEXT_LEN = 300
 # "daily" = every day (default, pre-v1.1.25 behaviour),
 # "weekdays" = Mon–Fri only, "weekend" = Sat–Sun only.
 # v1.1.31: "monthly" = the 1st of the month (IST) only.
+# v1.1.34: "yearly" = 1 January (IST) only — the once-a-year
+# analogue of monthly (no extra stored field needed).
 SCHEDULE_REPEAT_OPTIONS = {
     "daily": "Daily",
     "weekdays": "Weekdays",
     "weekend": "Weekend",
     "monthly": "Monthly",
+    "yearly": "Yearly",
 }
 # v1.1.31: per-schedule send target — who gets the scheduled
 # message. "all" = the bot's known users AND its tracked groups
@@ -4694,6 +4697,20 @@ def delete_bot_banned_word(store: Store, bot: dict, word: str) -> bool:
     return False
 
 
+def clear_bot_banned_words(store: Store, bot: dict) -> int:
+    """Clear a child bot's WHOLE banned-words list (v1.1.34): every
+    word goes, this bot only — other bots are untouched, and
+    nothing else on this bot changes. Same shape as
+    clear_bot_keywords (v1.1.31). Returns how many words were
+    cleared (0 when there were none). Saves. The caller logs
+    the event."""
+    banned = bot.get("banned_words") or []
+    n = len(banned) if isinstance(banned, list) else 0
+    bot["banned_words"] = []
+    store.set_bot(bot)
+    return n
+
+
 def find_banned_word(bot: dict, text: str):
     """The first banned word in `text`, or None. Whole-word,
     case-insensitive — the same matching style as keywords, so "bad"
@@ -5088,8 +5105,9 @@ def toggle_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
 
 def schedule_repeat_label(sched: dict) -> str:
     """The repeat label for one schedule (v1.1.25): Daily (default),
-    Weekdays or Weekend. A schedule without a repeat flag
-    (pre-v1.1.25) or with a damaged value reads as Daily."""
+    Weekdays, Weekend, Monthly (v1.1.31) or Yearly (v1.1.34). A
+    schedule without a repeat flag (pre-v1.1.25) or with a damaged
+    value reads as Daily."""
     key = (sched or {}).get("repeat")
     return SCHEDULE_REPEAT_OPTIONS.get(key, "Daily")
 
@@ -5098,7 +5116,11 @@ def schedule_repeat_due(sched: dict, now_ist) -> bool:
     """True when this schedule's repeat allows today (v1.1.25):
     "daily" fires every day, "weekdays" Mon–Fri IST only,
     "weekend" Sat–Sun IST only. (v1.1.31) "monthly" fires only on
-    the 1st of the month (IST). `now_ist` is an IST datetime.
+    the 1st of the month (IST). (v1.1.34) "yearly" fires only on
+    1 January (IST) — the once-a-year analogue of monthly. The
+    send-once-a-day guard (last_sent) stops a second send that
+    day, exactly like the other repeats.
+    `now_ist` is an IST datetime.
     A missing/damaged repeat reads as daily — never blocks."""
     key = (sched or {}).get("repeat")
     if key not in SCHEDULE_REPEAT_OPTIONS:
@@ -5110,6 +5132,9 @@ def schedule_repeat_due(sched: dict, now_ist) -> bool:
     # second send that day, exactly like the other repeats.
     if key == "monthly":
         return now_ist.day == 1
+    # (v1.1.34) "yearly" fires only on 1 January (IST).
+    if key == "yearly":
+        return now_ist.month == 1 and now_ist.day == 1
     weekday = now_ist.weekday()  # Mon=0 .. Sun=6
     if key == "weekdays":
         return weekday < 5
@@ -5120,7 +5145,8 @@ def next_schedule_run(sched: dict, now=None):
     """The next IST datetime this schedule will fire (v1.1.30):
     the schedule's HH:MM on the next day its repeat allows
     (daily = every day, weekdays = Mon–Fri, weekend = Sat–Sun,
-    monthly = the 1st of the month — v1.1.31).
+    monthly = the 1st of the month — v1.1.31, yearly = 1 January
+    — v1.1.34).
     A time already passed today rolls to tomorrow; a damaged
     repeat reads as daily (same rule as schedule_repeat_due).
     None when the time itself is invalid. Pure — no mutation.
@@ -5137,11 +5163,13 @@ def next_schedule_run(sched: dict, now=None):
                            second=0, microsecond=0)
     if cand <= now_ist:
         cand += timedelta(days=1)
-    # At most 32 more days: daily/weekdays/weekend always allow
-    # a day inside a week, but a monthly schedule may need up to 31
-    # days to reach the next 1st (the +1 above already moved past
-    # today). The loop exits on the first due day either way.
-    for _ in range(32):
+    # At most 366 more days: daily/weekdays/weekend always allow
+    # a day inside a week, a monthly schedule may need up to 31
+    # days to reach the next 1st, and a yearly schedule may need
+    # up to 365 days to reach the next 1 January (the +1 above
+    # already moved past today). The loop exits on the first due
+    # day either way.
+    for _ in range(366):
         if schedule_repeat_due(sched, cand):
             return cand
         cand += timedelta(days=1)
@@ -5204,12 +5232,13 @@ def sorted_schedule_indices(bot: dict) -> list:
 def set_bot_schedule_repeat(store: Store, bot: dict, index: int,
                             repeat: str) -> tuple:
     """Set one schedule's repeat (v1.1.25): daily / weekdays /
-    weekend. The time, text, last_sent and enabled flag are
-    untouched — only the repeat changes. Returns (ok, message)."""
+    weekend / monthly (v1.1.31) / yearly (v1.1.34). The time,
+    text, last_sent and enabled flag are untouched — only the
+    repeat changes. Returns (ok, message)."""
     repeat = (repeat or "").strip().lower()
     if repeat not in SCHEDULE_REPEAT_OPTIONS:
         return False, ("Ye repeat nahi hai — Daily, Weekdays, "
-                    "Weekend ya Monthly chuno.")
+                    "Weekend, Monthly ya Yearly chuno.")
     scheds = bot.get("schedules", []) or []
     if not isinstance(index, int) or not 0 <= index < len(scheds):
         return False, "Schedule nahi mila."
@@ -5463,8 +5492,12 @@ _CUSTOM_CMD_RE = re.compile(r"^/[a-z0-9_]{1,31}$")
 # built-ins too, so they are reserved for the same reason.
 # (v1.1.33) /time (current IST date + time, served for every bot)
 # is a built-in too.
+# (v1.1.34) /rules (every bot's rules text, custom when set else
+# the default group rules, v1.1.14) is a built-in too — it was
+# already served before custom-command lookup, so reserving it
+# stops an owner adding a custom /rules that silently never fires.
 RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
-                     "/id", "/roll", "/time")
+                     "/id", "/roll", "/time", "/rules")
 
 
 def validate_custom_command_name(name: str):
@@ -5520,6 +5553,21 @@ def delete_bot_custom_command(store: Store, bot: dict, name: str) -> bool:
         store.set_bot(bot)
         return True
     return False
+
+
+def clear_bot_custom_commands(store: Store, bot: dict) -> int:
+    """Clear a child bot's WHOLE custom-commands list (v1.1.34):
+    every custom command goes, this bot only — other bots are
+    untouched, and nothing else on this bot changes (template
+    commands, keywords, stats, users all stay). Same shape as
+    clear_all_bot_schedules (v1.1.33). Returns how many commands
+    were cleared (0 when there were none). Saves. The caller
+    logs the event."""
+    cmds = bot.get("custom_commands") or {}
+    n = len(cmds) if isinstance(cmds, dict) else 0
+    bot["custom_commands"] = {}
+    store.set_bot(bot)
+    return n
 
 
 def edit_bot_custom_command_reply(store: Store, bot: dict, name: str,
@@ -5693,6 +5741,69 @@ def all_schedules_text(store: Store) -> str:
             f"  {msg}")
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} schedules")
+    return "\n".join(lines)
+
+
+def all_keywords_text(store: Store) -> str:
+    """Owner Panel all-keywords overview (v1.1.34): read-only list
+    of every child bot's keywords — bot display name, "keyword →
+    reply" preview (reply truncated to 40 chars). Capped at 30
+    rows with an "…aur N keywords" line, same cap pattern as
+    all_schedules_text (v1.1.29). Stored state only — no network
+    calls, no editing from this screen (editing stays in My Bots
+    → Keywords). Empty when no keyword exists anywhere."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for word, reply in (b.get("keywords") or {}).items():
+            if isinstance(word, str):
+                rows.append((b, word, reply))
+    # Bot name first, then keyword — same stable order as the
+    # per-bot Keywords screen (sorted keywords per bot).
+    rows.sort(key=lambda bwr: (bot_display_name(bwr[0]), bwr[1]))
+    lines = [f"🔑 **Saare keywords**\n",
+             f"Total keywords: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi keyword nahi hai 🙂")
+        return "\n".join(lines)
+    for b, word, reply in rows[:30]:
+        lines.append(
+            f"• {bot_display_name(b)} — `{word}` → "
+            f"{(reply or '')[:40]}")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} keywords")
+    return "\n".join(lines)
+
+
+def all_custom_commands_text(store: Store) -> str:
+    """Owner Panel all-custom-commands overview (v1.1.34): read-only
+    list of every child bot's custom commands — bot display name,
+    "/cmd → reply" preview (reply truncated to 40 chars). Capped
+    at 30 rows with an "…aur N commands" line, same cap pattern
+    as all_schedules_text (v1.1.29). Stored state only — no
+    network calls, no editing from this screen (editing stays in
+    My Bots → Commands). Template commands are NOT listed here —
+    only owner-added custom commands. Empty when none exist."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for name, reply in (b.get("custom_commands") or {}).items():
+            if isinstance(name, str):
+                rows.append((b, name, reply))
+    rows.sort(key=lambda bnr: (bot_display_name(bnr[0]), bnr[1]))
+    lines = [f"📝 **Saare custom commands**\n",
+             f"Total custom commands: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi custom command nahi hai 🙂")
+        return "\n".join(lines)
+    for b, name, reply in rows[:30]:
+        lines.append(
+            f"• {bot_display_name(b)} — `{name}` → "
+            f"{(reply or '')[:40]}")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} commands")
     return "\n".join(lines)
 
 
@@ -7532,15 +7643,38 @@ def ailimit_kb(bot):
     return InlineKeyboardMarkup(rows)
 
 
+def banned_words_text(bot):
+    """The Banned words screen message (v1.1.34): count + one line
+    per word. Extracted from show_screen so the clear-all confirm
+    handler can re-render the same text (same precedent as
+    keywords_text, v1.1.31). Behaviour identical."""
+    words = bot.get("banned_words") or []
+    text = (f"🚫 **{bot['name']} — Banned words**\n\n"
+            f"{len(words)}/{MAX_BANNED_WORDS_PER_BOT} words\n\n")
+    if not words:
+        text += ("Abhi koi banned word nahi hai. Add karo — jab user "
+                 "apne message me ye word likhega (poora word, "
+                 "case-insensitive), bot sirf ek polite notice dega "
+                 "aur kuch nahi karega. Commands pe iska koi asar "
+                 "nahi hota.")
+    for word in sorted(words):
+        text += f"• `{word}`\n"
+    return text
+
+
 def banned_kb(bot):
     """Banned words screen keyboard (v1.1.13): one delete button per
     word (index-based, so long words stay under the 64-byte callback
-    limit), plus Add."""
+    limit), plus Add. (v1.1.34) Clear all at once (confirm screen
+    first) — only when there is something to clear."""
     rows = []
     for i, word in enumerate(sorted((bot.get("banned_words") or []))):
         rows.append([_btn(f"❌ {str(word)[:30]}",
                           f"banneddel:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add banned word", f"bannedadd:{bot['id']}")])
+    if bot.get("banned_words"):
+        rows.append([_btn("🧹 Saare banned words saaf karo",
+                          f"bannedclear:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -7554,6 +7688,24 @@ def bbc_confirm_kb():
     ])
 
 
+def customcmds_text(bot):
+    """The Custom commands screen message (v1.1.34): count + one
+    line per command. Extracted from show_screen so the clear-all
+    confirm handler can re-render the same text (same precedent
+    as keywords_text, v1.1.31). Behaviour identical."""
+    cmds = bot.get("custom_commands") or {}
+    text = (f"📝 **{bot['name']} — Custom commands**\n\n"
+            f"{len(cmds)}/{MAX_CUSTOM_COMMANDS_PER_BOT} commands\n\n")
+    if not cmds:
+        text += ("Abhi koi custom command nahi hai. Add karo — jab "
+                 "user wo command likhega, bot ye fixed reply dega "
+                 "(AI chat se pehle). /start aur /help kabhi overwrite "
+                 "nahi hote.")
+    for name in sorted(cmds):
+        text += f"• `{name}` → {cmds[name][:80]}\n"
+    return text
+
+
 def customcmds_kb(bot):
     """Custom commands screen keyboard (v1.1.8): one delete button per
     command (index-based, so long replies stay under the 64-byte
@@ -7565,6 +7717,11 @@ def customcmds_kb(bot):
         rows.append([_btn(f"✏️ {name[:25]}", f"cmdedit:{bot['id']}:{i}"),
                      _btn("❌", f"cmddel:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add command", f"cmdadd:{bot['id']}")])
+    # (v1.1.34) Clear all custom commands at once (confirm screen
+    # first) — only when there is something to clear.
+    if bot.get("custom_commands"):
+        rows.append([_btn("🧹 Saare custom commands saaf karo",
+                          f"cmdclear:{bot['id']}")])
     # (v1.1.32) Export the custom commands as a .txt file.
     rows.append([_btn("📤 Commands export karo",
                       f"cmdexp:{bot['id']}")])
@@ -7704,7 +7861,8 @@ def schedules_kb(bot):
                 f"schednow:{bot['id']}:{i}")])
             # (v1.1.25) Edit the message text, and pick the repeat:
             # Daily / Weekdays / Weekend / Monthly (current one
-            # marked ✅).
+            # marked ✅). (v1.1.34) Yearly joins the picker — fires
+            # only on 1 January (IST).
             rows.append([_btn(
                 "✏️ Message badlo — " + str(sched.get("time", "?")),
                 f"schededit:{bot['id']}:{i}")])
@@ -7733,6 +7891,9 @@ def schedules_kb(bot):
                 _btn(("✅ " if current == "Monthly" else "")
                      + "Monthly",
                      f"schedrep:{bot['id']}:{i}:monthly"),
+                _btn(("✅ " if current == "Yearly" else "")
+                     + "Yearly",
+                     f"schedrep:{bot['id']}:{i}:yearly"),
             ])
             # (v1.1.31) Target picker: All (users + groups) /
             # Users only / Groups only (current one marked ✅).
@@ -7844,6 +8005,10 @@ def panel_kb(store=None):
         [_btn("🏥 Bots health check", "panel_health")],
         # v1.1.29: read-only overview of every child bot's schedules.
         [_btn("⏰ Saare schedules", "panel_schedules")],
+        # v1.1.34: read-only overviews of every bot's keywords and
+        # custom commands.
+        [_btn("🔑 Saare keywords", "panel_keywords"),
+         _btn("📝 Saare custom commands", "panel_customcmds")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -8128,18 +8293,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        words = bot.get("banned_words") or []
-        text = (f"🚫 **{bot['name']} — Banned words**\n\n"
-                f"{len(words)}/{MAX_BANNED_WORDS_PER_BOT} words\n\n")
-        if not words:
-            text += ("Abhi koi banned word nahi hai. Add karo — jab user "
-                     "apne message me ye word likhega (poora word, "
-                     "case-insensitive), bot sirf ek polite notice dega "
-                     "aur kuch nahi karega. Commands pe iska koi asar "
-                     "nahi hota.")
-        for word in sorted(words):
-            text += f"• `{word}`\n"
-        return text, banned_kb(bot)
+        return banned_words_text(bot), banned_kb(bot)
     if screen == "quiet":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -8169,6 +8323,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             if isinstance(sched, dict):
                 # (v1.1.23) Each schedule shows its paused/active state.
                 # (v1.1.25) And its repeat (Daily / Weekdays / Weekend).
+                # (v1.1.31) Monthly, (v1.1.34) Yearly join the list.
                 # (v1.1.30) And its next-run preview (or ⏸️ paused).
                 # (v1.1.31) And its target + recipient count.
                 text += schedule_line_text(sched, bot=bot) + "\n"
@@ -8268,17 +8423,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        cmds = bot.get("custom_commands") or {}
-        text = (f"📝 **{bot['name']} — Custom commands**\n\n"
-                f"{len(cmds)}/{MAX_CUSTOM_COMMANDS_PER_BOT} commands\n\n")
-        if not cmds:
-            text += ("Abhi koi custom command nahi hai. Add karo — jab "
-                     "user wo command likhega, bot ye fixed reply dega "
-                     "(AI chat se pehle). /start aur /help kabhi overwrite "
-                     "nahi hote.")
-        for name in sorted(cmds):
-            text += f"• `{name}` → {cmds[name][:80]}\n"
-        return text, customcmds_kb(bot)
+        return customcmds_text(bot), customcmds_kb(bot)
     if screen == "cooldown":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -8395,6 +8540,42 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                           f"kwclear_yes:{kw.get('bot_id', '')}")],
                     [_back_btn()],
                 ]))
+    if screen == "clearbanned_confirm":
+        # v1.1.34: confirm before clearing a bot's whole banned
+        # words list — the words go; everything else (stats,
+        # commands, keywords, users) stays untouched.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        n = len(bot.get("banned_words") or [])
+        return (f"🧹 **{bot['name']}** — Saare banned words saaf kar "
+                "dun?\n\n"
+                f"{n} banned words hain — ye saare delete ho jayenge.\n"
+                "Stats, commands, keywords aur users waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🧹 Haan, saaf karo",
+                          f"bannedclear_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
+    if screen == "clearcmds_confirm":
+        # v1.1.34: confirm before clearing a bot's whole custom
+        # commands list — the commands go; template commands,
+        # keywords, stats and users stay untouched.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        n = len(bot.get("custom_commands") or {})
+        return (f"🧹 **{bot['name']}** — Saare custom commands saaf "
+                "kar dun?\n\n"
+                f"{n} custom commands hain — ye saare delete ho "
+                "jayenge (template ke commands — jaise /start, /help "
+                "— waise hi rahenge).\n"
+                "Stats, keywords aur users waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🧹 Haan, saaf karo",
+                          f"cmdclear_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
     # -- Owner Panel screens --------------------------------------------
     if screen == "panel":
         return ("👑 **Owner Panel**\n\nBot Creater ka full control:\n\n"
@@ -8486,6 +8667,18 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # schedules — name, time, repeat, active/paused, message.
         # Back only; editing stays in My Bots → Schedule.
         return (all_schedules_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_keywords":
+        # v1.1.34: read-only overview of every child bot's
+        # keywords — name, "keyword → reply" preview. Back only;
+        # editing stays in My Bots → Keywords.
+        return (all_keywords_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_customcmds":
+        # v1.1.34: read-only overview of every child bot's custom
+        # commands — name, "/cmd → reply" preview. Back only;
+        # editing stays in My Bots → Commands.
+        return (all_custom_commands_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bcast_history":
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
@@ -10958,6 +11151,46 @@ def register_master_handlers(app: Client):
                                       f"custom command delete: {names[idx]}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.34: clear all custom commands (confirm first)
+            if data.startswith("cmdclear:"):
+                bot_id = data[len("cmdclear:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    if not (bot.get("custom_commands") or {}):
+                        await query.message.edit_text(
+                            "Pehle se koi custom command nahi hai 🙂",
+                            reply_markup=customcmds_kb(bot),
+                        )
+                        return
+                    nav.push("clearcmds_confirm", bot_id=bot_id)
+                    await show_screen(query, store, sess)
+                return
+            if data.startswith("cmdclear_yes:"):
+                bot_id = data[len("cmdclear_yes:"):]
+                bot = store.get_bot(bot_id)
+                info = ""
+                if bot and bot["owner_id"] == user_id:
+                    n = clear_bot_custom_commands(store, bot)
+                    if n:
+                        info = (f"🧹 {n} custom commands saaf kar diye "
+                                "🙂")
+                        log_event(store, bot["id"],
+                                  f"custom commands saaf kiye ({n})")
+                    else:
+                        info = "Pehle se koi custom command nahi hai 🙂"
+                # Back to the Custom commands screen (pop past the
+                # confirm screen), with a confirmation line on top.
+                while len(nav.stack) > 1 \
+                        and nav.current()[0] != "customcmds":
+                    nav.back()
+                bot = store.get_bot(bot_id)
+                if bot:
+                    await query.message.edit_text(
+                        f"{info}\n\n{customcmds_text(bot)}"
+                        if info else customcmds_text(bot),
+                        reply_markup=customcmds_kb(bot),
+                    )
+                return
             # -- v1.1.29: custom command reply edit ("Reply badlo")
             if data.startswith("cmdedit:"):
                 parts = data[len("cmdedit:"):].rsplit(":", 1)
@@ -11385,6 +11618,14 @@ def register_master_handlers(app: Client):
                 nav.push("panel_schedules")
                 await show_screen(query, store, sess)
                 return
+            if data == "panel_keywords":
+                nav.push("panel_keywords")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_customcmds":
+                nav.push("panel_customcmds")
+                await show_screen(query, store, sess)
+                return
             if data == "panel_bcast_history":
                 nav.push("panel_bcast_history")
                 await show_screen(query, store, sess)
@@ -11595,6 +11836,45 @@ def register_master_handlers(app: Client):
                             log_event(store, bot["id"],
                                       f"banned word delete: {words[idx]}")
                 await show_screen(query, store, sess)
+                return
+            # -- v1.1.34: clear all banned words (confirm first) --
+            if data.startswith("bannedclear:"):
+                bot_id = data[len("bannedclear:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    if not (bot.get("banned_words") or []):
+                        await query.message.edit_text(
+                            "Pehle se koi banned word nahi hai 🙂",
+                            reply_markup=banned_kb(bot),
+                        )
+                        return
+                    nav.push("clearbanned_confirm", bot_id=bot_id)
+                    await show_screen(query, store, sess)
+                return
+            if data.startswith("bannedclear_yes:"):
+                bot_id = data[len("bannedclear_yes:"):]
+                bot = store.get_bot(bot_id)
+                info = ""
+                if bot and bot["owner_id"] == user_id:
+                    n = clear_bot_banned_words(store, bot)
+                    if n:
+                        info = f"🧹 {n} banned words saaf kar diye 🙂"
+                        log_event(store, bot["id"],
+                                  f"banned words saaf kiye ({n})")
+                    else:
+                        info = "Pehle se koi banned word nahi hai 🙂"
+                # Back to the Banned words screen (pop past the
+                # confirm screen), with a confirmation line on top.
+                while len(nav.stack) > 1 \
+                        and nav.current()[0] != "banned":
+                    nav.back()
+                bot = store.get_bot(bot_id)
+                if bot:
+                    await query.message.edit_text(
+                        f"{info}\n\n{banned_words_text(bot)}"
+                        if info else banned_words_text(bot),
+                        reply_markup=banned_kb(bot),
+                    )
                 return
             if data.startswith("rename:"):
                 bot_id = data[len("rename:"):]
