@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.48"
+VERSION = "1.1.49"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -88,6 +88,10 @@ MAX_BOT_USERS = 200
 # v1.1.7 limits: per-bot broadcast message, display name.
 MAX_BOT_BROADCAST_LEN = 500
 MAX_DISPLAY_NAME_LEN = 40
+# v1.1.49 limits: bot rename (My Bots -> Naam badlo) — the bot's
+# own stored name, 1-64 chars (longer than the display-name
+# rename's 40, since this IS the bot's name everywhere).
+MAX_BOT_NAME_LEN = 64
 # v1.1.8 limits: custom commands, AI fallback reply, /about text.
 MAX_CUSTOM_COMMANDS_PER_BOT = 10
 MAX_CUSTOM_COMMAND_REPLY_LEN = 300
@@ -566,6 +570,20 @@ CAR_TIPS = [
     "🛞 Tyre ka hawa (pressure) har hafte check karo — sahi pressure se mileage badhta hai! 📈",
     "🌧️ Baarish me gaadi dheere chalao — geeli sadak pe brake zyada doori leti hai! ⚠️",
 ]
+# v1.1.49: fixed job tips for the Job Bot template —
+# /job rotates through these (by message count), like /car
+# rotates through CAR_TIPS. JOB_TIPS[0] is the same tip the
+# welcome text mentions (interview), so the first /job matches
+# the greeting. NOTE: no earlier template covers jobs / career /
+# interviews (/job is a new command, and naukri / job / career /
+# interview are new keywords) — this is NOT a rebuild of anything.
+JOB_TIPS = [
+    "💼 Interview ka pehla niyam: Company ke baare me pehle se padh kar jao — taiyaari hi confidence hai! 🎯",
+    "📝 CV ek page me rakho — sirf kaam ki baatein likho, lambi kahani nahi! ✍️",
+    "🗣️ Interview me sach bolo — jo nahi aata, seedha 'seekh lunga' kaho, jhooth mat bolo! 🙂",
+    "⏰ Interview ke liye 10 minute pehle pahuncho — late pahunchna pehli galti hoti hai! ⏱️",
+    "🤝 Interview ke baad 'Dhanyavaad' bolna mat bhoolo — chhoti si baat, bada asar! ✨",
+]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
 COOLDOWN_OPTIONS = (0, 10, 30, 60)
@@ -867,6 +885,12 @@ class Store:
             # command the child bot serves is counted here, for the
             # top-commands section of the per-bot Stats screen.
             "cmd_counts": {},
+            # Per-custom-command counts (v1.1.49): {"/job": 3, ...}
+            # — only a command defined in bot["commands"] that
+            # actually fires is counted here (built-ins like /start
+            # /help /id never count), for the "Sabse popular
+            # command" line on the Stats screen.
+            "command_uses": {},
             # New-user alert (v1.1.9): when True, the owner gets a DM
             # the first time a new user messages this child bot.
             "new_user_alert": True,
@@ -1220,6 +1244,11 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot.setdefault("users", [])
     bot.setdefault("ai_enabled", True)
     bot.setdefault("display_name", None)
+    # (v1.1.49): a bot without a stored name (old import) reads
+    # as "Bot" — the same fallback bot_display_name() uses, so
+    # the name never renders empty in My Bots / exports.
+    if not isinstance(bot.get("name"), str) or not bot["name"].strip():
+        bot["name"] = "Bot"
     lang = (bot.get("ai_lang") or "hinglish").strip().lower()
     bot["ai_lang"] = lang if lang in AI_LANGS else "hinglish"
     bot.setdefault("custom_commands", {})
@@ -1233,6 +1262,12 @@ def _normalize_bot_fields(bot: dict) -> None:
     if not isinstance(bot.get("cmd_counts"), dict):
         bot["cmd_counts"] = {}
     bot.setdefault("cmd_counts", {})
+    # (v1.1.49): per-custom-command counts — same shape as
+    # cmd_counts above; a damaged value resets to empty rather
+    # than crashing the Stats screen.
+    if not isinstance(bot.get("command_uses"), dict):
+        bot["command_uses"] = {}
+    bot.setdefault("command_uses", {})
     bot.setdefault("new_user_alert", True)
     bot.setdefault("welcome_enabled", True)
     # (v1.1.10): custom /help text, per-bot blocked users, feedback
@@ -1829,6 +1864,14 @@ def _normalize_bot_fields(bot: dict) -> None:
         bot["car_tips"] = []
     else:
         bot["car_tips"] = [t for t in ctips
+                           if isinstance(t, str) and t.strip()]
+    # (v1.1.49): fixed job-tip list for the Job Bot template —
+    # same shape as car_tips above.
+    jtips = bot.get("job_tips")
+    if not isinstance(jtips, list):
+        bot["job_tips"] = []
+    else:
+        bot["job_tips"] = [t for t in jtips
                            if isinstance(t, str) and t.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
@@ -3362,6 +3405,32 @@ TEMPLATES = {
             "car_tips": CAR_TIPS,
         },
     },
+    # (v1.1.49) Job Bot — 41st template, same fixed-reply shape
+    # as the Car Bot (v1.1.48): AI chat OFF, /job rotates
+    # through the fixed JOB_TIPS list by msg_count (see
+    # route_child_message), so JOB_TIPS[0] is the /job command
+    # text AND the tip the welcome mentions (interview).
+    "job": {
+        "label": "💼 Job Bot",
+        "desc": "Naukri aur interview tips",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 💼 Main tumhara Job bot hoon — naukri, career aur interview ke tips yahin milenge! Pehla tip: 💼 Interview ka pehla niyam: Company ke baare me pehle se padh kar jao — taiyaari hi confidence hai! 🎯 Agla tip ke liye /job likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 💼 Main tumhara Job bot hoon — naukri, career aur interview ke tips yahin milenge! Pehla tip: 💼 Interview ka pehla niyam: Company ke baare me pehle se padh kar jao — taiyaari hi confidence hai! 🎯 Agla tip ke liye /job likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/job — naukri ka tip\n/about — bot ke baare me\n\nKeywords: naukri, job, career, interview", "buttons": []},
+                "/job": {"text": JOB_TIPS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Naukri aur interview ke tips yahin milenge!", "buttons": []},
+            },
+            "keywords": {
+                "naukri": "💼 Naukri ki baat hai? /job likho — ek kaam ka tip milega!",
+                "job": "💼 Job ki baat hai? /job likho — ek kaam ka tip milega!",
+                "career": "📈 Career ki baat hai? /job likho — career ke tips milenge!",
+                "interview": "🎯 Interview ki baat hai? /job likho — interview ka tip milega!",
+            },
+            "job_tips": JOB_TIPS,
+        },
+    },
 }
 
 
@@ -3483,6 +3552,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /car never rotates on a
     # bot that was re-templated away from Car Bot.
     bot["car_tips"] = list(patch.get("car_tips", []))
+    # v1.1.49: same for the Job template's fixed job-tip list —
+    # any other template clears it, so /job never rotates on a
+    # bot that was re-templated away from Job Bot.
+    bot["job_tips"] = list(patch.get("job_tips", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4294,6 +4367,11 @@ def stats_text(bot: dict) -> str:
         # daily_ai_replies_today the Stats screen shows; counted
         # at the exact same point as ai_replies above.
         f"Aaj AI replies: {daily_ai_replies_today(bot)}\n"
+        # (v1.1.49) Most-used custom command — the same
+        # top_command_use_text the Stats screen shows; only a
+        # command defined in bot["commands"] that actually fired
+        # counts (built-ins never count).
+        f"Sabse popular command: {top_command_use_text(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
         # (v1.1.46) Today's new users + new groups (IST) — the same
@@ -4337,8 +4415,11 @@ def set_bot_welcome(store: Store, bot: dict, text: str) -> tuple:
 
 def bot_display_name(bot: dict) -> str:
     """The name shown for a bot in My Bots + the detail header: the
-    owner's display name when set, else the bot's Telegram name."""
-    return (bot.get("display_name") or "").strip() or bot.get("name", "Bot")
+    owner's display name when set, else the bot's Telegram name.
+    (v1.1.49) An empty stored name reads as "Bot" too — a bot
+    without any name never renders empty."""
+    return ((bot.get("display_name") or "").strip()
+            or (bot.get("name") or "").strip() or "Bot")
 
 
 def set_bot_display_name(store: Store, bot: dict, name: str) -> tuple:
@@ -4354,6 +4435,31 @@ def set_bot_display_name(store: Store, bot: dict, name: str) -> tuple:
             f"max {MAX_DISPLAY_NAME_LEN} chars."
         )
     bot["display_name"] = name
+    store.set_bot(bot)
+    return True, f"Naam badal gaya ✅ Ab bot '{name}' dikhega."
+
+
+def set_bot_name(store: Store, bot: dict, name: str) -> tuple:
+    """Rename the bot's own stored name (1-MAX_BOT_NAME_LEN chars,
+    whitespace stripped) — v1.1.49, My Bots -> Naam badlo. The
+    token, username and bot id are NEVER touched — only
+    bot["name"] changes, so the new name shows everywhere the
+    bot name is displayed (My Bots list, bot detail, exports and
+    captions all read bot["name"] or bot_display_name()). A
+    display-name override from the older Rename flow (v1.1.7)
+    would keep shadowing the new name in bot_display_name(),
+    so it is cleared here — the renamed name is the one shown.
+    Returns (ok, message)."""
+    name = (name or "").strip()
+    if not name:
+        return False, "Naam khaali hai — kuch likho 🙂"
+    if len(name) > MAX_BOT_NAME_LEN:
+        return False, (
+            f"Naam bahut lamba hai ({len(name)} chars) — "
+            f"max {MAX_BOT_NAME_LEN} chars."
+        )
+    bot["name"] = name
+    bot["display_name"] = None
     store.set_bot(bot)
     return True, f"Naam badal gaya ✅ Ab bot '{name}' dikhega."
 
@@ -4837,6 +4943,9 @@ def build_stats_export_text(bot: dict) -> str:
         # as the Stats screen.
         f"Is saal: {yearly_msgs_count(bot)} msgs",
         f"Top keyword: {top_keyword_text(bot)}",
+        # (v1.1.49) Most-used custom command — same value as the
+        # Stats screen and the child /stats.
+        f"Sabse popular command: {top_command_use_text(bot)}",
         # (v1.1.32) Total keyword replies — same value as the Stats
         # screen (sum of keyword_hits).
         f"Keyword replies: {keyword_replies_total(bot)}",
@@ -6309,6 +6418,63 @@ def top_commands(bot: dict, limit: int = MAX_TOP_COMMANDS_SHOWN) -> list:
     return ranked[:limit]
 
 
+# (v1.1.49) Commands that are never a "custom command" for the
+# popular-command stat — they are built-ins, even when a template
+# also stores /start / /help / /about in bot["commands"]. Every
+# other built-in (/id, /afk, /pin, /report, /stats, ...) returns
+# from route_child_message before the commands lookup, so it can
+# never reach record_command_use at all — these three are the
+# only built-ins that CAN appear in bot["commands"].
+BUILTIN_COMMANDS = ("/start", "/help", "/about")
+
+
+def record_command_use(bot: dict, cmd: str) -> None:
+    """Count one firing of a CUSTOM command (v1.1.49) in
+    bot["command_uses"] {"/cmd": count}. Only a command defined
+    in bot["commands"] counts — and never a built-in, never an
+    unknown command. Owner-added custom commands live in
+    bot["custom_commands"], NOT bot["commands"], so they are not
+    counted either (the brief defines custom as "defined in
+    bot['commands']"). Pure — the caller saves the bot (the
+    child _route saves after routing, like keyword hits)."""
+    cmd = (cmd or "").strip().lower()
+    if not cmd or cmd in BUILTIN_COMMANDS:
+        return
+    commands = bot.get("commands") or {}
+    if not isinstance(commands, dict) or cmd not in commands:
+        return
+    uses = bot.get("command_uses")
+    if not isinstance(uses, dict):
+        uses = bot["command_uses"] = {}
+    n = uses.get(cmd)
+    uses[cmd] = (n + 1) if isinstance(n, int) else 1
+
+
+def top_command_use(bot: dict):
+    """The bot's most-used custom command (v1.1.49): (command,
+    count), most fires first, ties go to the alphabetically
+    first command (same deterministic order as top_commands).
+    None when no custom command has fired yet — old bots read
+    as None too."""
+    uses = bot.get("command_uses") or {}
+    if not isinstance(uses, dict):
+        return None
+    ranked = sorted(
+        ((cmd, n) for cmd, n in uses.items()
+         if isinstance(cmd, str) and isinstance(n, int) and n > 0),
+        key=lambda item: (-item[1], item[0]),
+    )
+    return ranked[0] if ranked else None
+
+
+def top_command_use_text(bot: dict) -> str:
+    """The most-used custom command as "/cmd (×N)" for the Stats
+    screen, the child /stats and the stats export (v1.1.49) —
+    "—" when no custom command has fired yet."""
+    top = top_command_use(bot)
+    return f"{top[0]} (×{top[1]})" if top else "—"
+
+
 def bot_detail_stats_text(bot: dict) -> str:
     """Per-bot stats for My Bots → Stats (v1.1.5): messages served,
     commands served, started-at in IST, ON/OFF. Bots created before
@@ -6416,6 +6582,10 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Aaj ka sabse active user: {daily_top_user_text(bot)}\n"
         # (v1.1.24) Most-hit keyword, "—" when nothing fired yet.
         f"Top keyword: {top_keyword_text(bot)}\n"
+        # (v1.1.49) Most-used custom command — same value as the
+        # child /stats and the stats export, "—" when no custom
+        # command has fired yet.
+        f"Sabse popular command: {top_command_use_text(bot)}\n"
         # (v1.1.32) Total keyword replies — the sum of every
         # keyword's hits, same value as the stats export file.
         f"Keyword replies: {keyword_replies_total(bot)}\n"
@@ -8673,6 +8843,46 @@ def all_reminders_text(store: Store, now=None) -> str:
     return "\n".join(lines)
 
 
+def all_broadcasts_text(store: Store) -> str:
+    """Owner Panel all-broadcasts overview (v1.1.49): read-only
+    list of the LATEST per-bot broadcast for every child bot —
+    bot display name + IST time + target + sent count, read from
+    each bot's existing broadcast_history exactly as
+    record_bot_broadcast stored it (v1.1.16/v1.1.27: {"time",
+    "sent", "target"} — no new storage field, no new counting).
+    One row per bot that ever broadcast, sorted by bot name;
+    capped at 30 rows with an "…aur N broadcasts" line, same cap
+    pattern as all_reminders_text (v1.1.47). Stored state only —
+    no network calls, no editing from this screen (broadcasting
+    stays in My Bots -> Broadcast). Empty when no bot ever
+    broadcast."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        history = b.get("broadcast_history") or []
+        if not isinstance(history, list) or not history:
+            continue
+        latest = history[-1]
+        if not isinstance(latest, dict):
+            continue
+        rows.append((b, latest))
+    rows.sort(key=lambda bb: bot_display_name(bb[0]))
+    lines = [f"📣 **Saare broadcasts**\n",
+             f"Total broadcasts: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi broadcast nahi hua 🙂")
+        return "\n".join(lines)
+    for b, entry in rows[:30]:
+        lines.append(
+            f"• {bot_display_name(b)} — {entry.get('time', '?')} — "
+            f"{entry.get('target', 'All users')}: "
+            f"{entry.get('sent', 0)} users")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} broadcasts")
+    return "\n".join(lines)
+
+
 def all_groups_text(store: Store) -> str:
     """Owner Panel all-groups overview (v1.1.41): read-only list
     of every child bot's tracked groups — bot display name +
@@ -9023,6 +9233,10 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["msg_count"] = 0
     bot["cmd_count"] = 0
     bot["cmd_counts"] = {}
+    # (v1.1.49) The per-custom-command counts go back to empty
+    # too — mirrors cmd_counts above, so the "Sabse popular
+    # command" line reads "—" right after a reset.
+    bot["command_uses"] = {}
     bot["ai_replies"] = 0
     # (v1.1.48) Today's AI replies go back to 0 too — mirrors
     # ai_replies above: a reset zeroes today's AI count, so the
@@ -10374,6 +10588,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(j, str) and j.strip()]
             if jokes:
                 idx = bot.get("msg_count", 0) % len(jokes)
+                record_command_use(bot, cmd)
                 return {"text": jokes[idx],
                         "buttons": None, "ai": False}
         if cmd == "/dice":
@@ -10385,6 +10600,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(d, str) and d.strip()]
             if faces:
                 idx = bot.get("msg_count", 0) % len(faces)
+                record_command_use(bot, cmd)
                 return {"text": faces[idx],
                         "buttons": None, "ai": False}
         if cmd == "/quote":
@@ -10396,6 +10612,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                       if isinstance(q, str) and q.strip()]
             if quotes:
                 idx = bot.get("msg_count", 0) % len(quotes)
+                record_command_use(bot, cmd)
                 return {"text": quotes[idx],
                         "buttons": None, "ai": False}
         if cmd == "/fact":
@@ -10407,6 +10624,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(f, str) and f.strip()]
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
+                record_command_use(bot, cmd)
                 return {"text": facts[idx],
                         "buttons": None, "ai": False}
         if cmd == "/recipe":
@@ -10419,6 +10637,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                        if isinstance(r, str) and r.strip()]
             if recipes:
                 idx = bot.get("msg_count", 0) % len(recipes)
+                record_command_use(bot, cmd)
                 return {"text": recipes[idx],
                         "buttons": None, "ai": False}
         if cmd == "/story":
@@ -10431,6 +10650,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                        if isinstance(s, str) and s.strip()]
             if stories:
                 idx = bot.get("msg_count", 0) % len(stories)
+                record_command_use(bot, cmd)
                 return {"text": stories[idx],
                         "buttons": None, "ai": False}
         if cmd == "/riddle":
@@ -10443,6 +10663,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                        if isinstance(r, str) and r.strip()]
             if riddles:
                 idx = bot.get("msg_count", 0) % len(riddles)
+                record_command_use(bot, cmd)
                 return {"text": riddles[idx],
                         "buttons": None, "ai": False}
         if cmd == "/workout":
@@ -10463,6 +10684,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                         if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd == "/birthday":
@@ -10475,6 +10697,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                       if isinstance(w, str) and w.strip()]
             if wishes:
                 idx = bot.get("msg_count", 0) % len(wishes)
+                record_command_use(bot, cmd)
                 return {"text": wishes[idx],
                         "buttons": None, "ai": False}
         if cmd == "/trip":
@@ -10487,6 +10710,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                     if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd == "/cricket":
@@ -10499,6 +10723,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(f, str) and f.strip()]
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
+                record_command_use(bot, cmd)
                 return {"text": facts[idx],
                         "buttons": None, "ai": False}
         if cmd == "/movie":
@@ -10511,6 +10736,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(f, str) and f.strip()]
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
+                record_command_use(bot, cmd)
                 return {"text": facts[idx],
                         "buttons": None, "ai": False}
         if cmd == "/tech":
@@ -10523,6 +10749,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                     if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd == "/motivate":
@@ -10535,6 +10762,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(ln, str) and ln.strip()]
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
         if cmd == "/offer":
@@ -10547,6 +10775,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                       if isinstance(o, str) and o.strip()]
             if offers:
                 idx = bot.get("msg_count", 0) % len(offers)
+                record_command_use(bot, cmd)
                 return {"text": offers[idx],
                         "buttons": None, "ai": False}
         if cmd == "/weather":
@@ -10559,6 +10788,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                     if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd == "/bhajan":
@@ -10571,6 +10801,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(ln, str) and ln.strip()]
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
         if cmd == "/match":
@@ -10583,6 +10814,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(ln, str) and ln.strip()]
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
         if cmd == "/word":
@@ -10595,6 +10827,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(w, str) and w.strip()]
             if words:
                 idx = bot.get("msg_count", 0) % len(words)
+                record_command_use(bot, cmd)
                 return {"text": words[idx],
                         "buttons": None, "ai": False}
         if cmd == "/gk":
@@ -10606,6 +10839,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(ln, str) and ln.strip()]
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
         if cmd == "/wish":
@@ -10618,6 +10852,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                       if isinstance(w, str) and w.strip()]
             if wishes:
                 idx = bot.get("msg_count", 0) % len(wishes)
+                record_command_use(bot, cmd)
                 return {"text": wishes[idx],
                         "buttons": None, "ai": False}
         if cmd == "/pet":
@@ -10630,6 +10865,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(f, str) and f.strip()]
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
+                record_command_use(bot, cmd)
                 return {"text": facts[idx],
                         "buttons": None, "ai": False}
         if cmd == "/nature":
@@ -10642,6 +10878,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(f, str) and f.strip()]
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
+                record_command_use(bot, cmd)
                 return {"text": facts[idx],
                         "buttons": None, "ai": False}
         if cmd == "/love":
@@ -10654,6 +10891,7 @@ def route_child_message(bot: dict, text: str, user_id: int,
                      if isinstance(ln, str) and ln.strip()]
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
         if cmd == "/car":
@@ -10666,10 +10904,29 @@ def route_child_message(bot: dict, text: str, user_id: int,
                     if isinstance(t, str) and t.strip()]
             if tips:
                 idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
+                return {"text": tips[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/job":
+            # v1.1.49: Job Bot's /job rotates through the bot's
+            # fixed job-tip list (by message count — every /job
+            # is a message, so consecutive /jobs differ). A bot
+            # with no tip list falls through to its /job
+            # command text.
+            tips = [t for t in (bot.get("job_tips") or [])
+                    if isinstance(t, str) and t.strip()]
+            if tips:
+                idx = bot.get("msg_count", 0) % len(tips)
+                record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
+            # (v1.1.49) A command defined in bot["commands"]
+            # that actually fires — built-ins never reach here
+            # (/start / /help / /about return above), and the
+            # helper itself skips them too.
+            record_command_use(bot, cmd)
             return {"text": cfg.get("text") or bot.get("welcome", ""),
                     "buttons": cfg.get("buttons") or None, "ai": False}
         # v1.1.8: owner-added custom commands — fixed reply, served
@@ -11617,6 +11874,9 @@ def manage_kb(bot):
         [_btn(f"🛡️ Group Flood: {group_flood_label(bot)}",
               f"flood:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
+        # v1.1.49: rename the bot's own stored name (1-64 chars) —
+        # shown everywhere, unlike the display-name Rename above.
+        [_btn("✏️ Naam badlo", f"botname:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
         # v1.1.28: read-only list of the groups this bot is in.
         [_btn("👥 Groups", f"bgroups:{bot['id']}")],
@@ -12238,6 +12498,8 @@ def panel_kb(store=None):
         [_btn("⏰ Saare schedules", "panel_schedules")],
         # v1.1.47: read-only overview of every child bot's reminders.
         [_btn("⏰ Saare reminders", "panel_reminders")],
+        # v1.1.49: read-only overview of every bot's latest broadcast.
+        [_btn("📣 Saare broadcasts", "panel_broadcasts")],
         # v1.1.41: read-only overview of every child bot's groups.
         # v1.1.42: read-only overview of every child bot's users.
         [_btn("👥 Saare groups", "panel_groups"),
@@ -13069,6 +13331,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # message. Back only; editing stays in the child bot
         # (/reminders).
         return (all_reminders_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_broadcasts":
+        # v1.1.49: read-only overview of every bot's latest
+        # broadcast — bot name, IST time, target, sent count.
+        # Back only; broadcasting stays in My Bots -> Broadcast.
+        return (all_broadcasts_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_groups":
         # v1.1.41: read-only overview of every child bot's tracked
@@ -16858,6 +17126,21 @@ def register_master_handlers(app: Client):
                 nav.push("panel_schedules")
                 await show_screen(query, store, sess)
                 return
+            if data == "panel_reminders":
+                # (v1.1.49) The v1.1.47 "Saare reminders" button had
+                # NO dispatch branch — tapping it fell through the
+                # whole callback chain and did nothing. Same
+                # one-line push as every other panel screen.
+                nav.push("panel_reminders")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_broadcasts":
+                # (v1.1.49) "Saare broadcasts" — same push pattern
+                # as panel_reminders above (with its dispatch, so
+                # this button actually opens the screen).
+                nav.push("panel_broadcasts")
+                await show_screen(query, store, sess)
+                return
             if data == "panel_groups":
                 nav.push("panel_groups")
                 await show_screen(query, store, sess)
@@ -17178,6 +17461,23 @@ def register_master_handlers(app: Client):
                     f"Naya display naam bhejo (1–{MAX_DISPLAY_NAME_LEN} "
                     "chars). Ye naam My Bots list aur bot detail me "
                     "dikhega.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("botname:"):
+                bot_id = data[len("botname:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "botname"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    f"✏️ **{bot_display_name(bot)}** — Naam badlo\n\n"
+                    f"Abhi ka naam: {bot_display_name(bot)}\n\n"
+                    f"Naya naam bhejo (1–{MAX_BOT_NAME_LEN} "
+                    "chars). Ye naam My Bots list, bot detail aur "
+                    "exports me dikhega. Token, username aur bot "
+                    "id nahi badlenge.",
                     reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
                 )
                 return
@@ -17504,6 +17804,33 @@ def register_master_handlers(app: Client):
                 )
                 return
             log_event(store, bot["id"], f"rename: {bot['display_name']}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "botname":
+            # v1.1.49: rename the bot's own stored name (My Bots
+            # -> Naam badlo). Token, username and bot id never
+            # change — only bot["name"] (and the old display-name
+            # override is cleared, so the new name shows).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_name(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"bot naam badla: {bot['name']}")
             sess["mode"] = "idle"
             sess["bot_id"] = None
             await msg.reply_text(

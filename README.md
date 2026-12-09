@@ -1,7 +1,58 @@
-# Bot Creater v1.1.48 🤖
+# Bot Creater v1.1.49 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.49 — Job Bot template, Owner Panel "Saare broadcasts", Stats "Sabse popular command", schedule time edit guards, bot rename (2026-12-10)
+
+Cycle 45 of the 30-min improvement loop.
+
+- **💼 Job Bot template (41st)** — New Bot picker me 41st
+  template: fixed-reply bot, AI chat OFF — Car Bot (v1.1.48)
+  ki shape pe. Welcome text, `/job` command jo 5 fixed job
+  tips me se rotate karta hai (msg_count se — pehli tip wahi hai
+  jo welcome me likha hai: interview ki taiyaari), `/about`, aur keywords
+  naukri / job / career / interview with short Hinglish replies. Kisi
+  aur template pe switch karne se job_tips list clear ho jati hai
+  (baaki rotation lists ki tarah). Koi pehle ka template naukri /
+  career cover nahi karta — ye dobara nahi banaya.
+- **📣 Owner Panel → "Saare broadcasts"** — Read-only overview:
+  har bot ka LATEST broadcast ek line me (bot naam, IST time,
+  target, sent count) — bot ki existing broadcast history se
+  padha jata hai, koi naya storage nahi. Bot naam se sorted, max
+  30 rows + "…aur N broadcasts". Koi broadcast na ho to "Abhi
+  koi broadcast nahi hua 🙂". Saare reminders (v1.1.47) wala
+  pattern hai. Drive-by fix: v1.1.47 ka "⏰ Saare reminders"
+  button bina dispatch ke ship hua tha — tap karne pe kuch nahi
+  hota tha; is cycle me uska dispatch bhi add hua (aur dono
+  buttons ke flow tests hain).
+- **📊 Stats — "Sabse popular command"** — Har bot ab
+  `command_uses` {/cmd: count} rakhta hai: sirf tabhi badhta
+  hai jab bot ke `commands` me defined koi command asal me fire
+  karke reply de. Built-ins (/start, /help, /about, /id, /afk,
+  /pin, /purge, /report, /stats, ...) kabhi count nahi hote,
+  unknown commands bhi nahi. Stats screen, child `/stats` aur
+  stats export — teeno me "Sabse popular command: /cmd (×N)"
+  line hai ("—" jab kuch fire na hua ho). Stats reset karne pe
+  ye bhi zero ho jata hai (cmd_counts ki tarah). Export/import
+  round-trip hota hai, purane bots ke liye {} backfill hota hai.
+- **⏰ Schedule time edit — guards pinned** — "⏰ Time badlo"
+  button + flow v1.1.28 se live hai (strict HH:MM validation,
+  galat time pe purana time rehta hai, sirf time badalta hai);
+  is cycle me uska behaviour regression tests se pin kiya gaya:
+  time badalne pe skip_next flag, sent_count, last_sent aur
+  last_sent_at — chaaro untouched rehte hain. Koi code change
+  nahi — feature pehle se tha, tests naye hain.
+- **✏️ Bot rename — "Naam badlo"** — My Bots → bot detail pe
+  naya button: owner 1–64 chars ka naya naam bhejta hai, jo
+  `bot["name"]` me save hota hai — to naya naam My Bots list,
+  bot detail, exports aur captions — har jagah dikhta hai.
+  Token, username aur bot id kabhi nahi badalte. Purana
+  display-name Rename (v1.1.7, 1–40 chars) abhi bhi hai; naya
+  naam set karte hi uska override clear ho jata hai, warna
+  purana display naam naya naam ko dhak deta. Naam na ho to
+  "Bot" fallback rehta hai (pehle jaisa). Export/import
+  round-trip hota hai.
 
 ## v1.1.48 — Car Bot template, schedule "Agli baar skip karo", groups export, Stats "Aaj AI replies", /report menu sync (2026-12-10)
 
