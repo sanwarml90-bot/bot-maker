@@ -1,7 +1,56 @@
-# Bot Creater v1.1.25 🤖
+# Bot Creater v1.1.26 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.26 — Health Bot template, commands menu sync, keyword {name} placeholder, Owner Panel recent AI errors, Stats DM/group split (2026-12-09)
+
+Cycle 22 of the 30-min improvement loop.
+
+- **🏋️ New template: Health Bot** — New Bot picker me beesvaan
+  template. Sehat aur fitness tips wala welcome, keywords (`sehat`,
+  `health`, `exercise`, `yoga` — har ek pe chhoti Hinglish reply)
+  aur `/workout` command jo 5 fixed health tips me se ek dikhata
+  hai — har /workout pe agli tip (message count se rotate, Riddle
+  Bot ke /riddle ki tarah). AI chat OFF rehta hai — ye template
+  Riddle/Story/Recipe/Fact/Quote/Joke/Shayari/Study/Music/Game/News/
+  Dice/Poll template ki tarah fixed replies se chalta hai. Doosra
+  template lagane pe health tips clear ho jate hain, to /workout
+  galat bot pe kabhi nahi chalta. Purane bots ke liye backfill `[]`
+  hota hai; export/import me round-trip karta hai.
+- **📋 Child-bot commands menu sync** — My Bots → bot detail me
+  "Commands menu sync karo" button: bot ke apne live client se
+  Telegram ka commands menu set karta hai — /start, /help, /about,
+  /feedback, /rules, /id plus bot ke template aur custom commands
+  (description ke liye reply ki pehli line, max 32 chars). Success
+  pe "Menu sync ho gaya ✅", fail hone pe asli Telegram error
+  dikhta hai; OFF bot pe "pehle On karo" milta hai. Best-effort hai
+  — kabhi crash nahi karta, aur bot ki config, stats ya keys ko
+  nahi chhoota.
+- **👋 Keyword replies me {name} placeholder** — Keyword reply me
+  `{name}` likho to bot sender ka first name daal kar jawab dega
+  ("Hiee {name}! 🙂" → "Hiee Rahul! 🙂"). Single aur multi-reply
+  (" // " wale) dono me kaam karta hai; naam na mile to "dost"
+  aata hai. `{name}` ke bina wale replies bilkul waise hi rehte
+  hain, aur `{xyz}` jaise unknown placeholders jaise-ke-taise
+  rehte hain. Add-keyword screen pe iski ek-line hint bhi hai.
+- **⚠️ Owner Panel → Recent AI errors** — Owner Panel me naya
+  read-only screen: pichle 5 failed child-bot AI-chat calls,
+  newest first — IST time, bot ka naam aur chhoti error (max 80
+  chars). Error tabhi record hota hai jab AI call sach me fail
+  hoti hai (wahi point jahan AI errors gine jate hain); success,
+  no-key aur fallback paths kabhi record nahi hote. Poori error
+  kabhi store ya log nahi hoti, aur keys kabhi isme nahi aati.
+  Khaali hone pe "Abhi koi AI error nahi hai 🙂" dikhta hai.
+  Purane stores ke liye backfill `[]` hota hai; export/import me
+  round-trip karta hai.
+- **📊 Stats — DM vs group split** — Stats screen pe nayi line
+  "DM: N • Group: N": har counted message DM hai ya group, wahi
+  point pe gina jata hai jahan msg_count badhta hai — quiet-hours,
+  banned-word, blocked aur private-mode messages kabhi nahi gine
+  jate. Ye line stats export file me bhi aati hai, aur Reset stats
+  dono ko 0 kar deta hai. Purane bots ke liye backfill 0 hota hai;
+  export/import me round-trip karta hai.
 
 ## v1.1.25 — Riddle Bot template, Stats AI errors, schedule repeat picker, schedule message edit, child-bot typing indicator (2026-12-09)
 
@@ -1020,7 +1069,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**754 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**793 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,

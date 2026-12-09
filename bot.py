@@ -33,13 +33,14 @@ from datetime import datetime, timedelta, timezone
 
 from pyrogram import Client, filters, idle
 from pyrogram.types import (
+    BotCommand,
     CallbackQuery,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
 )
 
-VERSION = "1.1.25"
+VERSION = "1.1.26"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -152,6 +153,11 @@ MAX_WELCOME_BUTTON_URL_LEN = 200
 MAX_MSG_HISTORY_DAYS = 7
 # v1.1.18: Owner Panel activity-feed entries kept (newest first).
 MAX_ACTIVITY_ENTRIES = 20
+# v1.1.26: Owner Panel recent-AI-errors entries kept (newest first)
+# and the max length of the stored error text — the full error is
+# never stored or logged, only the short first 80 chars.
+MAX_RECENT_AI_ERRORS = 5
+MAX_AI_ERROR_TEXT_LEN = 80
 # v1.1.18: prompt the child Feedback quick button sends the user —
 # tells them to type /feedback <text>.
 CHILD_FEEDBACK_PROMPT = (
@@ -249,6 +255,16 @@ RIDDLES = [
     "🧩 Paheli: Mere paas chabiyan hain par koi taala nahi khulta — batao main kaun? Jawab: Keyboard! 🙂",
     "🧩 Paheli: Main hamesha aata hoon, par kabhi rukta nahi — batao main kaun? Jawab: Waqt (time)! 🙂",
     "🧩 Paheli: Khaali pet khata hoon, peeta hoon to mar jata hoon — batao main kaun? Jawab: Aag (fire)! 🙂",
+]
+# v1.1.26: fixed health tips for the Health Bot template — /workout
+# rotates through these (by message count), like /riddle rotates
+# through RIDDLES.
+HEALTH_TIPS = [
+    "🏋️ Health tip: Roz 30 minute tez chalo — dil strong rehta hai, wazan control me rehta hai, aur neend bhi achhi aati hai! 🙂",
+    "🏋️ Health tip: Subah khaali pet 2 glass gunguna paani piyo — pet saaf rehta hai aur din bhar energy rehti hai! 🙂",
+    "🏋️ Health tip: Har ghante 5 minute khade ho kar stretch karo — baithne se kamar dard nahi hoga, khoon ka daur bhi sahi rahega! 🙂",
+    "🏋️ Health tip: Raat ko sone se 1 ghanta pehle phone band karo — neend gehri aayegi, subah fresh uthoge! 🙂",
+    "🏋️ Health tip: Roz ek katori daal + ek sabzi + ek roti ka santulan rakho — protein aur fibre dono milenge, sehat bani rahegi! 🙂",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -464,6 +480,20 @@ class Store:
         # so stores created before v1.1.18 behave like new ones.
         if not isinstance(data.get("activity"), list):
             data["activity"] = []
+        # v1.1.26: Owner Panel recent AI errors (newest first, capped
+        # at MAX_RECENT_AI_ERRORS) — a damaged value is reset to
+        # empty, so stores created before v1.1.26 behave like new
+        # ones. Only dicts with a string time/bot/error survive.
+        errors = data.get("recent_ai_errors")
+        if not isinstance(errors, list):
+            data["recent_ai_errors"] = []
+        else:
+            data["recent_ai_errors"] = [
+                e for e in errors if isinstance(e, dict)
+                and isinstance(e.get("time"), str)
+                and isinstance(e.get("bot"), str)
+                and isinstance(e.get("error"), str)
+            ][:MAX_RECENT_AI_ERRORS]
         for bot in data.get("bots", {}).values():
             if isinstance(bot, dict):
                 _normalize_bot_fields(bot)
@@ -1161,6 +1191,22 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["riddles"] = [r for r in riddles
                           if isinstance(r, str) and r.strip()]
+    # (v1.1.26): fixed health-tip list — same shape as riddles, so a
+    # damaged health_tips list is reset to empty (only non-empty
+    # strings survive) and pre-v1.1.26 bots behave like new ones.
+    tips = bot.get("health_tips")
+    if not isinstance(tips, list):
+        bot["health_tips"] = []
+    else:
+        bot["health_tips"] = [t for t in tips
+                              if isinstance(t, str) and t.strip()]
+    # (v1.1.26): DM vs group message split — a damaged dm_msgs /
+    # group_msgs is reset to 0, so pre-v1.1.26 bots behave like new
+    # ones (their old messages stay in msg_count only, never split).
+    if not isinstance(bot.get("dm_msgs"), int):
+        bot["dm_msgs"] = 0
+    if not isinstance(bot.get("group_msgs"), int):
+        bot["group_msgs"] = 0
     monthly = bot.get("monthly_msgs")
     if (not isinstance(monthly, dict)
             or not isinstance(monthly.get("month"), str)
@@ -1827,6 +1873,26 @@ TEMPLATES = {
             "riddles": RIDDLES,
         },
     },
+    "health": {
+        "label": "🏋️ Health Bot",
+        "desc": "Sehat aur fitness tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🏋️ Main tumhara health bot hoon — sehat ki tip chahiye to /workout likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🏋️ Main tumhara health bot hoon — sehat ki tip chahiye to /workout likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/workout — aaj ki health tip\n\nKeywords: sehat, health, exercise, yoga", "buttons": []},
+                "/workout": {"text": HEALTH_TIPS[0], "buttons": []},
+            },
+            "keywords": {
+                "sehat": "🏋️ Sehat ke liye /workout likho — aaj ki health tip milegi!",
+                "health": "🏋️ Health tip chahiye? /workout likho 🙂",
+                "exercise": "🏋️ Exercise ki tip chahiye? /workout likho — roz ki ek tip milegi!",
+                "yoga": "🧘 Yoga se tan-man dono fit rehte hain — /workout likho, aaj ki tip suno!",
+            },
+            "health_tips": HEALTH_TIPS,
+        },
+    },
 }
 
 
@@ -1869,6 +1935,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /riddle never answers on a
     # bot that was re-templated away from Riddle Bot.
     bot["riddles"] = list(patch.get("riddles", []))
+    # v1.1.26: same for the Health template's fixed health-tip list —
+    # any other template clears it, so /workout never answers on a
+    # bot that was re-templated away from Health Bot.
+    bot["health_tips"] = list(patch.get("health_tips", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -2905,6 +2975,7 @@ def build_stats_export_text(bot: dict) -> str:
         f"{bot.get('name')} — Stats",
         "",
         f"Total messages: {bot.get('msg_count', 0)}",
+        f"DM: {dm_msgs_total(bot)} • Group: {group_msgs_total(bot)}",
         f"Total commands: {bot.get('cmd_count', 0)}",
         f"AI replies: {ai_replies_total(bot)}",
         f"AI errors: {ai_errors_total(bot)}",
@@ -3426,6 +3497,16 @@ def set_bot_quiet_hours(store: Store, bot: dict, key: str) -> tuple:
     )
 
 
+def fill_name_placeholder(text: str, name: str = "") -> str:
+    """Replace the {name} placeholder in a reply with the sender's
+    first name (v1.1.26). An empty/blank name reads as "dost", so a
+    reply never shows a bare "{name}". Replies without {name} come
+    back exactly as-is, and unknown placeholders (like {xyz}) are
+    left untouched — only {name} is ever replaced."""
+    display = (name or "").strip() or "dost"
+    return (text or "").replace("{name}", display)
+
+
 def pick_keyword_reply(reply: str) -> str:
     """Pick one reply from a keyword reply string. Up to 3
     alternatives separated by " // " — one is chosen at random per
@@ -3598,8 +3679,22 @@ async def send_bot_broadcast(client, bot: dict, body: str,
     return sent
 
 
+def dm_msgs_total(bot: dict) -> int:
+    """Messages this bot got in DMs, all time (v1.1.26). A damaged
+    stored value reads as 0 — never trusted blindly."""
+    count = bot.get("dm_msgs")
+    return count if isinstance(count, int) else 0
+
+
+def group_msgs_total(bot: dict) -> int:
+    """Messages this bot got in groups, all time (v1.1.26). A
+    damaged stored value reads as 0 — never trusted blindly."""
+    count = bot.get("group_msgs")
+    return count if isinstance(count, int) else 0
+
+
 def record_bot_message(bot: dict, text: str, now=None,
-                       user_id: int = None) -> None:
+                       user_id: int = None, is_group: bool = False) -> None:
     """Count one incoming message for a child bot: every message bumps
     msg_count; a message starting with '/' also bumps cmd_count
     (commands served). (v1.1.9) The exact command is also counted in
@@ -3624,8 +3719,15 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.24) Every message also rolls bot["monthly_msgs"] forward
     (count for this month, IST). Same point, so quiet-hours /
     banned-word / blocked messages never count.
+    (v1.1.26) Every message also ticks bot["dm_msgs"] (DM) or
+    bot["group_msgs"] (group) — the DM vs group split. Same point,
+    so quiet-hours / banned-word / blocked messages never count.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
+    if is_group:
+        bot["group_msgs"] = group_msgs_total(bot) + 1
+    else:
+        bot["dm_msgs"] = dm_msgs_total(bot) + 1
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
@@ -3734,6 +3836,7 @@ def bot_detail_stats_text(bot: dict) -> str:
     text = (
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
+        f"DM: {dm_msgs_total(bot)} • Group: {group_msgs_total(bot)}\n"
         f"Aaj: {daily_msgs_today(bot)} msgs\n"
         f"Kal: {daily_msgs_yesterday(bot)} msgs\n"
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
@@ -4561,7 +4664,8 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     """Reset a child bot's stats only (v1.1.9): msg_count, cmd_count
     and cmd_counts go back to 0/empty. (v1.1.23) The AI-replies
     count goes back to 0 too. (v1.1.25) The AI-errors count goes
-    back to 0 too. (v1.1.24) Monthly counts are NOT
+    back to 0 too. (v1.1.26) The DM/group split goes back to 0 too.
+    (v1.1.24) Monthly counts are NOT
     reset — same precedent as daily_msgs (daily/weekly/monthly
     buckets roll on their own). Users, keywords, commands,
     schedules and everything else are untouched. Saves and returns
@@ -4571,6 +4675,8 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     bot["cmd_counts"] = {}
     bot["ai_replies"] = 0
     bot["ai_errors"] = 0
+    bot["dm_msgs"] = 0
+    bot["group_msgs"] = 0
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -4699,6 +4805,48 @@ def activity_feed_text(store: Store) -> str:
         lines.append(
             f"• {entry.get('time', '?')} — {entry.get('bot', '?')}: "
             f"{entry.get('text', '')}")
+    return "\n".join(lines)
+
+
+def record_ai_error(store: Store, bot: dict, error: str,
+                    now=None) -> None:
+    """Record one failed child-bot AI-chat call in the Owner Panel
+    recent-errors list (v1.1.26): {time IST, bot, error short},
+    newest first, capped at MAX_RECENT_AI_ERRORS. The error text is
+    truncated to MAX_AI_ERROR_TEXT_LEN chars — the full error (which
+    could contain request details) is never stored or logged, and
+    keys are never in it (the chain only returns short error
+    strings). Pure storage — the caller saves via the store. A
+    damaged list is reset to empty first."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    entries = store.data.get("recent_ai_errors")
+    if not isinstance(entries, list):
+        entries = store.data["recent_ai_errors"] = []
+    entries.insert(0, {
+        "time": now.astimezone(IST).strftime("%d %b %Y, %I:%M %p IST"),
+        "bot": str((bot or {}).get("name") or "—"),
+        "error": str(error or "AI error")[:MAX_AI_ERROR_TEXT_LEN],
+    })
+    del entries[MAX_RECENT_AI_ERRORS:]
+    store.save()
+
+
+def recent_ai_errors_text(store: Store) -> str:
+    """Owner Panel recent AI errors (v1.1.26): the last 5 failed
+    child-bot AI-chat calls, newest first — time (IST) + bot +
+    short error per line. Empty state when nothing failed yet."""
+    entries = store.data.get("recent_ai_errors") or []
+    lines = ["⚠️ **Recent AI errors**\n"]
+    if not entries:
+        lines.append("Abhi koi AI error nahi hai 🙂")
+        return "\n".join(lines)
+    for entry in entries:
+        lines.append(
+            f"• {entry.get('time', '?')} — {entry.get('bot', '?')}: "
+            f"{entry.get('error', '')}")
     return "\n".join(lines)
 
 
@@ -4939,6 +5087,83 @@ async def restart_child_bot(store: Store, bot: dict) -> tuple:
     return False, "Restart nahi ho paya — dobara try karo."
 
 
+# --------------------------------------------------------------------------
+# v1.1.26 — child-bot commands menu sync (My Bots -> bot detail ->
+# "Commands menu sync karo"). Pure helpers (no network) except
+# sync_child_commands_menu, which only calls the child client's
+# set_bot_commands — the same client start_child already runs.
+# No AI keys are involved anywhere here.
+# --------------------------------------------------------------------------
+
+# The commands every child bot always shows in its Telegram menu.
+CHILD_MENU_COMMANDS = (
+    ("/start", "Bot start karo"),
+    ("/help", "Madad aur commands"),
+    ("/about", "Bot ke baare me"),
+    ("/feedback", "Feedback bhejo"),
+    ("/rules", "Group rules"),
+    ("/id", "Apni ID dekho"),
+)
+
+
+def _menu_command_description(text: str) -> str:
+    """A short menu description for a template/custom command: the
+    first line of its reply text, truncated to 32 chars (Telegram
+    allows 256, but the menu stays readable when short)."""
+    first = (text or "").strip().split("\n")[0].strip()
+    if not first:
+        return "Bot command"
+    return first[:32] if len(first) > 32 else first
+
+
+def build_child_menu_commands(bot: dict) -> list:
+    """The full commands-menu list for one child bot (v1.1.26):
+    the 6 base commands first, then the bot's template commands
+    (bot["commands"]) and owner-added custom commands — each once,
+    base names never duplicated or overwritten. Returns a list of
+    (command, description) pairs, in menu order."""
+    menu = list(CHILD_MENU_COMMANDS)
+    seen = {cmd for cmd, _ in menu}
+    for source in (bot.get("commands") or {},
+                   bot.get("custom_commands") or {}):
+        if not isinstance(source, dict):
+            continue
+        for cmd in sorted(source.keys()):
+            if cmd in seen:
+                continue
+            seen.add(cmd)
+            cfg = source[cmd]
+            reply = (cfg.get("text") if isinstance(cfg, dict)
+                     else cfg) or ""
+            menu.append((cmd, _menu_command_description(str(reply))))
+    return menu
+
+
+async def sync_child_commands_menu(client, store: Store,
+                                   bot: dict) -> tuple:
+    """Push this bot's commands menu to Telegram via its OWN live
+    client (v1.1.26): setMyCommands with the 6 base commands plus
+    its template + custom commands. Returns (ok, message): the real
+    Telegram error when the call fails. Best-effort — it never
+    raises, and it never touches the bot's config, stats or keys.
+    An OFF bot reports "pehle On karo"; a bot with no live client
+    asks for a restart first."""
+    if not bot.get("on"):
+        return False, "Bot abhi OFF hai — pehle On karo 🙂"
+    if client is None:
+        return False, (
+            "Bot ka client nahi mila — Restart karke dobara try karo 🙂"
+        )
+    try:
+        commands = [BotCommand(command=cmd, description=desc)
+                    for cmd, desc in build_child_menu_commands(bot)]
+        await client.set_bot_commands(commands)
+    except Exception as exc:
+        return False, f"Menu sync nahi ho paya — {exc}"
+    log_event(store, bot["id"], "commands menu sync kiya")
+    return True, "Menu sync ho gaya ✅"
+
+
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None, is_group: bool = False,
                         user_name: str = "",
@@ -4967,7 +5192,11 @@ def route_child_message(bot: dict, text: str, user_id: int,
     without a quote list falls through to its /quote command text).
     (v1.1.25) /riddle rotates through the bot's fixed riddle list
     the same way (a bot without a riddle list falls through to its
-    /riddle command text).
+    /riddle command text). (v1.1.26) /workout rotates through the
+    bot's fixed health-tip list the same way (a bot without a tip
+    list falls through to its /workout command text), and a {name}
+    placeholder in a keyword reply is replaced by the sender's
+    first name at reply time.
     (v1.1.18) /id
     replies with the user's own Telegram id (+ first name when the
     caller passes user_name) for every bot, even with AI off, and is
@@ -5121,6 +5350,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(riddles)
                 return {"text": riddles[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/workout":
+            # v1.1.26: Health Bot's /workout rotates through the
+            # bot's fixed health-tip list (by message count — every
+            # /workout is a message, so consecutive /workouts
+            # differ). A bot with no tip list falls through to its
+            # /workout command text.
+            tips = [t for t in (bot.get("health_tips") or [])
+                    if isinstance(t, str) and t.strip()]
+            if tips:
+                idx = bot.get("msg_count", 0) % len(tips)
+                return {"text": tips[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -5149,7 +5390,10 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # Keywords screen can show how often each keyword fired.
             record_keyword_hit(bot, word)
             # v1.1.12: "a // b // c" replies — one picked at random.
-            return {"text": pick_keyword_reply(reply),
+            # (v1.1.26) {name} in the picked reply is replaced by
+            # the sender's first name (route caller passes it).
+            return {"text": fill_name_placeholder(
+                        pick_keyword_reply(reply), user_name),
                     "buttons": None, "ai": False}
     if bot.get("ai_chat"):
         # v1.1.7: AI switched OFF for this bot — keywords above still
@@ -5847,6 +6091,8 @@ def manage_kb(bot):
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
         [_btn("📝 Help text", f"helptext:{bot['id']}"), _btn("🔄 Restart", f"restart:{bot['id']}")],
+        # v1.1.26: sync this bot's Telegram commands menu.
+        [_btn("📋 Commands menu sync karo", f"syncmenu:{bot['id']}")],
         [_btn(f"🌙 Quiet Hours: {quiet_hours_label(bot)}", f"quiet:{bot['id']}"),
          _btn("📝 Note", f"note:{bot['id']}")],
         # v1.1.13: AI tone picker + banned-words manager.
@@ -6253,6 +6499,8 @@ def panel_kb(store=None):
         [_btn("🏆 Top bots", "panel_topbots")],
         [_btn("💬 Feedbacks", "panel_feedbacks"),
          _btn("🔄 Restart all bots", "panel_restart_all")],
+        # v1.1.26: recent child-bot AI errors (read-only screen).
+        [_btn("⚠️ Recent AI errors", "panel_ai_errors")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -6875,6 +7123,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # newest first. Read-only: Back only.
         return (activity_feed_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_ai_errors":
+        # v1.1.26: recent failed child-bot AI calls, newest first.
+        # Read-only: Back only.
+        return (recent_ai_errors_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -7087,7 +7340,14 @@ async def _child_ai_reply(bot: dict, user_text: str, store: Store):
     """AI chat reply for a child bot, via the CHILD chain — the bot
     owner's own per-bot key ONLY (v1.1.4, Bug B). The master's env keys
     are never used here. Returns text or None (None also when the bot
-    has no per-bot key — the caller tells the owner how to add one)."""
+    has no per-bot key — the caller tells the owner how to add one).
+    (v1.1.26) When the chain actually fails (a real call error, not
+    the no-key path — the caller never reaches here without a key),
+    the short error is recorded in the Owner Panel recent-errors
+    list, at the same failure point where the caller counts
+    ai_errors. The error string is only available here — the chain
+    returns it alongside the (None) content — so this is where it
+    is captured, truncated to 80 chars, keys never in it."""
     content, _err = await child_ai_chain_reply(
         bot,
         [
@@ -7098,6 +7358,11 @@ async def _child_ai_reply(bot: dict, user_text: str, store: Store):
         user_text=user_text,
         store=store,
     )
+    if content is None and _err:
+        try:
+            record_ai_error(store, bot, _err)
+        except Exception:
+            pass
     return content
 
 
@@ -7269,7 +7534,10 @@ def _register_child_handlers(client: Client, bot_id: str):
         # v1.1.5: count the message (and the command, if it is one).
         # v1.1.15: the user_id goes along, so the per-user count
         # (Top users) ticks at the same point as msg_count.
-        record_bot_message(bot, text, user_id=user.id)
+        # (v1.1.26) is_group goes along too, so the DM/group split
+        # ticks at the same point as msg_count.
+        record_bot_message(bot, text, user_id=user.id,
+                           is_group=_msg_is_group(msg))
         store.set_bot(bot)
         # v1.1.9: first-time user → DM the owner (best-effort, never
         # blocks the reply). The master bot's client sends it when
@@ -8500,6 +8768,8 @@ def register_master_handlers(app: Client):
                     "Tip: reply me ` // ` se alag-alag replies likho "
                     "(max 3) — bot har baar ek random reply dega. "
                     "Jaise: `hi | Hiee! 🙂 // Helloo! 👋 // Namaste 🙏`\n"
+                    "Tip: reply me {name} likho to sender ka naam aa "
+                    "jayega — jaise: `hi | Hiee {name}! 🙂`\n"
                     f"Max {MAX_KEYWORDS_PER_BOT} keywords per bot, "
                     f"keyword ≤ {MAX_KEYWORD_LEN} chars, "
                     f"reply ≤ {MAX_KEYWORD_REPLY_LEN} chars.",
@@ -9381,6 +9651,21 @@ def register_master_handlers(app: Client):
                 else:
                     await show_screen(query, store, sess)
                 return
+            # -- v1.1.26: sync this bot's Telegram commands menu --
+            if data.startswith("syncmenu:"):
+                bot_id = data[len("syncmenu:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    client = CHILD_CLIENTS.get(bot["id"])
+                    ok, info = await sync_child_commands_menu(
+                        client, store, bot)
+                    await query.message.edit_text(
+                        f"{'✅ ' if ok else '❌ '}{info}",
+                        reply_markup=manage_kb(bot),
+                    )
+                else:
+                    await show_screen(query, store, sess)
+                return
             if data == "panel_bots_overview":
                 nav.push("panel_bots_overview")
                 await show_screen(query, store, sess)
@@ -9403,6 +9688,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_activity":
                 nav.push("panel_activity")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_ai_errors":
+                nav.push("panel_ai_errors")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_restart_all":

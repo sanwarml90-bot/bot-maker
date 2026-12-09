@@ -8408,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8716,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9874,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10311,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10740,7 +10740,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11349,7 +11349,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11774,7 +11774,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 19)
+        self.assertEqual(len(bm.TEMPLATES), 20)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12306,6 +12306,566 @@ class TestV1125ChildTyping(unittest.IsolatedAsyncioTestCase):
             chat=self._FakeChat(555, "private"))
         await route(_FailingClient(), msg)
         self.assertIn("AI jawab 🙂", msg.replied)
+
+
+class TestV1126(unittest.TestCase):
+    """v1.1.26: Health Bot template, commands menu sync, keyword
+    {name} placeholder, Owner Panel recent AI errors, Stats DM/group
+    split."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Health Bot template -------------------------------------
+    def test_health_template_is_20th(self):
+        self.assertEqual(len(bm.TEMPLATES), 20)
+        tpl = bm.TEMPLATES["health"]
+        self.assertEqual(tpl["label"], "🏋️ Health Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"sehat", "health", "exercise", "yoga"})
+        self.assertIn("/workout", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["health_tips"]), 5)
+
+    def test_apply_health_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "health"))
+        self.assertEqual(self.bot["health_tips"], bm.HEALTH_TIPS)
+        self.assertEqual(self.bot["commands"]["/workout"]["text"],
+                         bm.HEALTH_TIPS[0])
+        self.assertEqual(self.bot["keywords"]["yoga"],
+                         "🧘 Yoga se tan-man dono fit rehte hain — /workout likho, aaj ki tip suno!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_health_tips(self):
+        bm.apply_template(self.bot, "health")
+        self.assertEqual(len(self.bot["health_tips"]), 5)
+        bm.apply_template(self.bot, "riddle")
+        self.assertEqual(self.bot["health_tips"], [])
+        self.assertEqual(len(self.bot["riddles"]), 5)
+
+    def test_workout_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "health")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/workout", 555)["text"],
+            bm.HEALTH_TIPS[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/workout", 555)["text"],
+            bm.HEALTH_TIPS[1])
+        # Wraps around after the 5th tip.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/workout", 555)["text"],
+            bm.HEALTH_TIPS[0])
+
+    def test_workout_falls_through_without_list(self):
+        self.bot["commands"]["/workout"] = {
+            "text": "Fixed tip yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/workout", 555)
+        self.assertEqual(r["text"], "Fixed tip yahan")
+
+    def test_health_keywords_route(self):
+        bm.apply_template(self.bot, "health")
+        r = bm.route_child_message(self.bot, "sehat kaise rakhe", 555)
+        self.assertIn("/workout", r["text"])
+        r = bm.route_child_message(self.bot, "yoga", 555)
+        self.assertIn("/workout", r["text"])
+
+    def test_health_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("health_tips", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["health_tips"], [])
+        # A damaged health_tips value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["health_tips"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["health_tips"], [])
+
+    def test_health_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "health")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["health_tips"], bm.HEALTH_TIPS)
+
+    # -- (b) Commands menu sync --------------------------------------
+    def test_build_child_menu_commands_base_only(self):
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertEqual([c for c, _ in menu],
+                         ["/start", "/help", "/about", "/feedback",
+                          "/rules", "/id"])
+        descs = dict(menu)
+        self.assertEqual(descs["/start"], "Bot start karo")
+        self.assertEqual(descs["/id"], "Apni ID dekho")
+
+    def test_build_child_menu_commands_adds_template_and_custom(self):
+        bm.apply_template(self.bot, "health")
+        bm.add_bot_custom_command(self.store, self.bot,
+                                  "/mera", "Mera custom jawab")
+        menu = bm.build_child_menu_commands(self.bot)
+        cmds = [c for c, _ in menu]
+        self.assertEqual(cmds[:6],
+                         ["/start", "/help", "/about", "/feedback",
+                          "/rules", "/id"])
+        self.assertIn("/workout", cmds)
+        self.assertIn("/mera", cmds)
+        # Base commands are never duplicated by the template.
+        self.assertEqual(len(cmds), len(set(cmds)))
+        descs = dict(menu)
+        self.assertEqual(descs["/mera"], "Mera custom jawab")
+
+    def test_build_child_menu_commands_truncates_description(self):
+        self.bot["custom_commands"] = {
+            "/lamba": ("Pehli line bahut lambi hai jo menu me nahi "
+                       "aani chahiye poori\nDoosri line")}
+        menu = bm.build_child_menu_commands(self.bot)
+        descs = dict(menu)
+        self.assertEqual(len(descs["/lamba"]), 32)
+        self.assertTrue(
+            descs["/lamba"].startswith("Pehli line bahut lambi hai"))
+        # An empty reply still gets a description.
+        self.bot["custom_commands"] = {"/khaali": ""}
+        descs = dict(bm.build_child_menu_commands(self.bot))
+        self.assertEqual(descs["/khaali"], "Bot command")
+
+    def test_manage_kb_has_sync_button(self):
+        cbs = _kb_callbacks(bm.manage_kb(self.bot))
+        self.assertIn(f"syncmenu:{self.bot['id']}", cbs)
+
+    # -- (c) Keyword {name} placeholder ------------------------------
+    def test_fill_name_placeholder(self):
+        self.assertEqual(
+            bm.fill_name_placeholder("Hiee {name}! 🙂", "Rahul"),
+            "Hiee Rahul! 🙂")
+        self.assertEqual(
+            bm.fill_name_placeholder("Hiee {name}! 🙂", ""),
+            "Hiee dost! 🙂")
+        self.assertEqual(
+            bm.fill_name_placeholder("Hiee {name}! 🙂", "  "),
+            "Hiee dost! 🙂")
+        # No placeholder: exactly as-is.
+        self.assertEqual(
+            bm.fill_name_placeholder("Bas aise hi 🙂", "Rahul"),
+            "Bas aise hi 🙂")
+        # Unknown placeholders are left as-is; only {name} changes.
+        self.assertEqual(
+            bm.fill_name_placeholder("{name} ko {xyz} do", "Rahul"),
+            "Rahul ko {xyz} do")
+        # Every {name} is replaced, not just the first.
+        self.assertEqual(
+            bm.fill_name_placeholder("{name} aur {name}", "Rahul"),
+            "Rahul aur Rahul")
+
+    def test_keyword_reply_substitutes_name(self):
+        self.bot["keywords"] = {"hi": "Hiee {name}! Kaise ho? 🙂"}
+        r = bm.route_child_message(self.bot, "hi there", 555,
+                                   user_name="Rahul")
+        self.assertEqual(r["text"], "Hiee Rahul! Kaise ho? 🙂")
+
+    def test_keyword_multi_reply_substitutes_name(self):
+        # Every alternative carries {name}, so the random pick
+        # always substitutes — no flakiness.
+        self.bot["keywords"] = {
+            "hi": "Hiee {name}! 🙂 // Helloo {name}! 👋 // Namaste {name} 🙏"}
+        for _ in range(10):
+            r = bm.route_child_message(self.bot, "hi", 555,
+                                       user_name="Rahul")
+            self.assertIn("Rahul", r["text"])
+            self.assertNotIn("{name}", r["text"])
+
+    def test_keyword_reply_without_name_unchanged(self):
+        self.bot["keywords"] = {"hi": "Hiee! Kaise ho? 🙂"}
+        r = bm.route_child_message(self.bot, "hi", 555,
+                                   user_name="Rahul")
+        self.assertEqual(r["text"], "Hiee! Kaise ho? 🙂")
+
+    def test_keyword_reply_unknown_placeholder_left_as_is(self):
+        self.bot["keywords"] = {"hi": "Hiee {xyz}! 🙂"}
+        r = bm.route_child_message(self.bot, "hi", 555,
+                                   user_name="Rahul")
+        self.assertEqual(r["text"], "Hiee {xyz}! 🙂")
+
+    def test_keyword_reply_empty_name_reads_dost(self):
+        self.bot["keywords"] = {"hi": "Hiee {name}! 🙂"}
+        r = bm.route_child_message(self.bot, "hi", 555, user_name="")
+        self.assertEqual(r["text"], "Hiee dost! 🙂")
+
+    # -- (d) Recent AI errors ----------------------------------------
+    def test_record_ai_error_caps_at_five_newest_first(self):
+        for i in range(7):
+            bm.record_ai_error(self.store, self.bot, f"error {i}")
+        entries = self.store.data["recent_ai_errors"]
+        self.assertEqual(len(entries), 5)
+        self.assertEqual(entries[0]["error"], "error 6")
+        self.assertEqual(entries[-1]["error"], "error 2")
+        self.assertEqual(entries[0]["bot"], "Test Bot")
+        self.assertIn("IST", entries[0]["time"])
+
+    def test_record_ai_error_truncates_to_80(self):
+        long_err = "x" * 200
+        bm.record_ai_error(self.store, self.bot, long_err)
+        entry = self.store.data["recent_ai_errors"][0]
+        self.assertEqual(len(entry["error"]), 80)
+        self.assertEqual(entry["error"], "x" * 80)
+
+    def test_recent_ai_errors_text_empty_and_lines(self):
+        self.assertIn("koi AI error nahi",
+                      bm.recent_ai_errors_text(self.store))
+        bm.record_ai_error(self.store, self.bot, "AI error 429")
+        text = bm.recent_ai_errors_text(self.store)
+        self.assertIn("Recent AI errors", text)
+        self.assertIn("Test Bot", text)
+        self.assertIn("AI error 429", text)
+
+    def test_recent_ai_errors_backfill_and_roundtrip(self):
+        # A damaged value is reset to empty on load.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["recent_ai_errors"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        loaded = bm.Store(self.path)
+        self.assertEqual(loaded.data["recent_ai_errors"], [])
+        # A real entry round-trips through export/import.
+        bm.record_ai_error(self.store, self.bot, "AI error 429")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        entries = self.store.data["recent_ai_errors"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["error"], "AI error 429")
+
+    # -- (e) Stats — DM vs group split -------------------------------
+    def test_record_bot_message_dm_group_split(self):
+        bm.record_bot_message(self.bot, "hi")
+        bm.record_bot_message(self.bot, "hello", is_group=True)
+        bm.record_bot_message(self.bot, "/start", is_group=True)
+        self.assertEqual(self.bot["msg_count"], 3)
+        self.assertEqual(self.bot["dm_msgs"], 1)
+        self.assertEqual(self.bot["group_msgs"], 2)
+        # A damaged stored value reads as 0, then restarts at 1.
+        self.bot["dm_msgs"] = "nope"
+        self.assertEqual(bm.dm_msgs_total(self.bot), 0)
+        bm.record_bot_message(self.bot, "hi")
+        self.assertEqual(self.bot["dm_msgs"], 1)
+        self.bot["group_msgs"] = "nope"
+        self.assertEqual(bm.group_msgs_total(self.bot), 0)
+        bm.record_bot_message(self.bot, "hi", is_group=True)
+        self.assertEqual(self.bot["group_msgs"], 1)
+
+    def test_stats_screen_and_export_show_dm_group(self):
+        self.bot["msg_count"] = 5
+        self.bot["dm_msgs"] = 3
+        self.bot["group_msgs"] = 2
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("DM: 3 • Group: 2", text)
+        export = bm.build_stats_export_text(self.bot)
+        self.assertIn("DM: 3 • Group: 2", export)
+
+    def test_reset_stats_zeroes_dm_group(self):
+        self.bot["msg_count"] = 9
+        self.bot["dm_msgs"] = 6
+        self.bot["group_msgs"] = 3
+        bm.reset_bot_stats(self.store, self.bot)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["dm_msgs"], 0)
+        self.assertEqual(got["group_msgs"], 0)
+        self.assertEqual(got["msg_count"], 0)
+
+    def test_dm_group_backfill_and_roundtrip(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("dm_msgs", None)
+        b.pop("group_msgs", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["dm_msgs"], 0)
+        self.assertEqual(got["group_msgs"], 0)
+        # Round-trip keeps real counts.
+        self.bot["dm_msgs"] = 4
+        self.bot["group_msgs"] = 7
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["dm_msgs"], 4)
+        self.assertEqual(got["group_msgs"], 7)
+
+
+class TestV1126Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.26 flows: the menu-sync button through the master
+    harness, the Owner Panel recent-errors screen, and DM/group
+    counting + recent-error recording through the child _route
+    handler."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee {name}! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        self._old_chain = bm.child_ai_chain_reply
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        bm._AI_DAILY_COUNTS.clear()
+        self.master = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.master
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+        bm.child_ai_chain_reply = self._old_chain
+        bm._AI_DAILY_COUNTS.clear()
+        bm.CHILD_CLIENTS.pop(self.bot["id"], None)
+
+    class _FakeSyncClient:
+        """Stands in for a live child client: records set_bot_commands
+        calls, or fails on demand with a real error."""
+
+        def __init__(self, fail=False):
+            self.commands = None
+            self.fail = fail
+
+        async def set_bot_commands(self, commands, **_kw):
+            if self.fail:
+                raise RuntimeError("Telegram boomerang")
+            self.commands = list(commands)
+
+    async def _route(self):
+        app = Client("t-child-v1126", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChat:
+        def __init__(self, cid, ctype):
+            self.id = cid
+            self.type = ctype
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, chat=None):
+            self.from_user = TestV1126Flows._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.chat = chat
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    def _bot(self):
+        return self.store.get_bot(self.bot["id"])
+
+    # -- (b) menu sync, helper level ---------------------------------
+    async def test_sync_menu_ok_sends_base_and_custom(self):
+        self.bot["on"] = True
+        bm.add_bot_custom_command(self.store, self.bot,
+                                  "/mera", "Mera custom jawab")
+        fake = self._FakeSyncClient()
+        ok, info = await bm.sync_child_commands_menu(
+            fake, self.store, self.bot)
+        self.assertTrue(ok, info)
+        self.assertIn("Menu sync ho gaya", info)
+        cmds = [c.command for c in fake.commands]
+        self.assertEqual(cmds[:6],
+                         ["/start", "/help", "/about", "/feedback",
+                          "/rules", "/id"])
+        self.assertIn("/mera", cmds)
+        self.assertIn("commands menu sync kiya",
+                      [e["event"] for e in self._bot()["log"]])
+
+    async def test_sync_menu_off_bot_says_on_karo(self):
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        fake = self._FakeSyncClient()
+        ok, info = await bm.sync_child_commands_menu(
+            fake, self.store, self.bot)
+        self.assertFalse(ok)
+        self.assertIn("pehle On karo", info)
+        self.assertIsNone(fake.commands)
+
+    async def test_sync_menu_no_client_asks_for_restart(self):
+        self.bot["on"] = True
+        self.store.set_bot(self.bot)
+        ok, info = await bm.sync_child_commands_menu(
+            None, self.store, self.bot)
+        self.assertFalse(ok)
+        self.assertIn("Restart", info)
+
+    async def test_sync_menu_failing_client_reports_real_error(self):
+        self.bot["on"] = True
+        self.store.set_bot(self.bot)
+        fake = self._FakeSyncClient(fail=True)
+        ok, info = await bm.sync_child_commands_menu(
+            fake, self.store, self.bot)
+        self.assertFalse(ok)
+        self.assertIn("Telegram boomerang", info)
+
+    # -- (b) menu sync, master-harness flow --------------------------
+    async def test_syncmenu_button_reports_success(self):
+        self.bot["on"] = True
+        self.store.set_bot(self.bot)
+        fake = self._FakeSyncClient()
+        bm.CHILD_CLIENTS[self.bot["id"]] = fake
+        async with _MasterHarness(self.store, user_id=111) as h:
+            q = await h.callback(f"syncmenu:{self.bot['id']}")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Menu sync ho gaya", text)
+            self.assertIsNotNone(fake.commands)
+            # Still on the manage screen after syncing.
+            self.assertIn(f"syncmenu:{self.bot['id']}",
+                          _kb_callbacks(kb))
+
+    async def test_syncmenu_button_off_bot_says_on_karo(self):
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=111) as h:
+            q = await h.callback(f"syncmenu:{self.bot['id']}")
+            self.assertIn("pehle On karo", q.message.edited[-1][0])
+
+    # -- (d) Owner Panel recent-errors screen ------------------------
+    async def test_panel_ai_errors_button_and_screen(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_ai_errors", cbs)
+            q2 = await h.callback("panel_ai_errors")
+            text, _kb = q2.message.edited[-1]
+            self.assertIn("Recent AI errors", text)
+            self.assertIn("koi AI error nahi", text)
+            # With a recorded error, the screen shows it.
+            bm.record_ai_error(self.store, self.bot, "AI error 429")
+            q3 = await h.callback("panel_ai_errors")
+            text3, _kb3 = q3.message.edited[-1]
+            self.assertIn("AI error 429", text3)
+            self.assertIn("Test Bot", text3)
+
+    # -- (e) DM/group split through the child route ------------------
+    async def test_route_counts_dm_and_group(self):
+        self.bot["ai_chat"] = False
+        self.store.set_bot(self.bot)
+        route = await self._route()
+        dm = self._FakeChildMsg(
+            555, "Rahul", "hello",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, dm)
+        dm2 = self._FakeChildMsg(
+            555, "Rahul", "hello again",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, dm2)
+        grp = self._FakeChildMsg(
+            555, "Rahul", "hello group",
+            chat=self._FakeChat(-100123, "group"))
+        await route(self.master, grp)
+        bot = self._bot()
+        self.assertEqual(bot["msg_count"], 3)
+        self.assertEqual(bot["dm_msgs"], 2)
+        self.assertEqual(bot["group_msgs"], 1)
+
+    async def test_keyword_name_placeholder_end_to_end(self):
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "hi there",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, msg)
+        self.assertIn("Hiee Rahul! 🙂", msg.replied)
+
+    # -- (d) recent AI errors through the child route ----------------
+    async def test_ai_failure_records_recent_error(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_chain(bot, messages, user_text="", store=None):
+            return None, "AI error 429: rate limit, try again later"
+
+        bm.child_ai_chain_reply = fake_chain
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, msg)
+        self.assertIn(bm.AI_OFF_FALLBACK, msg.replied)
+        self.assertEqual(self._bot()["ai_errors"], 1)
+        entries = self.store.data["recent_ai_errors"]
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["bot"], "Test Bot")
+        self.assertIn("429", entries[0]["error"])
+
+    async def test_ai_failure_error_truncated_in_entry(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_chain(bot, messages, user_text="", store=None):
+            return None, "E" * 200
+
+        bm.child_ai_chain_reply = fake_chain
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, msg)
+        entries = self.store.data["recent_ai_errors"]
+        self.assertEqual(len(entries[0]["error"]), 80)
+
+    async def test_ai_success_records_no_error(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+
+        async def fake_chain(bot, messages, user_text="", store=None):
+            return "AI jawab 🙂", None
+
+        bm.child_ai_chain_reply = fake_chain
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, msg)
+        self.assertIn("AI jawab 🙂", msg.replied)
+        self.assertEqual(self._bot()["ai_errors"], 0)
+        self.assertEqual(self.store.data["recent_ai_errors"], [])
+
+    async def test_no_key_records_no_error(self):
+        # No per-bot key: the route answers without any AI call, so
+        # neither the error count nor the recent-errors list moves.
+        route = await self._route()
+        msg = self._FakeChildMsg(
+            555, "Rahul", "sawal 1",
+            chat=self._FakeChat(555, "private"))
+        await route(self.master, msg)
+        self.assertEqual(self._bot()["ai_errors"], 0)
+        self.assertEqual(self.store.data["recent_ai_errors"], [])
 
 
 if __name__ == "__main__":
