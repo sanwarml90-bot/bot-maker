@@ -1,7 +1,71 @@
-# Bot Creater v1.1.39 🤖
+# Bot Creater v1.1.40 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.40 — English Bot template, Stats sabse busy mahina, schedule aakhiri tareekh, saare groups saaf karo, welcome preview (2026-12-09)
+
+Cycle 36 of the 30-min improvement loop.
+
+- **🇬🇧 English Bot template (32nd)** — New Bot picker me 32nd
+  template: fixed-reply bot, AI chat OFF — Sports Bot (v1.1.39) ki
+  shape pe. Welcome text, `/word` command jo 5 fixed English
+  words (Hindi meaning ke saath) me se rotate karta hai (msg_count
+  se, `/match` ke pattern pe — pehla word wahi hai jo welcome me
+  likha hai: Apple — Seb), `/about`, aur keywords english /
+  grammar / vocabulary / word / shabd with short Hinglish replies.
+  Kisi aur template pe switch karne se english_words list clear
+  ho jati hai (baaki rotation lists ki tarah). Note: briefed Study
+  Bot pehle se hai (v1.1.13 — /tip, keywords padhai/study/
+  motivation/exam/timetable) — ye uska rebuild nahi hai: English
+  learning kisi template me nahi tha aur /word naya command hai.
+- **📊 Stats — Sabse busy mahina** — Is mahine vs pichle mahine
+  (`monthly_msgs` / `prev_month_msgs`, v1.1.24) me se zyada
+  messages wala mahina: Stats screen + stats export pe "Sabse busy
+  mahina: Dec 2026 (45 msgs)", dono mahine khaali hon to "—", tie
+  hone par pehle wala (pichla) mahina. Koi naya stored field nahi —
+  pure helper hai. Note: briefed "Sabse zyada messages wala din"
+  pehle se hai (v1.1.22 — best_msg_day, "Sabse zyada: N msgs (DD
+  Mon)") — ye uska rebuild nahi hai; busiest month alag stat hai.
+  IST-boundary test hai: damaged monthly_msgs ke saath IST
+  midnight ke aas-paas ka time sahi mahina deta hai.
+- **⏰ Schedule aakhiri tareekh** — Har schedule ke paas ab
+  `end_date` hai (YYYY-MM-DD, default None) — v1.1.39 ki shuru
+  tareekh ka mirror: Schedules screen me "📅 Aakhiri tareekh"
+  button se set/clear karo (galat date reject hoti hai, mode me
+  rehkar dobara try kar sakte ho). End date beet jane par 60s loop
+  us schedule ko dobara nahi bhejta; "Abhi bhejo" tareekh ko ignore
+  karta hai (start date / repeat ki tarah). "Agli baar" preview
+  end date ke baad ka din kabhi nahi dikhata (end date beet gayi
+  to "Agli baar: —"). List me "Aakhiri tareekh: 20 Dec 2026"
+  dikhta hai — label jaan-bujh kar poora rakha hai, kyunki
+  "Aakhri:" pehle se last-sent line hai (v1.1.38) — Settings
+  export me "[Aakhiri: 20 Dec 2026]" aata hai. Duplicate karne se
+  end date copy hoti hai (last_sent_at / sent_count phir bhi fresh
+  start karte hain). Backfill None + export/import round-trip hai;
+  kharab value None padhi jati hai.
+- **🧹 Saare groups saaf karo** — My Bots → Groups screen pe naya
+  button (groups hon tabhi dikhta hai) → Confirm/Cancel → bot ki
+  tracked groups list saaf ho jati hai, "N groups saaf kar diye
+  🙂" report karta hai; khaali list pe polite "Pehle se koi group
+  nahi hai 🙂". Sirf us bot ki list saaf hoti hai — doosre bots,
+  users, stats aur schedules untouched. Groups agle counted group
+  message pe phir se track ho jate hain — ye sirf list bhulta hai,
+  bot groups se nahi nikalta. Note: briefed "Saare schedules saaf
+  karo" pehle se hai (v1.1.29 — "Saare schedules hatao" button +
+  Confirm) — ye uska rebuild nahi hai; groups clear usi shape ka
+  agla list-clear hai.
+- **👋 Welcome preview bhejo** — My Bots → bot detail → "Welcome
+  preview bhejo": bot ka current welcome message owner ko usi
+  child bot ke DM se bhejta hai, taaki owner dekh sake naye user
+  ko /start pe kya dikhega. Owner-only hai. Welcome khaali ho to
+  polite notice milta hai, kuch nahi bheja jata; bot OFF ho to
+  "pehle bot On karo"; owner ne child bot ko block kar rakha ho to
+  polite "blocked hai" notice. Ye `maybe_send_user_message` se
+  nahi jata — wo helper owner ko refuse karta hai by design — balki
+  schedule loop ke direct child-client DM send se jata hai (wahi
+  path jo "Sirf owner" schedule target use karta hai, v1.1.33);
+  master bot se kabhi nahi bheja jata.
 
 ## v1.1.39 — Sports Bot template, per-bot AI chhote jawab toggle, is bot ko export karo, schedule shuru tareekh, Owner Panel Storage info (2026-12-09)
 

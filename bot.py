@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.39"
+VERSION = "1.1.40"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -403,6 +403,22 @@ SPORTS_LINES = [
     "⚽ Football fact: Duniya ka sabse purana football club Sheffield FC hai — 1857 me bana tha! 🏆",
     "🏏 Cricket tip: Ballebaaz ki nazar hamesha ball par honi chahiye — aakhri moment tak ball ko dekho! 👀",
     "⚽ Roz 30 minute khelna sehat ke liye best hai — dimaag bhi fresh rehta hai! 🏃",
+]
+# v1.1.40: fixed English words for the English Bot template —
+# /word rotates through these (by message count), like /match
+# rotates through SPORTS_LINES. ENGLISH_WORDS[0] is the same word
+# the welcome text mentions (Apple — Seb), so the first /word
+# matches the greeting. NOTE: the Study Bot template (v1.1.13)
+# already covers study/padhai/exam keywords + /tip — this English
+# Bot is NOT a rebuild of it: it teaches one English word a day
+# with its Hindi meaning (no template covered English learning)
+# and /word is a new command.
+ENGLISH_WORDS = [
+    "🇬🇧 Word: Apple — Seb 🍎\n\"Apple\" matlab Seb — roz ek seb khana sehat ke liye achha hota hai!",
+    "🇬🇧 Word: Book — Kitaab 📚\n\"Book\" matlab Kitaab — roz 10 page kitaab padho, English strong hogi!",
+    "🇬🇧 Word: Happy — Khush 😊\n\"Happy\" matlab Khush — aaj khush raho, kal bhi khush raho!",
+    "🇬🇧 Word: Water — Paani 💧\n\"Water\" matlab Paani — din me 8 glass paani piyo!",
+    "🇬🇧 Word: Friend — Dost 🤝\n\"Friend\" matlab Dost — achha dost zindagi ki sabse badi daulat hai!",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1536,6 +1552,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["sports_lines"] = [ln for ln in slines
                                if isinstance(ln, str) and ln.strip()]
+    # (v1.1.40): fixed English-word list for the English Bot
+    # template. A damaged english_words is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.40 bots behave like
+    # new ones (their fixed /word text still answers, the rotation
+    # just has no list to rotate).
+    words = bot.get("english_words")
+    if not isinstance(words, list):
+        bot["english_words"] = []
+    else:
+        bot["english_words"] = [w for w in words
+                                if isinstance(w, str) and w.strip()]
     # (v1.1.39): per-bot AI short-replies toggle. A non-bool
     # ai_short reads as False (OFF) — pre-v1.1.39 bots keep their
     # existing reply length, exactly as before.
@@ -1549,6 +1576,14 @@ def _normalize_bot_fields(bot: dict) -> None:
             start = sched.get("start_date")
             if start is not None and parse_schedule_date(start) is None:
                 sched["start_date"] = None
+    # (v1.1.40): per-schedule end date (YYYY-MM-DD or None).
+    # A damaged end_date reads as None (no end date) — so
+    # pre-v1.1.40 schedules keep sending exactly as before.
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict):
+            end = sched.get("end_date")
+            if end is not None and parse_schedule_date(end) is None:
+                sched["end_date"] = None
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -2604,6 +2639,39 @@ TEMPLATES = {
             "sports_lines": SPORTS_LINES,
         },
     },
+    # (v1.1.40) English Bot — 32nd template, same fixed-reply
+    # shape as the Sports Bot (v1.1.39): AI chat OFF, one fixed
+    # /word text, /about, English-learning keywords. /word
+    # rotates through the fixed ENGLISH_WORDS list by msg_count
+    # (see route_child_message), so ENGLISH_WORDS[0] is the /word
+    # command text AND the word the welcome mentions (Apple — Seb).
+    # Study Bot (v1.1.13) already exists with keywords
+    # padhai/study/motivation/exam/timetable + /tip — this is a
+    # different template, not a rebuild: English learning (one
+    # word + Hindi meaning a day) was covered by no template and
+    # /word is a new command.
+    "english": {
+        "label": "🇬🇧 English Bot",
+        "desc": "Roz ek English word sikho",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🇬🇧 Main tumhara English bot hoon — roz ek naya English word seekho, Hindi meaning ke saath! Aaj ka word: Apple — Seb 🍎 Aur naya word seekhne ke liye /word likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🇬🇧 Main tumhara English bot hoon — roz ek naya English word seekho, Hindi meaning ke saath! Aaj ka word: Apple — Seb 🍎 Aur naya word seekhne ke liye /word likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/word — aaj ka English word\n/about — bot ke baare me\n\nKeywords: english, grammar, vocabulary, word, shabd", "buttons": []},
+                "/word": {"text": ENGLISH_WORDS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Roz ek naya English word seekho!", "buttons": []},
+            },
+            "keywords": {
+                "english": "🇬🇧 English seekhni hai? /word likho — aaj ka English word milega!",
+                "grammar": "📖 Grammar ki baat hai? /word likho — aaj ka English word seekho!",
+                "vocabulary": "📝 Vocabulary badhani hai? /word likho — aaj ka English word milega!",
+                "word": "🇬🇧 Naya word seekhna hai? /word likho — aaj ka English word milega!",
+                "shabd": "🇬🇧 Shabd seekhna hai? /word likho — aaj ka English word milega!",
+            },
+            "english_words": ENGLISH_WORDS,
+        },
+    },
 }
 
 
@@ -2690,6 +2758,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /match never rotates on a bot
     # that was re-templated away from Sports Bot.
     bot["sports_lines"] = list(patch.get("sports_lines", []))
+    # v1.1.40: same for the English template's fixed word list —
+    # any other template clears it, so /word never rotates on a
+    # bot that was re-templated away from English Bot.
+    bot["english_words"] = list(patch.get("english_words", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3850,6 +3922,10 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.38) Pehla active din — the earliest day in the
         # same history, same value as the Stats screen.
         f"Pehla active din: {first_active_day_text(bot)}",
+        # (v1.1.40) Sabse busy mahina — this month vs last month,
+        # same value as the Stats screen ("—" when neither month
+        # has a message yet).
+        f"Sabse busy mahina: {busiest_msg_month_text(bot)}",
         f"Active users (7 din): {active_users_7d_count(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
@@ -3971,11 +4047,13 @@ def build_settings_export_text(bot: dict) -> str:
                      else "Paused")
             start = schedule_start_date_text(s)
             start_suffix = f" [Shuru: {start}]" if start else ""
+            end = schedule_end_date_text(s)
+            end_suffix = f" [Aakhiri: {end}]" if end else ""
             lines.append(
                 f"  {s.get('time', '?')} "
                 f"({schedule_repeat_label(s)}, "
                 f"{schedule_target_label(s)}) [{state}]"
-                f"{start_suffix}: "
+                f"{start_suffix}{end_suffix}: "
                 f"{(s.get('text') or '').strip()}")
     else:
         lines.append("  koi nahi")
@@ -4875,6 +4953,42 @@ async def maybe_send_user_message(client, bot: dict, user_id: int,
         return False, (str(exc) or type(exc).__name__)[:100]
 
 
+async def send_welcome_preview(client, bot: dict) -> tuple:
+    """Send this bot's current welcome message to its OWNER, from
+    the child bot itself (v1.1.40 — "Welcome preview bhejo" on the
+    bot detail screen). The owner sees exactly what a new user
+    sees on /start. Returns (True, "") on success or (False,
+    reason) — the real send error, trimmed. NOTE: this does NOT
+    go through maybe_send_user_message (v1.1.11) — that helper
+    refuses the owner by design, and the preview's whole point is
+    sending TO the owner. It uses the schedule loop's direct
+    child-client DM send to the owner id instead (the same path
+    the "Sirf owner" schedule target uses, v1.1.33) — the child
+    bot's own client, never the master bot. A blocked owner
+    (the owner blocked the child bot) reads as a polite
+    "blocked hai" reason; an empty welcome is refused before
+    any send, so nothing is ever sent silently. Never raises."""
+    text = (bot.get("welcome") or "").strip()
+    if not text:
+        return False, "Welcome text khaali hai — pehle Welcome set karo 🙂"
+    owner_id = bot.get("owner_id")
+    try:
+        owner_id = int(owner_id)
+    except (TypeError, ValueError):
+        return False, "owner nahi mila"
+    if client is None:
+        return False, "bot abhi start nahi hai — pehle bot On karo"
+    try:
+        await client.send_message(owner_id, text)
+        return True, ""
+    except Exception as exc:
+        err = (str(exc) or type(exc).__name__)[:100]
+        if "block" in err.lower():
+            return False, ("Bot blocked hai — aapne is bot ko block "
+                           "kar rakha hai 🙂")
+        return False, err
+
+
 def set_bot_ai_system_prompt(store: Store, bot: dict,
                              text: str) -> tuple:
     """Set a child bot's custom AI system prompt (v1.1.17, max
@@ -5152,6 +5266,10 @@ def bot_detail_stats_text(bot: dict) -> str:
         # (v1.1.38) Pehla active din — the earliest day in the
         # same history, same value as the stats export.
         f"Pehla active din: {first_active_day_text(bot)}\n"
+        # (v1.1.40) Sabse busy mahina — this month vs last month
+        # (monthly_msgs / prev_month_msgs), same value as the
+        # stats export. NOT the best day (that is "Sabse zyada").
+        f"Sabse busy mahina: {busiest_msg_month_text(bot)}\n"
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"{peak_line}"
@@ -5424,6 +5542,28 @@ def record_bot_group(bot: dict, chat_id: int) -> None:
         del groups[:len(groups) - MAX_BOT_USERS]
 
 
+def clear_bot_groups(store: Store, bot: dict) -> int:
+    """Clear a child bot's WHOLE tracked-groups list (v1.1.40):
+    every group id goes, this bot only — other bots are
+    untouched, and nothing else on this bot changes (users,
+    stats, schedules all stay). Groups are re-tracked the next
+    time the bot gets a counted group message, so this only
+    forgets the list, never the bot's group membership. Same
+    shape as clear_bot_feedbacks (v1.1.37). Returns how many
+    groups were cleared (0 when there were none). Saves. The
+    caller logs the event. NOTE on the brief: the briefed
+    "Saare schedules saaf karo" already existed as
+    clear_all_bot_schedules + the "🗑️ Saare schedules hatao"
+    button (v1.1.29) — same screen, same Confirm step, same
+    report — so it was NOT rebuilt; clearing the tracked groups
+    replaces it, the same clear-all shape on the next list."""
+    groups = bot.get("groups", []) or []
+    n = len(groups) if isinstance(groups, list) else 0
+    bot["groups"] = []
+    store.set_bot(bot)
+    return n
+
+
 def bot_users_text(bot: dict, limit: int = 10) -> str:
     """Read-only user list for My Bots → Users: total + first ~10
     with name and id."""
@@ -5444,6 +5584,19 @@ def bot_users_text(bot: dict, limit: int = 10) -> str:
     if len(users) > limit:
         lines.append(f"\n...aur {len(users) - limit} users")
     return "\n".join(lines)
+
+
+def bot_groups_kb(bot):
+    """Groups screen keyboard (v1.1.40): clear-all when there is
+    something to clear, plus Back. The Confirm step lives in the
+    callback handler below — the same pattern as "Saare feedbacks
+    saaf karo" (v1.1.37)."""
+    rows = []
+    if bot_group_ids(bot):
+        rows.append([_btn("🧹 Saare groups saaf karo",
+                          f"grpclear:{bot['id']}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def bot_groups_text(bot: dict) -> str:
@@ -5621,10 +5774,13 @@ def add_bot_schedule(store: Store, bot: dict, time_str: str,
     # (last_sent_at None — "Aakhri: kabhi nahi" until it sends).
     # v1.1.39: a new schedule has no start date either
     # (start_date None — it sends from today, as before).
+    # v1.1.40: a new schedule has no end date either
+    # (end_date None — it sends until the owner stops it).
     scheds.append({"id": sched_id, "time": when, "text": text,
                    "last_sent": "", "enabled": True, "repeat": "daily",
                    "target": "all", "sent_count": 0,
-                   "last_sent_at": None, "start_date": None})
+                   "last_sent_at": None, "start_date": None,
+                   "end_date": None})
     store.set_bot(bot)
     return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
 
@@ -5660,10 +5816,13 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
     schedule. (v1.1.37) sent_count is NOT copied either — the copy
     starts at 0, like a new schedule. (v1.1.38) last_sent_at is
     NOT copied either — the copy starts at None ("Aakhri: kabhi
-    nahi\"), like a new schedule. (v1.1.39) start_date IS copied
+    nahi"), like a new schedule. (v1.1.39) start_date IS copied
     — a copy of a future-dated schedule should start on the same
     date, not silently from today (the owner can clear it from
-    the Schedules screen). The copy is editable
+    the Schedules screen). (v1.1.40) end_date IS copied too — a
+    copy of a schedule that ends on a date should end on the same
+    date (the owner can clear it from the Schedules screen). The
+    copy is editable
     (message/time/repeat) and sendable ("Abhi bhejo") like any
     schedule. Max MAX_SCHEDULES_PER_BOT per bot; at the cap the
     owner is asked to delete one first. Returns (ok, message)."""
@@ -5693,7 +5852,8 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
                    "enabled": sched.get("enabled", True) is not False,
                    "repeat": repeat, "target": target,
                    "sent_count": 0, "last_sent_at": None,
-                   "start_date": schedule_start_date(sched)})
+                   "start_date": schedule_start_date(sched),
+                   "end_date": schedule_end_date(sched)})
     store.set_bot(bot)
     return True, (
         f"Schedule copy ho gaya ✅ — {when} (IST) ka duplicate "
@@ -5841,6 +6001,69 @@ def set_bot_schedule_start_date(store: Store, bot: dict, index: int,
         f"{schedule_start_date_text(sched)} se bhejega.")
 
 
+def schedule_end_date(sched: dict):
+    """A schedule's end date (v1.1.40): the stored YYYY-MM-DD
+    string, or None when unset/damaged — never trusted blindly.
+    The mirror of schedule_start_date (v1.1.39)."""
+    value = (sched or {}).get("end_date")
+    if isinstance(value, str):
+        return parse_schedule_date(value)
+    return None
+
+
+def schedule_end_due(sched: dict, now_ist) -> bool:
+    """True when this schedule's end date still allows today
+    (v1.1.40): no end date (or a damaged one) = due as before;
+    otherwise due only while today has not passed the end date
+    (IST). A past end date blocks the 60s loop — "Abhi bhejo"
+    ignores it, like it ignores the start date and the repeat
+    picker. `now_ist` is an IST datetime."""
+    end = schedule_end_date(sched)
+    if end is None:
+        return True
+    return now_ist.strftime("%Y-%m-%d") <= end
+
+
+def schedule_end_date_text(sched: dict) -> str:
+    """The end-date display for one schedule (v1.1.40): "20 Dec
+    2026" when an end date is set, else "" (the caller shows
+    nothing at all). The mirror of schedule_start_date_text."""
+    end = schedule_end_date(sched)
+    if end is None:
+        return ""
+    return datetime.strptime(end, "%Y-%m-%d").strftime("%d %b %Y")
+
+
+def set_bot_schedule_end_date(store: Store, bot: dict, index: int,
+                              text: str) -> tuple:
+    """Set (or clear) one schedule's end date (v1.1.40): text is a
+    YYYY-MM-DD date, or "clear" / "hato" to remove the end date.
+    Only the end date changes — time, message, last_sent,
+    enabled, repeat, target and start_date stay untouched.
+    Returns (ok, msg)."""
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    raw = (text or "").strip()
+    if raw.lower() in ("", "clear", "hato", "hatao"):
+        sched["end_date"] = None
+        store.set_bot(bot)
+        return True, "Aakhiri tareekh hata di ✅ — schedule waise hi chalega."
+    parsed = parse_schedule_date(raw)
+    if parsed is None:
+        return False, (
+            "Tareekh galat hai — YYYY-MM-DD format me likho "
+            "(jaise 2026-12-20), ya hatane ke liye 'clear' likho.")
+    sched["end_date"] = parsed
+    store.set_bot(bot)
+    return True, (
+        f"Aakhiri tareekh set ho gayi ✅ — "
+        f"{schedule_end_date_text(sched)} tak bhejega.")
+
+
 def schedule_repeat_due(sched: dict, now_ist) -> bool:
     """True when this schedule's repeat allows today (v1.1.25):
     "daily" fires every day, "weekdays" Mon–Fri IST only,
@@ -5884,7 +6107,10 @@ def next_schedule_run(sched: dict, now=None):
     — v1.1.34, once = any day — v1.1.38, until it fires and
     auto-pauses). (v1.1.39) A future start date pushes the first
     candidate to that date — the schedule never shows a next run
-    before it starts.
+    before it starts. (v1.1.40) An end date caps the lookahead —
+    the preview never shows a date after the schedule ends, and
+    a schedule whose end date already passed has no next run
+    (None).
     A time already passed today rolls to tomorrow; a damaged
     repeat reads as daily (same rule as schedule_repeat_due).
     None when the time itself is invalid. Pure — no mutation.
@@ -5911,6 +6137,18 @@ def next_schedule_run(sched: dict, now=None):
         if cand.date() < start_d:
             cand = cand.replace(year=start_d.year, month=start_d.month,
                                 day=start_d.day)
+    # (v1.1.40) An end date caps the lookahead — the preview never
+    # shows a date after the schedule ends. A schedule whose end
+    # date already passed has no next run at all. NOTE: the label
+    # for the last-sent line is also "Aakhri:" (v1.1.38) — the
+    # end-date line in schedule_line_text says "Aakhiri tareekh:"
+    # instead, so the two lines can never be confused.
+    end = schedule_end_date(sched)
+    end_d = None
+    if end is not None:
+        end_d = datetime.strptime(end, "%Y-%m-%d").date()
+        if cand.date() > end_d:
+            return None
     # At most 366 more days: daily/weekdays/weekend always allow
     # a day inside a week, a monthly schedule may need up to 31
     # days to reach the next 1st, and a yearly schedule may need
@@ -5918,6 +6156,8 @@ def next_schedule_run(sched: dict, now=None):
     # already moved past today). The loop exits on the first due
     # day either way.
     for _ in range(366):
+        if end_d is not None and cand.date() > end_d:
+            return None
         if schedule_repeat_due(sched, cand):
             return cand
         cand += timedelta(days=1)
@@ -5948,7 +6188,10 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
     who the schedule reaches. (v1.1.38) An "Aakhri: <time> /
     kabhi nahi" line is added too — when this schedule last sent
     (loop or "Abhi bhejo"). (v1.1.39) A "Shuru: <date>" line is
-    added too when a start date is set — otherwise nothing."""
+    added too when a start date is set — otherwise nothing.
+    (v1.1.40) An "Aakhiri tareekh: <date>" line is added too when
+    an end date is set — otherwise nothing (labelled in full so
+    it never collides with the "Aakhri:" last-sent line)."""
     text = (f"• `{(sched or {}).get('time')}` — "
             f"{((sched or {}).get('text') or '')[:80]} "
             f"({schedule_state_label(sched)} · "
@@ -5959,6 +6202,14 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
     start_text = schedule_start_date_text(sched)
     if start_text:
         text += f"\n   Shuru: {start_text}"
+    # (v1.1.40) An "Aakhiri tareekh: <date>" line is added too
+    # when an end date is set — otherwise nothing. The label is
+    # deliberately NOT plain "Aakhri:" (that is already the
+    # last-sent line above, v1.1.38), so the two lines can never
+    # be confused.
+    end_text = schedule_end_date_text(sched)
+    if end_text:
+        text += f"\n   Aakhiri tareekh: {end_text}"
     if bot is not None:
         n = len(schedule_recipients(bot, sched))
         text += (f"\n   🎯 {schedule_target_label(sched)}: "
@@ -6156,6 +6407,11 @@ def due_schedules(store: Store, now=None) -> list:
             # is still in the future (IST) never fires yet — the
             # owner set it to start later, so the loop waits.
             if not schedule_start_due(sched, now_ist):
+                continue
+            # (v1.1.40) The end date: a schedule whose end date is
+            # already in the past (IST) never fires again — the
+            # owner set it to stop then, so the loop stops.
+            if not schedule_end_due(sched, now_ist):
                 continue
             if sched.get("time") == hhmm \
                     and sched.get("last_sent") != today:
@@ -7727,6 +7983,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(lines)
                 return {"text": lines[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/word":
+            # v1.1.40: English Bot's /word rotates through the
+            # bot's fixed English-word list (by message count —
+            # every /word is a message, so consecutive /words
+            # differ). A bot with no word list falls through
+            # to its /word command text.
+            words = [w for w in (bot.get("english_words") or [])
+                     if isinstance(w, str) and w.strip()]
+            if words:
+                idx = bot.get("msg_count", 0) % len(words)
+                return {"text": words[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -8328,6 +8596,62 @@ def first_active_day_text(bot: dict) -> str:
         return date_str
 
 
+def busiest_msg_month(bot: dict, now=None):
+    """The bot's BUSIEST month (v1.1.40): the (month, count) with
+    the highest message count among the two months the bot knows
+    — this month (bot["monthly_msgs"], v1.1.24) and last month
+    (bot["prev_month_msgs"]). Ties go to the EARLIER month, so
+    the answer is deterministic — the same rule as best_msg_day
+    (v1.1.22). None when both counts are 0 (or nothing is stored
+    yet). NOTE on the brief: the briefed "Sabse zyada messages
+    wala din" already existed as best_msg_day (v1.1.22 — same
+    msg_history, same Stats screen + export), so it was NOT
+    rebuilt; this busiest MONTH replaces it — a different corner
+    of the stats (monthly_msgs / prev_month_msgs, not the 7-day
+    history). Pure — computed from the existing fields, no new
+    stored field. `now` is only used when monthly_msgs is damaged
+    or missing (then this IST month reads as the current month
+    with 0 messages); normally the stored month is trusted."""
+    monthly = bot.get("monthly_msgs")
+    if (isinstance(monthly, dict)
+            and isinstance(monthly.get("month"), str)
+            and re.match(r"^\d{4}-\d{2}$", monthly["month"])):
+        cur_month = monthly["month"]
+        cur_count = monthly.get("count")
+        cur_count = cur_count if isinstance(cur_count, int) else 0
+    else:
+        cur_month = month_ist_str(now)
+        cur_count = 0
+    year, month = int(cur_month[:4]), int(cur_month[5:7])
+    if month == 1:
+        prev_month = f"{year - 1}-12"
+    else:
+        prev_month = f"{year}-{month - 1:02d}"
+    prev_count = prev_month_msgs(bot)
+    best = sorted([(prev_month, prev_count), (cur_month, cur_count)],
+                  key=lambda item: (-item[1], item[0]))[0]
+    if best[1] <= 0:
+        return None
+    return best
+
+
+def busiest_msg_month_text(bot: dict, now=None) -> str:
+    """The busiest month as shown on Stats + the stats export
+    (v1.1.40): "Dec 2026 (45 msgs)" — the year is kept, since
+    the busiest month can be last month — or "—" when neither
+    month has a message yet."""
+    best = busiest_msg_month(bot, now=now)
+    if not best:
+        return "—"
+    month_str, count = best
+    try:
+        label = datetime.strptime(month_str, "%Y-%m").strftime(
+            "%b %Y")
+    except ValueError:
+        label = month_str
+    return f"{label} ({count} msgs)"
+
+
 def quietest_msg_day(bot: dict):
     """The quietest day in bot["msg_history"] (v1.1.35): (date,
     count) with the LOWEST count above zero, or None when there is
@@ -8588,6 +8912,10 @@ def manage_kb(bot):
     rows = [
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
+        # v1.1.40: send the bot's current welcome text to the owner
+        # from the child bot itself, so the owner sees what a new
+        # user sees on /start.
+        [_btn("👋 Welcome preview bhejo", f"welprev:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
         [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
@@ -9033,6 +9361,15 @@ def schedules_kb(bot):
                 "📅 Shuru tareekh: "
                 + (start_text if start_text else "set karo"),
                 f"scheddate:{bot['id']}:{i}")])
+            # (v1.1.40) Set (or clear) the end date — the last
+            # date this schedule may send. Shows the set date,
+            # or "set karo" when none is set. Same text flow as
+            # the start date ("clear" removes it).
+            end_text = schedule_end_date_text(sched)
+            rows.append([_btn(
+                "📅 Aakhiri tareekh: "
+                + (end_text if end_text else "set karo"),
+                f"schedend:{bot['id']}:{i}")])
             # (v1.1.30) Duplicate this schedule — same time,
             # repeat, message and pause state, as a new entry
             # (capped at MAX_SCHEDULES_PER_BOT).
@@ -9515,11 +9852,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         return bot_users_text(bot), bot_users_kb(bot)
     if screen == "botgroups":
         # v1.1.28: read-only list of the groups this bot is in —
-        # count + each group id, newest first. Back only.
+        # count + each group id, newest first. (v1.1.40) Clear-all
+        # button when groups exist. Back only otherwise.
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        return bot_groups_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+        return bot_groups_text(bot), bot_groups_kb(bot)
     if screen == "botfeedbacks":
         # v1.1.33: read-only list of this bot's own feedbacks,
         # newest first. (v1.1.35) Export button added.
@@ -9752,6 +10090,26 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 InlineKeyboardMarkup([
                     [_btn("🧹 Haan, saaf karo",
                           f"fbclear_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
+    if screen == "cleargrp_confirm":
+        # v1.1.40: confirm before clearing a bot's whole tracked
+        # groups list — the group ids go; everything else (users,
+        # stats, schedules, keywords) stays untouched. Groups are
+        # re-tracked on the next counted group message, so this
+        # only forgets the list.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        n = len(bot_group_ids(bot))
+        return (f"🧹 **{bot['name']}** — Saare groups saaf kar dun?\n\n"
+                f"{n} groups hain — ye saare list se hat jayenge. "
+                "Bot groups se nahi niklega — agle group message "
+                "pe group phir se list me aa jayega.\n"
+                "Users, stats aur schedules waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🧹 Haan, saaf karo",
+                          f"grpclear_yes:{kw.get('bot_id', '')}")],
                     [_back_btn()],
                 ]))
     if screen == "clearcmds_confirm":
@@ -11523,6 +11881,29 @@ def register_master_handlers(app: Client):
                     reply_markup=welcome_kb(bot),
                 )
                 return
+            # -- v1.1.40: welcome preview — send the bot's current
+            # welcome text to the OWNER from the child bot itself.
+            if data.startswith("welprev:"):
+                bot_id = data[len("welprev:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                client = CHILD_CLIENTS.get(bot["id"])
+                ok, err = await send_welcome_preview(client, bot)
+                if ok:
+                    log_event(store, bot["id"],
+                              "welcome preview bheja (owner ko)")
+                    await query.message.edit_text(
+                        "✅ Welcome preview bhej diya — apne bot ke "
+                        "DM me dekho 🙂",
+                        reply_markup=manage_kb(bot),
+                    )
+                else:
+                    await query.message.edit_text(
+                        f"❌ Preview nahi bheja ja saka — {err}",
+                        reply_markup=manage_kb(bot),
+                    )
+                return
             if data.startswith("wbtnadd:"):
                 bot_id = data[len("wbtnadd:"):]
                 bot = store.get_bot(bot_id)
@@ -12001,6 +12382,37 @@ def register_master_handlers(app: Client):
                             return
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.40: schedule end date -------------------------
+            if data.startswith("schedend:"):
+                parts = data[len("schedend:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        scheds = bot.get("schedules", []) or []
+                        idx = int(parts[1])
+                        if 0 <= idx < len(scheds):
+                            sched = scheds[idx]
+                            sess["mode"] = "sched_end"
+                            sess["bot_id"] = bot["id"]
+                            sess["sched_idx"] = idx
+                            current = schedule_end_date_text(sched)
+                            await query.message.edit_text(
+                                f"📅 **Schedule aakhiri tareekh**\n\n"
+                                f"Abhi ki tareekh: "
+                                f"{current or 'koi nahi (jab tak chalega)'}\n"
+                                f"Message: "
+                                f"{(sched.get('text') or '')[:120]}\n\n"
+                                "Nayi tareekh bhejo — YYYY-MM-DD format "
+                                "me (jaise 2026-12-20). Us din ke baad "
+                                "schedule nahi bhejega; 'clear' likho "
+                                "to tareekh hat jayegi. Message, time, "
+                                "repeat aur pause state waise hi rahenge.",
+                                reply_markup=InlineKeyboardMarkup(
+                                    [[_back_btn()]]),
+                            )
+                            return
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.24: "Abhi bhejo" — send one schedule now -----
             if data.startswith("schednow:"):
                 parts = data[len("schednow:"):].rsplit(":", 1)
@@ -12357,6 +12769,38 @@ def register_master_handlers(app: Client):
                         f"{info}\n\n{bot_feedbacks_text(bot)}"
                         if info else bot_feedbacks_text(bot),
                         reply_markup=bot_feedbacks_kb(bot),
+                    )
+                return
+            # -- v1.1.40: clear ALL tracked groups (Confirm step) --
+            if data.startswith("grpclear:"):
+                bot_id = data[len("grpclear:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    nav.push("cleargrp_confirm", bot_id=bot_id)
+                    await show_screen(query, store, sess)
+                return
+            if data.startswith("grpclear_yes:"):
+                bot_id = data[len("grpclear_yes:"):]
+                bot = store.get_bot(bot_id)
+                info = ""
+                if bot and bot["owner_id"] == user_id:
+                    n = clear_bot_groups(store, bot)
+                    info = (f"🧹 {n} groups saaf kar diye 🙂"
+                            if n else
+                            "Pehle se koi group nahi hai 🙂")
+                    log_event(store, bot["id"],
+                              f"groups saaf kiye ({n})")
+                # Back to the groups screen (pop past the confirm
+                # screen), with a confirmation line on top.
+                while len(nav.stack) > 1 \
+                        and nav.current()[0] != "botgroups":
+                    nav.back()
+                bot = store.get_bot(bot_id)
+                if bot:
+                    await query.message.edit_text(
+                        f"{info}\n\n{bot_groups_text(bot)}"
+                        if info else bot_groups_text(bot),
+                        reply_markup=bot_groups_kb(bot),
                     )
                 return
             # -- v1.1.10: per-bot user block/unblock -----------------
@@ -14171,6 +14615,48 @@ def register_master_handlers(app: Client):
                     and isinstance(scheds[idx], dict) else "?")
             log_event(store, bot["id"],
                       f"schedule start date badla: {when}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["sched_idx"] = None
+            listing = "\n".join(
+                f"• `{s.get('time')}` — {(s.get('text') or '')[:80]} "
+                f"({schedule_state_label(s)} · "
+                f"{schedule_repeat_label(s)})"
+                for s in scheds if isinstance(s, dict)
+            ) or "Koi schedule nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n⏰ **{bot['name']} — Schedules** "
+                f"({len(scheds)}/{MAX_SCHEDULES_PER_BOT}):\n{listing}",
+                reply_markup=schedules_kb(bot),
+            )
+            return
+        if mode == "sched_end":
+            # v1.1.40: set (or clear) ONE schedule's end date.
+            # Only the end date changes — time, message,
+            # last_sent, enabled, repeat and start date stay
+            # untouched. An invalid date is rejected and the mode
+            # stays, so the owner can retry. The list re-renders
+            # after save.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            idx = sess.get("sched_idx")
+            if not bot or not isinstance(idx, int):
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_schedule_end_date(store, bot, idx, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            scheds = bot.get("schedules", []) or []
+            when = (scheds[idx].get("time", "?")
+                    if 0 <= idx < len(scheds)
+                    and isinstance(scheds[idx], dict) else "?")
+            log_event(store, bot["id"],
+                      f"schedule end date badla: {when}")
             sess["mode"] = "idle"
             sess["bot_id"] = None
             sess["sched_idx"] = None
