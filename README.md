@@ -1,7 +1,58 @@
-# Bot Creater v1.1.29 🤖
+# Bot Creater v1.1.30 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.30 — Movie Bot template, per-bot user block (pinned), Stats busiest weekday, schedule duplicate, schedule next-run preview (2026-12-09)
+
+Cycle 26 of the 30-min improvement loop.
+
+- **🎬 New template: Movie Bot** — New Bot picker me chaubeesvaan
+  template. Filmy facts/recommendations wala welcome, keywords
+  (`movie`, `film`, `cinema` — har ek pe chhoti Hinglish reply) aur
+  `/movie` command jo 5 fixed movie facts/recommendations me se ek
+  dikhata hai — har /movie pe agli baat (message count se rotate,
+  Cricket Bot ke /cricket ki tarah). AI chat OFF rehta hai — ye
+  template Cricket/Travel/Birthday/Health/Riddle/Story/Recipe/Fact/
+  Quote/Joke/Shayari/Study/Music/Game/News/Dice/Poll template ki
+  tarah fixed replies se chalta hai. Doosra template lagane pe movie
+  facts clear ho jate hain, to /movie galat bot pe kabhi nahi chalta.
+  Purane bots ke liye backfill `[]` hota hai; export/import me
+  round-trip karta hai.
+- **🚫 Per-bot user block (pinned, koi naya field nahi)** — Cycle 26
+  ke brief me block feature dobara manga gaya tha, par ye v1.1.10 se
+  pehle se live hai (`blocked_ids` + My Bots → Users → user detail
+  me Block/Unblock toggle button + blocked user ko sirf ek polite
+  notice) — doosra `blocked_users` list banane se duplicate storage
+  hota, isliye kuch naya add nahi kiya. Is cycle me usi existing
+  implementation ko regression tests se pin kiya gaya hai: detail
+  view Block/Unblock label toggle, owner ko kabhi block nahi kar
+  sakte, block sirf usi child bot pe lagta hai (doosre bot aur
+  master/Owner Panel pe koi asar nahi), aur damaged `blocked_ids`
+  repair ho jati hai.
+- **📊 Stats — Sabse busy din** — Stats screen aur stats export
+  file me nayi line: "Sabse busy din: Monday (N msgs)" — 7 weekday
+  buckets (Mon–Sun, IST) jo har counted message pe tick hote hain,
+  bilkul `hour_counts` ki tarah (quiet-hours / banned-word / blocked
+  messages kabhi count nahi hote). Tie ho to hafte ka pehla din
+  jeetta hai; abhi koi message na ho to "—" dikhta hai. Stats reset
+  karne pe buckets bhi zero ho jate hain; damaged value `[0]*7` se
+  repair hoti hai.
+- **📋 Schedule duplicate** — My Bots → Schedule list me har
+  schedule ke paas ab "📋 Copy karo" button hai: wahi HH:MM, repeat,
+  message aur pause state ek nayi entry ban jati hai (nayi id,
+  `last_sent` khaali — copy aaj se hi sendable hai). Copy edit
+  (message/time/repeat) aur "Abhi bhejo" se bhej bhi sakti hai,
+  jaise koi bhi schedule. Cap 3 hai — teeno bhare hon to polite
+  error milta hai ("pehle ek schedule hatao 🙂") aur kuch copy nahi
+  hota.
+- **⏰ Schedule "next run" preview** — Schedule list me har schedule
+  ke neeche ab "Agli baar: Monday 09:30" dikhta hai — uske HH:MM +
+  repeat (Daily / Weekdays / Weekend) se agla occurrence IST me
+  nikala jata hai. Aaj ka time nikal chuka ho to kal, Weekdays wala
+  weekend skip karta hai, Weekend wala Mon–Fri skip karta hai.
+  Paused schedule pe time ki jagah "⏸️ paused" dikhta hai; time
+  invalid ho to "Agli baar: —".
 
 ## v1.1.29 — Cricket Bot template, AI key delete (Confirm), custom command reply edit, Stats AI success + most active user, Owner Panel all-schedules overview (2026-12-09)
 

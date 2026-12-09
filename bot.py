@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.29"
+VERSION = "1.1.30"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -295,6 +295,16 @@ CRICKET_FACTS = [
     "🏏 Cricket fact: Ek ODI match me sabse zyada run 400+ bhi ban chuke hain — aur T20 me to 200+ run aam baat hai! Sixer maarna bhi ek kala hai! 😎",
     "🏏 Cricket tip: Fielding me catch pakadne ke liye haath naram rakho — ball ko haath me aane do, phir dheere se band karo. Dropped catch match badal deta hai! 🙂",
     "🏏 Cricket fact: Sachin Tendulkar ne international cricket me 100 centuries banayi hain — ye record aaj tak koi nahi tod paya! 🏆",
+]
+# v1.1.30: fixed movie facts/recommendations for the Movie Bot
+# template — /movie rotates through these (by message count),
+# like /cricket rotates through CRICKET_FACTS.
+MOVIE_FACTS = [
+    "🎬 Movie fact: Bollywood ki pehli talkie film 'Alam Ara' thi — 1931 me release hui thi, usi ke saath Indian cinema me awaaz aa gayi thi! 🎥",
+    "🎬 Movie tip: Film dekhne se pehle uska genre jaan lo — comedy mood me hai to light film chuno, thriller raat ko aur mazedaar lagta hai! 🍿",
+    "🎬 Movie fact: Duniya me sabse zyada films har saal India me banti hain — Bollywood, Tollywood aur dusri industries mil kar saal me 1500+ films banati hain! 🎞️",
+    "🎬 Movie tip: Achhi film ke baad uska music aur behind-the-scenes bhi dekho — film ki kahani aur bhi gehra lagne lagti hai! 🎵",
+    "🎬 Movie fact: 'Sholay' (1975) Indian cinema ki sabse iconic films me se ek hai — iske dialogues aaj bhi har koi bol sakta hai! 😎",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -744,6 +754,12 @@ class Store:
             # messages never count. (v1.1.27's separate hour_msgs
             # buckets were merged into this one field in v1.1.28.)
             "hour_counts": [0] * 24,
+            # Message weekday buckets (v1.1.30): 7 buckets
+            # (Mon=0 .. Sun=6 IST) for the "Sabse busy din" stat
+            # — counted at the same point as msg_count, so
+            # quiet-hours / banned-word / blocked messages never
+            # count.
+            "weekday_msgs": [0] * 7,
             # Custom AI system prompt (v1.1.17): None = the built-in
             # default (ai_prompt). When set, the child AI call uses
             # this as the base prompt instead; tone + language
@@ -1086,6 +1102,13 @@ def _normalize_bot_fields(bot: dict) -> None:
     if (not isinstance(counts, list) or len(counts) != 24
             or not all(isinstance(n, int) for n in counts)):
         bot["hour_counts"] = [0] * 24
+    # (v1.1.30): message weekday buckets — a damaged
+    # weekday_msgs (not 7 ints) is reset to all zeros, so
+    # pre-v1.1.30 bots behave like new ones.
+    days = bot.get("weekday_msgs")
+    if (not isinstance(days, list) or len(days) != 7
+            or not all(isinstance(n, int) for n in days)):
+        bot["weekday_msgs"] = [0] * 7
     prompt = bot.get("ai_system_prompt")
     bot["ai_system_prompt"] = (
         prompt if isinstance(prompt, str) else None)
@@ -1281,6 +1304,16 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["cricket_facts"] = [f for f in facts
                                 if isinstance(f, str) and f.strip()]
+    # (v1.1.30): fixed movie-fact list for the Movie Bot
+    # template. A damaged movie_facts is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.30 bots behave
+    # like new ones.
+    facts = bot.get("movie_facts")
+    if not isinstance(facts, list):
+        bot["movie_facts"] = []
+    else:
+        bot["movie_facts"] = [f for f in facts
+                              if isinstance(f, str) and f.strip()]
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -2088,6 +2121,25 @@ TEMPLATES = {
             "cricket_facts": CRICKET_FACTS,
         },
     },
+    "movie": {
+        "label": "🎬 Movie Bot",
+        "desc": "Filmy facts aur movie recommendations wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎬 Main tumhara movie bot hoon — film ki baat karni ho to /movie likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎬 Main tumhara movie bot hoon — film ki baat karni ho to /movie likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/movie — aaj ki movie baat\n\nKeywords: movie, film, cinema", "buttons": []},
+                "/movie": {"text": MOVIE_FACTS[0], "buttons": []},
+            },
+            "keywords": {
+                "movie": "🎬 Movie ki baat hai? /movie likho — ek filmy baat milegi!",
+                "film": "🎬 Film dekhni hai? /movie likho — aaj ki movie baat suno!",
+                "cinema": "🎬 Cinema ki baat hai? /movie likho — ek movie fact milega!",
+            },
+            "movie_facts": MOVIE_FACTS,
+        },
+    },
 }
 
 
@@ -2146,6 +2198,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /cricket never answers on
     # a bot that was re-templated away from Cricket Bot.
     bot["cricket_facts"] = list(patch.get("cricket_facts", []))
+    # v1.1.30: same for the Movie template's fixed fact list — any
+    # other template clears it, so /movie never answers on a bot
+    # that was re-templated away from Movie Bot.
+    bot["movie_facts"] = list(patch.get("movie_facts", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3220,6 +3276,9 @@ def build_stats_export_text(bot: dict) -> str:
     peak = peak_hour_text(bot)
     if peak:
         lines.append(peak)
+    # (v1.1.30) Busiest weekday, same as the Stats screen — always
+    # shown, "—" when no message has been counted yet.
+    lines.append(f"Sabse busy din: {busiest_weekday_text(bot)}")
     lines += ["", "Top commands:"]
     top = top_commands(bot)
     if top:
@@ -3471,6 +3530,56 @@ def record_hour_msg(bot: dict, now=None) -> None:
             or not all(isinstance(n, int) for n in counts)):
         counts = bot["hour_counts"] = [0] * 24
     counts[hour] += 1
+
+
+# Weekday names (Mon=0 .. Sun=6, as datetime.weekday returns).
+WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday",
+                 "Friday", "Saturday", "Sunday"]
+
+
+def record_weekday_msg(bot: dict, now=None) -> None:
+    """Count one message in its IST weekday bucket (v1.1.30):
+    bot["weekday_msgs"] is 7 buckets (Mon=0 .. Sun=6 IST). Pure —
+    the caller saves the bot."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    weekday = now.astimezone(IST).weekday()
+    days = bot.get("weekday_msgs")
+    if (not isinstance(days, list) or len(days) != 7
+            or not all(isinstance(n, int) for n in days)):
+        days = bot["weekday_msgs"] = [0] * 7
+    days[weekday] += 1
+
+
+def busiest_weekday(bot: dict):
+    """The bot's busiest weekday (v1.1.30): (weekday 0–6 Mon–Sun,
+    count) for the IST weekday with the most counted messages,
+    ties → earliest day of the week. None when no message has
+    been counted yet — pre-v1.1.30 bots read as None."""
+    days = bot.get("weekday_msgs")
+    if (not isinstance(days, list) or len(days) != 7
+            or not any(isinstance(n, int) and n > 0 for n in days)):
+        return None
+    best = 0
+    for d in range(1, 7):
+        cur = days[d] if isinstance(days[d], int) else 0
+        top = days[best] if isinstance(days[best], int) else 0
+        if cur > top:
+            best = d
+    return best, days[best] if isinstance(days[best], int) else 0
+
+
+def busiest_weekday_text(bot: dict) -> str:
+    """The "Sabse busy din" value for the Stats screen / export
+    (v1.1.30): "Monday (N msgs)", or "—" when no message has
+    been counted yet."""
+    busy = busiest_weekday(bot)
+    if busy is None:
+        return "—"
+    day, count = busy
+    return f"{WEEKDAY_NAMES[day]} ({count} msgs)"
 
 
 def busiest_hour(bot: dict):
@@ -4069,6 +4178,9 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.28) The v1.1.27 second bucket list hour_msgs was merged
     into hour_counts — one tick now feeds both lines. Same point,
     so quiet-hours / banned-word / blocked messages never count.
+    (v1.1.30) Every message also ticks bot["weekday_msgs"] (its IST
+    weekday bucket) — the "Sabse busy din" stat. Same point, so
+    quiet-hours / banned-word / blocked messages never count.
     (v1.1.19) Every message also stamps bot["last_msg_at"] (IST) —
     the "Aakhri message" stat. Same point, so quiet-hours /
     banned-word / blocked messages never stamp it.
@@ -4087,6 +4199,7 @@ def record_bot_message(bot: dict, text: str, now=None,
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
+    record_weekday_msg(bot, now=now)
     record_last_msg(bot, now=now)
     # (v1.1.24) Every message also rolls bot["monthly_msgs"]
     # forward (count for this month, IST). Same point, so
@@ -4187,6 +4300,10 @@ def bot_detail_stats_text(bot: dict) -> str:
     # (v1.1.28) It now reads hour_counts, merged with busiest_hour.
     peak = peak_hour_text(bot)
     peak_line = f"{peak}\n" if peak else ""
+    # (v1.1.30) The busiest weekday line — always shown, "—" when
+    # no message has been counted yet (same "—" style as the AI
+    # success / most-active-user lines below).
+    busy_day_line = f"Sabse busy din: {busiest_weekday_text(bot)}\n"
     # (v1.1.20) The last-7-days list appears only once a message
     # has been counted — a fresh bot shows no lines at all.
     hist = msg_history_lines(bot)
@@ -4212,6 +4329,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"{peak_line}"
+        f"{busy_day_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
         f"AI errors: {ai_errors_total(bot)}\n"
@@ -4599,6 +4717,42 @@ def delete_bot_schedule(store: Store, bot: dict, schedule_id: str) -> bool:
     return False
 
 
+def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
+    """Copy one schedule (v1.1.30): same HH:MM, repeat, message
+    and enabled flag, as a new entry with a fresh id. last_sent is
+    NOT copied — the copy is sendable from today, like a new
+    schedule. The copy is editable (message/time/repeat) and
+    sendable ("Abhi bhejo") like any schedule. Max
+    MAX_SCHEDULES_PER_BOT per bot; at the cap the owner is asked
+    to delete one first. Returns (ok, message)."""
+    scheds = bot.get("schedules", []) or []
+    if not isinstance(index, int) or not 0 <= index < len(scheds):
+        return False, "Schedule nahi mila."
+    sched = scheds[index]
+    if not isinstance(sched, dict):
+        return False, "Schedule nahi mila."
+    if len(scheds) >= MAX_SCHEDULES_PER_BOT:
+        return False, (
+            "pehle ek schedule hatao 🙂 — max "
+            f"{MAX_SCHEDULES_PER_BOT} schedules allowed."
+        )
+    sched_id = (str(int(time.time() * 1000))[-8:]
+                + os.urandom(2).hex())
+    repeat = sched.get("repeat")
+    if repeat not in SCHEDULE_REPEAT_OPTIONS:
+        repeat = "daily"
+    when = parse_schedule_time(sched.get("time") or "") or "09:30"
+    scheds.append({"id": sched_id, "time": when,
+                   "text": sched.get("text", ""),
+                   "last_sent": "",
+                   "enabled": sched.get("enabled", True) is not False,
+                   "repeat": repeat})
+    store.set_bot(bot)
+    return True, (
+        f"Schedule copy ho gaya ✅ — {when} (IST) ka duplicate "
+        "ban gaya.")
+
+
 def schedule_state_label(sched: dict) -> str:
     """▶️ active / ⏸️ paused for one schedule (v1.1.23). A schedule
     without an enabled flag (pre-v1.1.23) reads as active."""
@@ -4651,6 +4805,62 @@ def schedule_repeat_due(sched: dict, now_ist) -> bool:
     if key == "weekdays":
         return weekday < 5
     return weekday >= 5
+
+
+def next_schedule_run(sched: dict, now=None):
+    """The next IST datetime this schedule will fire (v1.1.30):
+    the schedule's HH:MM on the next day its repeat allows
+    (daily = every day, weekdays = Mon–Fri, weekend = Sat–Sun).
+    A time already passed today rolls to tomorrow; a damaged
+    repeat reads as daily (same rule as schedule_repeat_due).
+    None when the time itself is invalid. Pure — no mutation.
+    `now` is a datetime (naive = UTC); default is the current time."""
+    when = parse_schedule_time((sched or {}).get("time") or "")
+    if not when:
+        return None
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_ist = now.astimezone(IST)
+    cand = now_ist.replace(hour=int(when[:2]), minute=int(when[3:]),
+                           second=0, microsecond=0)
+    if cand <= now_ist:
+        cand += timedelta(days=1)
+    # At most 7 more days: daily/weekdays/weekend always allow a
+    # day inside a week (the +1 above already moved past today).
+    for _ in range(8):
+        if schedule_repeat_due(sched, cand):
+            return cand
+        cand += timedelta(days=1)
+    return None
+
+
+def schedule_next_run_text(sched: dict, now=None) -> str:
+    """The "next run" line for one schedule in the Schedule list
+    (v1.1.30): "Agli baar: Monday 09:30" — the next occurrence in
+    IST from its HH:MM + repeat. A paused schedule shows
+    "⏸️ paused" instead of a time; an invalid time shows
+    "Agli baar: —"."""
+    if (sched or {}).get("enabled", True) is False:
+        return "⏸️ paused"
+    nxt = next_schedule_run(sched, now=now)
+    if nxt is None:
+        return "Agli baar: —"
+    return (f"Agli baar: {WEEKDAY_NAMES[nxt.weekday()]} "
+            f"{nxt.strftime('%H:%M')}")
+
+
+def schedule_line_text(sched: dict, now=None) -> str:
+    """One schedule's line in the Schedule list (v1.1.30): time,
+    message, state + repeat, then the next-run preview on its own
+    line — "Agli baar: <day> <HH:MM>" or "⏸️ paused" for a paused
+    schedule."""
+    return (f"• `{(sched or {}).get('time')}` — "
+            f"{((sched or {}).get('text') or '')[:80]} "
+            f"({schedule_state_label(sched)} · "
+            f"{schedule_repeat_label(sched)})\n"
+            f"   {schedule_next_run_text(sched, now=now)}")
 
 
 def set_bot_schedule_repeat(store: Store, bot: dict, index: int,
@@ -5193,8 +5403,10 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     since the v1.1.27 hour_msgs buckets were MERGED into
     hour_counts, resetting the one canonical field resets BOTH
     hour lines ("Sabse active hour" and "Peak hour") at once, so
-    they can never disagree after a reset. (v1.1.24) Monthly
-    counts are NOT reset — same precedent as daily_msgs
+    they can never disagree after a reset. (v1.1.30) The weekday
+    buckets go back to all zeros too — same reason, so the
+    "Sabse busy din" line resets with the rest of Stats.
+    (v1.1.24) Monthly counts are NOT reset — same precedent as daily_msgs
     (daily/weekly/monthly buckets roll on their own). Users,
     keywords, commands, schedules and everything else are
     untouched. Saves and returns the confirmation text."""
@@ -5211,6 +5423,9 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     # canonical field, so it IS reset now, and both hour lines
     # agree. Deliberate change, documented in the v1.1.28 notes.)
     bot["hour_counts"] = [0] * 24
+    # (v1.1.30) The weekday buckets go back to all zeros too, so
+    # the "Sabse busy din" line resets with the rest of Stats.
+    bot["weekday_msgs"] = [0] * 7
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -5936,6 +6151,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # /crickets differ). A bot with no fact list falls
             # through to its /cricket command text.
             facts = [f for f in (bot.get("cricket_facts") or [])
+                     if isinstance(f, str) and f.strip()]
+            if facts:
+                idx = bot.get("msg_count", 0) % len(facts)
+                return {"text": facts[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/movie":
+            # v1.1.30: Movie Bot's /movie rotates through the
+            # bot's fixed movie-fact list (by message count —
+            # every /movie is a message, so consecutive /movies
+            # differ). A bot with no fact list falls through to
+            # its /movie command text.
+            facts = [f for f in (bot.get("movie_facts") or [])
                      if isinstance(f, str) and f.strip()]
             if facts:
                 idx = bot.get("msg_count", 0) % len(facts)
@@ -7003,6 +7230,12 @@ def schedules_kb(bot):
             rows.append([_btn(
                 "⏰ Time badlo — " + str(sched.get("time", "?")),
                 f"schedtime:{bot['id']}:{i}")])
+            # (v1.1.30) Duplicate this schedule — same time,
+            # repeat, message and pause state, as a new entry
+            # (capped at MAX_SCHEDULES_PER_BOT).
+            rows.append([_btn(
+                "📋 Copy karo — " + str(sched.get("time", "?")),
+                f"scheddup:{bot['id']}:{i}")])
             current = schedule_repeat_label(sched)
             rows.append([
                 _btn(("✅ " if current == "Daily" else "")
@@ -7438,10 +7671,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             if isinstance(sched, dict):
                 # (v1.1.23) Each schedule shows its paused/active state.
                 # (v1.1.25) And its repeat (Daily / Weekdays / Weekend).
-                text += (f"• `{sched.get('time')}` — "
-                         f"{(sched.get('text') or '')[:80]} "
-                         f"({schedule_state_label(sched)} · "
-                         f"{schedule_repeat_label(sched)})\n")
+                # (v1.1.30) And its next-run preview (or ⏸️ paused).
+                text += schedule_line_text(sched) + "\n"
         return text, schedules_kb(bot)
     if screen == "botusers":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -9598,6 +9829,31 @@ def register_master_handlers(app: Client):
                                 log_event(
                                     store, bot["id"],
                                     f"schedule delete: {sched.get('time')}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.30: duplicate one schedule -----------------
+            if data.startswith("scheddup:"):
+                parts = data[len("scheddup:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        ok, info = duplicate_bot_schedule(
+                            store, bot, int(parts[1]))
+                        if ok:
+                            log_event(store, bot["id"],
+                                      f"schedule duplicate: {info}")
+                            await show_screen(query, store, sess)
+                        else:
+                            # At the cap: show the polite error
+                            # instead of silently re-rendering.
+                            await query.message.edit_text(
+                                f"❌ {info}",
+                                reply_markup=InlineKeyboardMarkup([
+                                    [_btn("⬅️ Schedules",
+                                          f"sched:{bot['id']}")],
+                                ]),
+                            )
+                        return
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.23: pause/resume one schedule ---------------

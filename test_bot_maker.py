@@ -8408,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8716,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9874,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10311,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10740,7 +10740,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11349,7 +11349,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11774,7 +11774,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12320,7 +12320,7 @@ class TestV1126(unittest.TestCase):
 
     # -- (a) Health Bot template -------------------------------------
     def test_health_template_is_20th(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["health"]
         self.assertEqual(tpl["label"], "🏋️ Health Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12886,7 +12886,7 @@ class TestV1127(unittest.TestCase):
 
     # -- (a) Birthday Bot template -----------------------------------
     def test_birthday_template_is_21st(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["birthday"]
         self.assertEqual(tpl["label"], "🎂 Birthday Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13590,7 +13590,7 @@ class TestV1128(unittest.TestCase):
 
     # -- (a) Travel Bot template -----------------------------------
     def test_travel_template_is_22nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["travel"]
         self.assertEqual(tpl["label"], "✈️ Travel Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13894,7 +13894,7 @@ class TestV1129(unittest.TestCase):
 
     # -- (a) Cricket Bot template ----------------------------------
     def test_cricket_template_is_23rd(self):
-        self.assertEqual(len(bm.TEMPLATES), 23)
+        self.assertEqual(len(bm.TEMPLATES), 24)
         tpl = bm.TEMPLATES["cricket"]
         self.assertEqual(tpl["label"], "🏏 Cricket Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14258,6 +14258,400 @@ class TestV1129Flows(unittest.IsolatedAsyncioTestCase):
             text2 = q2.message.edited[-1][0]
             self.assertIn("Saare schedules", text2)
             self.assertIn("Test Bot — 09:30", text2)
+class TestV1130(unittest.TestCase):
+    """v1.1.30: Movie Bot template (24th), per-bot user block
+    (detail-view toggle — the v1.1.10 block, pinned here against
+    the cycle-26 brief), Stats busiest weekday, schedule
+    duplicate, schedule next-run preview."""
+
+    # Wed 2026-12-09 16:21 IST = 10:51 UTC (cycle 26 run time).
+    NOW_UTC = datetime(2026, 12, 9, 10, 51, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Movie Bot template ----------------------------------
+    def test_movie_template_is_24th(self):
+        self.assertEqual(len(bm.TEMPLATES), 24)
+        self.assertEqual(list(bm.TEMPLATES)[-1], "movie")
+        tpl = bm.TEMPLATES["movie"]
+        self.assertEqual(tpl["label"], "🎬 Movie Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"movie", "film", "cinema"})
+        self.assertIn("/movie", tpl["patch"]["commands"])
+        self.assertEqual(len(tpl["patch"]["movie_facts"]), 5)
+
+    def test_apply_movie_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "movie"))
+        self.assertEqual(self.bot["movie_facts"], bm.MOVIE_FACTS)
+        self.assertEqual(self.bot["commands"]["/movie"]["text"],
+                         bm.MOVIE_FACTS[0])
+        self.assertEqual(
+            self.bot["keywords"]["film"],
+            "🎬 Film dekhni hai? /movie likho — aaj ki movie baat suno!")
+        self.assertFalse(self.bot["ai_chat"])
+
+    def test_apply_other_template_clears_movie_facts(self):
+        bm.apply_template(self.bot, "movie")
+        self.assertEqual(len(self.bot["movie_facts"]), 5)
+        bm.apply_template(self.bot, "cricket")
+        self.assertEqual(self.bot["movie_facts"], [])
+        self.assertEqual(len(self.bot["cricket_facts"]), 5)
+
+    def test_movie_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "movie")
+        self.bot["msg_count"] = 0
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/movie", 555)["text"],
+            bm.MOVIE_FACTS[0])
+        self.bot["msg_count"] = 1
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/movie", 555)["text"],
+            bm.MOVIE_FACTS[1])
+        # Wraps around after the 5th fact.
+        self.bot["msg_count"] = 5
+        self.assertEqual(
+            bm.route_child_message(self.bot, "/movie", 555)["text"],
+            bm.MOVIE_FACTS[0])
+
+    def test_movie_falls_through_without_list(self):
+        self.bot["commands"]["/movie"] = {
+            "text": "Fixed fact yahan", "buttons": []}
+        r = bm.route_child_message(self.bot, "/movie", 555)
+        self.assertEqual(r["text"], "Fixed fact yahan")
+
+    def test_movie_keywords_route(self):
+        bm.apply_template(self.bot, "movie")
+        r = bm.route_child_message(self.bot, "movie dekhni hai", 555)
+        self.assertIn("/movie", r["text"])
+        r = bm.route_child_message(self.bot, "cinema", 555)
+        self.assertIn("/movie", r["text"])
+
+    def test_movie_backfill_old_bot(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][self.bot["id"]]
+        b.pop("movie_facts", None)
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["movie_facts"], [])
+        # A damaged movie_facts value is reset, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["movie_facts"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["movie_facts"], [])
+
+    def test_movie_export_import_roundtrip(self):
+        bm.apply_template(self.bot, "movie")
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["movie_facts"], bm.MOVIE_FACTS)
+
+    # -- (b) Per-bot user block (v1.1.10, pinned) ----------------
+    # The block itself shipped in v1.1.10 (blocked_ids + detail-view
+    # toggle + one polite notice); cycle 26 adds NO second list —
+    # these tests pin the brief's behaviours against that existing
+    # implementation, so a future refactor cannot silently drop them.
+    def test_user_detail_kb_block_toggle(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        cbs = _kb_callbacks(bm.botuser_kb(self.bot, 555))
+        self.assertIn(f"buserblock:{self.bot['id']}:555", cbs)
+        labels = [b.text for row in bm.botuser_kb(self.bot, 555)
+                  .inline_keyboard for b in row]
+        self.assertIn("🚫 Block karo", labels)
+        # Blocked: the same keyboard offers Unblock instead.
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        got = self.store.get_bot(self.bot["id"])
+        labels2 = [b.text for row in bm.botuser_kb(got, 555)
+                   .inline_keyboard for b in row]
+        self.assertIn("✅ Unblock karo", labels2)
+        self.assertNotIn("🚫 Block karo", labels2)
+        # The bot's owner never gets a block button.
+        owner_cbs = _kb_callbacks(bm.botuser_kb(self.bot, 111))
+        self.assertNotIn(f"buserblock:{self.bot['id']}:111", owner_cbs)
+
+    def test_user_detail_reports_blocked(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.assertFalse(bm.bot_user_detail(self.bot, 555)["blocked"])
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertTrue(bm.bot_user_detail(got, 555)["blocked"])
+        bm.set_bot_user_blocked(self.store, got, 555, False)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertFalse(bm.bot_user_detail(got, 555)["blocked"])
+
+    def test_block_is_per_bot_only(self):
+        other = _make_bot(self.store, owner=111)
+        self.assertTrue(
+            bm.set_bot_user_blocked(self.store, self.bot, 555, True))
+        self.assertTrue(bm.is_bot_user_blocked(self.bot, 555))
+        # The same user is NOT blocked on the owner's other bot…
+        self.assertFalse(bm.is_bot_user_blocked(other, 555))
+        # …nor at the master level (Owner Panel unaffected).
+        self.assertFalse(bm.is_user_blocked(self.store, 555))
+        # The notice is the one short polite line, nothing else.
+        self.assertEqual(bm.BOT_BLOCKED_MSG,
+                         "Is bot par aapko rok diya gaya hai 🙂")
+
+    def test_set_block_repairs_damaged_list(self):
+        self.bot["blocked_ids"] = "nope"
+        self.assertTrue(
+            bm.set_bot_user_blocked(self.store, self.bot, 555, True))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["blocked_ids"], [555])
+
+    # -- (c) Stats — busiest day of week --------------------------
+    def test_weekday_msgs_tick_and_ist(self):
+        # Wed 2026-12-09 03:00 UTC = 08:30 IST Wednesday.
+        bm.record_bot_message(
+            self.bot, "hi", now=datetime(2026, 12, 9, 3, 0,
+                                         tzinfo=timezone.utc))
+        self.assertEqual(self.bot["weekday_msgs"],
+                         [0, 0, 1, 0, 0, 0, 0])
+        # Sun 2026-12-06 23:30 UTC is already Mon 05:00 IST.
+        bm.record_bot_message(
+            self.bot, "hi", now=datetime(2026, 12, 6, 23, 30,
+                                         tzinfo=timezone.utc))
+        self.assertEqual(self.bot["weekday_msgs"],
+                         [1, 0, 1, 0, 0, 0, 0])
+
+    def test_busiest_weekday_tie_goes_to_earliest(self):
+        self.bot["weekday_msgs"] = [0, 3, 0, 3, 0, 0, 0]
+        self.assertEqual(bm.busiest_weekday(self.bot), (1, 3))
+        self.assertEqual(bm.busiest_weekday_text(self.bot),
+                         "Tuesday (3 msgs)")
+        # Sunday-only beats nothing else — even as the last bucket.
+        self.bot["weekday_msgs"] = [0, 0, 0, 0, 0, 0, 2]
+        self.assertEqual(bm.busiest_weekday_text(self.bot),
+                         "Sunday (2 msgs)")
+
+    def test_busiest_weekday_empty_shows_dash(self):
+        self.assertIsNone(bm.busiest_weekday(self.bot))
+        self.assertEqual(bm.busiest_weekday_text(self.bot), "—")
+        self.assertIn("Sabse busy din: —",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("Sabse busy din: —",
+                      bm.build_stats_export_text(self.bot))
+
+    def test_stats_screen_and_export_show_busy_day(self):
+        # Monday x2, Wednesday x1 (IST).
+        for _ in range(2):
+            bm.record_bot_message(
+                self.bot, "hi", now=datetime(
+                    2026, 12, 7, 3, 0, tzinfo=timezone.utc))
+        bm.record_bot_message(
+            self.bot, "hi", now=datetime(2026, 12, 9, 3, 0,
+                                         tzinfo=timezone.utc))
+        self.assertIn("Sabse busy din: Monday (2 msgs)",
+                      bm.bot_detail_stats_text(self.bot))
+        self.assertIn("Sabse busy din: Monday (2 msgs)",
+                      bm.build_stats_export_text(self.bot))
+
+    def test_weekday_msgs_damaged_sanitised(self):
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["weekday_msgs"] = "nope"
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["weekday_msgs"], [0] * 7)
+        # Wrong length is reset too, never trusted.
+        with open(self.path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        data["bots"][self.bot["id"]]["weekday_msgs"] = [1, 2]
+        with open(self.path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(self.path).get_bot(self.bot["id"])
+        self.assertEqual(got["weekday_msgs"], [0] * 7)
+
+    def test_new_bot_has_weekday_buckets(self):
+        self.assertEqual(self.bot["weekday_msgs"], [0] * 7)
+
+    def test_reset_stats_clears_weekday_msgs(self):
+        bm.record_bot_message(
+            self.bot, "hi", now=datetime(2026, 12, 7, 3, 0,
+                                         tzinfo=timezone.utc))
+        self.assertEqual(self.bot["weekday_msgs"][0], 1)
+        bm.reset_bot_stats(self.store, self.bot)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["weekday_msgs"], [0] * 7)
+        self.assertIn("Sabse busy din: —",
+                      bm.bot_detail_stats_text(got))
+
+    # -- (d) Schedule duplicate -----------------------------------
+    def test_duplicate_schedule_keeps_fields(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah!")
+        bm.set_bot_schedule_repeat(self.store, self.bot, 0, "weekdays")
+        bm.toggle_bot_schedule(self.store, self.bot, 0)  # pause it
+        ok, info = bm.duplicate_bot_schedule(self.store, self.bot, 0)
+        self.assertTrue(ok, info)
+        scheds = self.store.get_bot(self.bot["id"])["schedules"]
+        self.assertEqual(len(scheds), 2)
+        orig, copy = scheds
+        self.assertNotEqual(orig["id"], copy["id"])
+        self.assertEqual(copy["time"], "09:30")
+        self.assertEqual(copy["text"], "Subah!")
+        self.assertEqual(copy["repeat"], "weekdays")
+        self.assertFalse(copy["enabled"])  # paused state copied
+        self.assertEqual(copy["last_sent"], "")  # fresh, sendable
+
+    def test_duplicate_schedule_cap_error(self):
+        for i in range(3):
+            bm.add_bot_schedule(self.store, self.bot,
+                                f"0{i}:30", f"Msg {i}")
+        ok, info = bm.duplicate_bot_schedule(self.store, self.bot, 0)
+        self.assertFalse(ok)
+        self.assertIn("pehle ek schedule hatao 🙂", info)
+        self.assertEqual(
+            len(self.store.get_bot(self.bot["id"])["schedules"]), 3)
+
+    def test_duplicate_schedule_bad_index(self):
+        ok, info = bm.duplicate_bot_schedule(self.store, self.bot, 5)
+        self.assertFalse(ok)
+        self.assertIn("Schedule nahi mila", info)
+
+    def test_duplicate_is_editable_and_sendable(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah!")
+        ok, _ = bm.duplicate_bot_schedule(self.store, self.bot, 0)
+        self.assertTrue(ok)
+        # Editable like any schedule: message + pause toggle.
+        ok, _ = bm.edit_bot_schedule_text(
+            self.store, self.bot, 1, "Nayi subah 🙂")
+        self.assertTrue(ok)
+        ok, _ = bm.toggle_bot_schedule(self.store, self.bot, 1)
+        self.assertTrue(ok)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["schedules"][1]["text"], "Nayi subah 🙂")
+        self.assertFalse(got["schedules"][1]["enabled"])
+        # Sendable: resume it, and both entries are due at 09:30 IST
+        # (04:00 UTC) on the day — last_sent "" on both.
+        bm.toggle_bot_schedule(self.store, self.bot, 1)
+        due = bm.due_schedules(
+            self.store, now=datetime(2026, 12, 9, 4, 0))
+        self.assertEqual(len(due), 2)
+
+    def test_schedules_kb_has_duplicate_button(self):
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah!")
+        cbs = _kb_callbacks(bm.schedules_kb(self.bot))
+        self.assertIn(f"scheddup:{self.bot['id']}:0", cbs)
+
+    # -- (e) Schedule "next run" preview --------------------------
+    def test_next_run_daily_future_today(self):
+        sched = {"time": "09:30", "repeat": "daily", "enabled": True}
+        # Wed 2026-12-09 03:00 UTC = 08:30 IST — still before 09:30.
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc))
+        self.assertEqual(nxt.strftime("%A %H:%M"), "Wednesday 09:30")
+
+    def test_next_run_daily_passed_today_rolls_to_tomorrow(self):
+        sched = {"time": "09:30", "repeat": "daily", "enabled": True}
+        # Wed 2026-12-09 05:00 UTC = 10:30 IST — 09:30 already passed.
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 9, 5, 0, tzinfo=timezone.utc))
+        self.assertEqual(nxt.strftime("%A %H:%M"), "Thursday 09:30")
+        # Exactly now counts as passed too — rolls to tomorrow.
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc))
+        self.assertEqual(nxt.strftime("%A %H:%M"), "Thursday 09:30")
+
+    def test_next_run_weekdays_skips_weekend(self):
+        sched = {"time": "09:30", "repeat": "weekdays",
+                 "enabled": True}
+        # Fri 2026-12-11 05:00 UTC = 10:30 IST — passed, and Sat/Sun
+        # are skipped: next run is Monday.
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 11, 5, 0,
+                                tzinfo=timezone.utc))
+        self.assertEqual(nxt.strftime("%A %H:%M"), "Monday 09:30")
+        # Saturday morning, before the time: still Monday, not today.
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 12, 3, 0,
+                                tzinfo=timezone.utc))
+        self.assertEqual(nxt.strftime("%A %H:%M"), "Monday 09:30")
+
+    def test_next_run_weekend_from_friday(self):
+        sched = {"time": "09:30", "repeat": "weekend",
+                 "enabled": True}
+        # Fri 2026-12-11 03:00 UTC = 08:30 IST — next is Saturday.
+        nxt = bm.next_schedule_run(
+            sched, now=datetime(2026, 12, 11, 3, 0,
+                                tzinfo=timezone.utc))
+        self.assertEqual(nxt.strftime("%A %H:%M"), "Saturday 09:30")
+
+    def test_next_run_invalid_time_is_none(self):
+        sched = {"time": "25:00", "repeat": "daily", "enabled": True}
+        self.assertIsNone(bm.next_schedule_run(sched, now=self.NOW_UTC))
+        self.assertEqual(bm.schedule_next_run_text(sched, now=self.NOW_UTC),
+                         "Agli baar: —")
+
+    def test_next_run_text_paused(self):
+        sched = {"time": "09:30", "repeat": "daily", "enabled": False}
+        self.assertEqual(bm.schedule_next_run_text(sched, now=self.NOW_UTC),
+                         "⏸️ paused")
+
+    def test_schedule_line_shows_next_run(self):
+        sched = {"time": "09:30", "text": "Subah!",
+                 "repeat": "daily", "enabled": True}
+        line = bm.schedule_line_text(
+            sched, now=datetime(2026, 12, 9, 3, 0, tzinfo=timezone.utc))
+        self.assertIn("`09:30` — Subah!", line)
+        self.assertIn("(▶️ active · Daily)", line)
+        self.assertIn("Agli baar: Wednesday 09:30", line)
+        paused = dict(sched, enabled=False)
+        line2 = bm.schedule_line_text(paused, now=self.NOW_UTC)
+        self.assertIn("⏸️ paused", line2)
+        self.assertNotIn("Agli baar:", line2)
+class TestV1130Flows(unittest.IsolatedAsyncioTestCase):
+    """The 📋 duplicate button reaches its handler, and the
+    Schedules screen shows the next-run preview."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        bm.add_bot_schedule(self.store, self.bot, "09:30", "Subah!")
+        self.store.set_bot(self.bot)
+
+    async def test_scheddup_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = await h.callback(f"scheddup:{self.bot['id']}:0")
+            text = q.message.edited[-1][0]
+            self.assertEqual(
+                len(self.store.get_bot(self.bot["id"])["schedules"]),
+                2)
+            # The re-rendered list shows the copy + its next run.
+            self.assertEqual(text.count("`09:30`"), 2)
+            self.assertIn("Agli baar:", text)
+
+    async def test_scheddup_flow_at_cap_shows_error(self):
+        bm.add_bot_schedule(self.store, self.bot, "10:30", "Dopahar!")
+        bm.add_bot_schedule(self.store, self.bot, "18:30", "Shaam!")
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = await h.callback(f"scheddup:{self.bot['id']}:0")
+            self.assertIn("pehle ek schedule hatao 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(
+                len(self.store.get_bot(self.bot["id"])["schedules"]),
+                3)
+
+    async def test_schedules_screen_shows_next_run_and_paused(self):
+        bm.toggle_bot_schedule(self.store, self.bot, 0)  # pause it
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("schedules", bot_id=self.bot["id"])
+            q = await h.callback(f"sched:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("⏸️ paused", text)
+            self.assertNotIn("Agli baar:", text)
 
 
 if __name__ == "__main__":
