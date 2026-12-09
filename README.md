@@ -1,7 +1,58 @@
-# Bot Creater v1.1.30 🤖
+# Bot Creater v1.1.31 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.31 — Tech Bot template, schedule repeat "Monthly", Stats new users this week, schedule target picker, per-bot clear-all keywords (2026-12-09)
+
+Cycle 27 of the 30-min improvement loop.
+
+- **💻 New template: Tech Bot** — New Bot picker me pachchisvaan
+  template. Tech tips wala welcome, keywords (`tech`, `computer`,
+  `mobile`, `laptop` — har ek pe chhoti Hinglish reply) aur `/tech`
+  command jo 5 fixed tech tips me se ek dikhata hai — har /tech pe
+  agli tip (message count se rotate, Movie Bot ke /movie ki tarah).
+  AI chat OFF rehta hai — ye template Movie/Cricket/Travel/Birthday/
+  Health/Riddle/Story/Recipe/Fact/Quote/Joke/Shayari/Study/Music/Game/
+  News/Dice/Poll template ki tarah fixed replies se chalta hai.
+  Doosra template lagane pe tech tips clear ho jate hain, to /tech
+  galat bot pe kabhi nahi chalta. Purane bots ke liye backfill `[]`
+  hota hai; export/import me round-trip karta hai.
+- **⏰ Schedule repeat "Monthly"** — Repeat picker me chaautha option:
+  Monthly schedule sirf mahine ki 1 tareekh ko bhejta hai (IST).
+  60s loop usi din bhejta hai, send-once/day guard waise hi kaam
+  karta hai (1st ko dobara nahi bhejta), paused schedule abhi bhi
+  skip hota hai. Next-run preview Monthly bhi samajhta hai — 1st
+  nikal chuka ho to agle mahine ki 1st dikhata hai, 1st ko time se
+  pehle ho to aaj ki 1st. List me "Monthly" dikhta hai. Backfill
+  "daily" waise hi hai; export/import me round-trip karta hai.
+- **📅 Stats — Is hafte naye users** — Stats screen aur stats export
+  file me nayi line: "Is hafte naye users: N" — `new_users_history`
+  (pichle 7 din ke date → count) ka sum. Ye count usi first-sighting
+  point pe tick hota hai jahan `daily_new_users` tick hota hai, to
+  quiet-hours / banned-word / blocked / private-mode pehli messages
+  kabhi count nahi hote. History kabhi invent nahi hoti (`{}` backfill),
+  sirf aakhri 7 dates rakhi jati hain. Stats reset isko clear NAHI
+  karta (`msg_history` wali precedent, v1.1.20).
+- **📣 Schedule target picker** — Har schedule ke paas ab ek target
+  hota hai: All (default — bot ke users + tracked groups), Users only
+  (sirf bot ke users), Groups only (sirf tracked groups, `bot["groups"]`).
+  Picker Schedule list me har schedule ke neeche hota hai. 60s loop
+  aur "Abhi bhejo" dono ek hi shared helper (`schedule_recipients`)
+  se recipients nikalte hain, to dono raaste kabhi alag nahi ho sakte.
+  List me har schedule ke neeche "🎯 All: N recipients" dikhta hai
+  aur "Abhi bhejo" preview me bhi target + count dikhta hai.
+  Schedule duplicate target bhi copy karta hai; naye schedules ka
+  target "all" hota hai; purane schedules "users" backfill hote hain
+  (v1.1.31 se pehle schedules sirf users ko jate the — backfill wahi
+  behaviour rakhta hai, groups me achanak bhejna shuru nahi karta).
+- **🧹 Saare keywords saaf karo** — Keywords screen me naya button:
+  pehle Confirm/Cancel screen dikhta hai (kitne keywords hain, ye
+  bhi batata hai), Haan dabane par saare keywords AUR unke hit
+  counts (`keyword_hits`) ek saath saaf ho jate hain — "N keywords
+  saaf kar diye 🙂" dikhta hai. Koi keyword pehle se na ho to polite
+  "Pehle se koi keyword nahi hai 🙂" milta hai aur kuch saaf nahi
+  hota. Stats, commands aur users waise hi rehte hain.
 
 ## v1.1.30 — Movie Bot template, per-bot user block (pinned), Stats busiest weekday, schedule duplicate, schedule next-run preview (2026-12-09)
 
