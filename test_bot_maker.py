@@ -8408,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8716,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9874,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10311,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10740,7 +10740,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11349,7 +11349,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11774,7 +11774,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12329,7 +12329,7 @@ class TestV1126(unittest.TestCase):
 
     # -- (a) Health Bot template -------------------------------------
     def test_health_template_is_20th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["health"]
         self.assertEqual(tpl["label"], "🏋️ Health Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12897,7 +12897,7 @@ class TestV1127(unittest.TestCase):
 
     # -- (a) Birthday Bot template -----------------------------------
     def test_birthday_template_is_21st(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["birthday"]
         self.assertEqual(tpl["label"], "🎂 Birthday Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13601,7 +13601,7 @@ class TestV1128(unittest.TestCase):
 
     # -- (a) Travel Bot template -----------------------------------
     def test_travel_template_is_22nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["travel"]
         self.assertEqual(tpl["label"], "✈️ Travel Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13905,7 +13905,7 @@ class TestV1129(unittest.TestCase):
 
     # -- (a) Cricket Bot template ----------------------------------
     def test_cricket_template_is_23rd(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["cricket"]
         self.assertEqual(tpl["label"], "🏏 Cricket Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14291,10 +14291,10 @@ class TestV1130(unittest.TestCase):
 
     # -- (a) Movie Bot template ----------------------------------
     def test_movie_template_is_24th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
-        # "finance" is last now (v1.1.33), "tech" second-last —
-        # movie sits just before tech.
-        self.assertEqual(list(bm.TEMPLATES)[-3], "movie")
+        self.assertEqual(len(bm.TEMPLATES), 27)
+        # "horoscope" is last now (v1.1.35), "finance"
+        # second-last, "tech" third-last — movie sits just before tech.
+        self.assertEqual(list(bm.TEMPLATES)[-4], "movie")
         tpl = bm.TEMPLATES["movie"]
         self.assertEqual(tpl["label"], "🎬 Movie Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14688,9 +14688,10 @@ class TestV1131(unittest.TestCase):
 
     # -- (a) Tech Bot template -----------------------------------
     def test_tech_template_is_25th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
-        # "finance" is last now (v1.1.33) — tech sits just before it.
-        self.assertEqual(list(bm.TEMPLATES)[-2], "tech")
+        self.assertEqual(len(bm.TEMPLATES), 27)
+        # "horoscope" is last now (v1.1.35), "finance"
+        # second-last — tech sits just before finance.
+        self.assertEqual(list(bm.TEMPLATES)[-3], "tech")
         tpl = bm.TEMPLATES["tech"]
         self.assertEqual(tpl["label"], "💻 Tech Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15240,8 +15241,8 @@ class TestV1132(unittest.TestCase):
 
     # -- (a) /motivate rotation ------------------------------------
     def test_motivation_template_has_lines(self):
-        # (v1.1.33) Finance Bot added — the count is now 26.
-        self.assertEqual(len(bm.TEMPLATES), 26)
+        # (v1.1.35) Horoscope Bot added — the count is now 27.
+        self.assertEqual(len(bm.TEMPLATES), 27)
         tpl = bm.TEMPLATES["motivation"]
         self.assertEqual(tpl["label"], "💪 Motivation Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15551,8 +15552,9 @@ class TestV1133(unittest.TestCase):
 
     # -- (a) Finance Bot template ----------------------------------
     def test_finance_template_is_26th(self):
-        self.assertEqual(len(bm.TEMPLATES), 26)
-        self.assertEqual(list(bm.TEMPLATES)[-1], "finance")
+        self.assertEqual(len(bm.TEMPLATES), 27)
+        # "horoscope" is last now (v1.1.35) — finance sits just before it.
+        self.assertEqual(list(bm.TEMPLATES)[-2], "finance")
         tpl = bm.TEMPLATES["finance"]
         self.assertEqual(tpl["label"], "💰 Finance Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15590,7 +15592,7 @@ class TestV1133(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:finance", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         26)
+                         27)
 
     # -- (b) Stats pichle 7 din total -------------------------------
     def test_msgs_last_7d_total_sums_history(self):
@@ -16217,6 +16219,298 @@ class TestV1134Flows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 self.store.get_bot(self.bot["id"])
                 ["schedules"][0]["repeat"], "yearly")
+
+
+class TestV1135(unittest.TestCase):
+    """v1.1.35: Owner Panel "Saare banned words", banned-words
+    export, Horoscope Bot template (27th), Stats "Sabse shaant
+    din" (quietest day), per-bot feedbacks export.
+
+    NOTE on the brief: three of the five briefed items already
+    existed in code and were verified, not built —
+    (c) the Study Bot template (v1.1.13, TEMPLATES["study"]:
+    "📚 Study Bot", /tip, keywords padhai / study / motivation /
+    exam / timetable — the exact brief, down to /tip);
+    (d) the Stats busiest day in the last 7 days (v1.1.22,
+    best_msg_day + "Sabse zyada: N msgs (DD Mon)" on the Stats
+    screen AND in the stats export — the same msg_history, the
+    same "Sabse active din: <date> (N msgs)" shape the brief
+    asked for, already visibly different from both the "Is hafte"
+    calendar-week line and the "Pichle 7 din (total)" sum);
+    (e) the per-bot users export (v1.1.13, "📤 Users export karo"
+    / buserexp: → {name}-users.txt, "name — id" per line, cap
+    MAX_BOT_USERS). Replacements, per the brief's backup rule:
+    Horoscope Bot template, quietest day in the last 7 days, and
+    the per-bot feedbacks export (same families, genuinely new)."""
+
+    # Wed 2026-12-09 18:52 IST = 13:22 UTC (cycle 31 run time).
+    NOW_UTC = datetime(2026, 12, 9, 13, 22, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Owner Panel "Saare banned words" ----------------------
+    def test_all_banned_words_text_sorted_by_bot_then_word(self):
+        other = _make_bot(self.store, owner=222)
+        other["name"] = "Zulu Bot"
+        self.store.set_bot(other)
+        self.bot["name"] = "Alpha Bot"
+        self.store.set_bot(self.bot)
+        bm.add_bot_banned_word(self.store, other, "zebra")
+        bm.add_bot_banned_word(self.store, other, "apple")
+        bm.add_bot_banned_word(self.store, self.bot, "mango")
+        text = bm.all_banned_words_text(self.store)
+        self.assertIn("Total banned words: 3", text)
+        rows = [ln for ln in text.split("\n") if ln.startswith("•")]
+        self.assertEqual(rows, [
+            "• Alpha Bot — `mango`",
+            "• Zulu Bot — `apple`",
+            "• Zulu Bot — `zebra`",
+        ])
+
+    def test_all_banned_words_text_caps_at_30(self):
+        bots = []
+        for owner, name in ((111, "Alpha Bot"), (222, "Mid Bot"),
+                            (333, "Test Bot"), (444, "Zulu Bot")):
+            b = _make_bot(self.store, owner=owner)
+            b["name"] = name
+            bots.append(b)
+        for b, prefix, n in ((bots[0], "a", 10), (bots[1], "m", 10),
+                             (bots[2], "t", 10), (bots[3], "z", 5)):
+            b["banned_words"] = [f"{prefix}{i:02d}" for i in range(n)]
+            self.store.set_bot(b)
+        text = bm.all_banned_words_text(self.store)
+        self.assertIn("Total banned words: 35", text)
+        self.assertEqual(text.count("•"), 30)
+        self.assertIn("…aur 5 banned words", text)
+        # The 31st+ rows (Zulu Bot, sorted last) are not shown.
+        self.assertNotIn("Zulu Bot", text)
+
+    def test_all_banned_words_text_empty(self):
+        text = bm.all_banned_words_text(self.store)
+        self.assertIn("Total banned words: 0", text)
+        self.assertIn("Abhi koi banned word nahi hai", text)
+
+    # -- (b) Banned-words export -----------------------------------
+    def test_banned_words_export_text_sorted(self):
+        self.bot["banned_words"] = ["spam", "bad", "junk"]
+        self.assertEqual(
+            bm.build_banned_words_export_text(self.bot).split("\n"),
+            ["bad", "junk", "spam"])
+
+    def test_banned_words_export_text_empty_and_damaged(self):
+        self.assertEqual(bm.build_banned_words_export_text(self.bot),
+                         "")
+        self.bot["banned_words"] = "nope"
+        self.assertEqual(bm.build_banned_words_export_text(self.bot),
+                         "")
+
+    def test_banned_kb_has_export_button(self):
+        cbs = _kb_callbacks(bm.banned_kb(self.bot))
+        self.assertIn(f"banexp:{self.bot['id']}", cbs)
+
+    # -- (c) Horoscope Bot template (27th) -------------------------
+    def test_horoscope_template_is_27th(self):
+        self.assertEqual(len(bm.TEMPLATES), 27)
+        self.assertEqual(list(bm.TEMPLATES)[-1], "horoscope")
+        tpl = bm.TEMPLATES["horoscope"]
+        self.assertEqual(tpl["label"], "🔮 Horoscope Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"rashi", "horoscope", "bhavishya",
+                          "kismat", "lucky"})
+        self.assertEqual(
+            set(tpl["patch"]["commands"]),
+            {"/start", "/help", "/horoscope", "/about"})
+        self.assertIn("rashifal",
+                      tpl["patch"]["commands"]["/horoscope"]["text"])
+        self.assertIn("horoscope",
+                      tpl["patch"]["welcome"].lower())
+
+    def test_apply_horoscope_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "horoscope"))
+        self.assertIn("horoscope", self.bot["welcome"].lower())
+        self.assertIn("rashifal",
+                      self.bot["commands"]["/horoscope"]["text"])
+        self.assertEqual(
+            self.bot["keywords"]["rashi"],
+            "🔮 Apni rashi ka haal jaanne ke liye /horoscope likho — aaj ka rashifal milega!")
+        self.assertFalse(self.bot["ai_chat"])
+        # Re-templating replaces the commands (no /horoscope on
+        # the Finance Bot).
+        bm.apply_template(self.bot, "finance")
+        self.assertNotIn("/horoscope", self.bot["commands"])
+
+    def test_horoscope_routes(self):
+        bm.apply_template(self.bot, "horoscope")
+        r = bm.route_child_message(self.bot, "/horoscope", 999)
+        self.assertIn("rashifal", r["text"])
+        r = bm.route_child_message(self.bot, "meri kismat kaisi hai",
+                                   999)
+        self.assertIn("/horoscope", r["text"])
+
+    def test_newbot_picker_lists_horoscope(self):
+        cbs = _kb_callbacks(bm.newbot_kb())
+        self.assertIn("tpl:horoscope", cbs)
+        self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
+                         27)
+
+    # -- (d) Stats quietest day ------------------------------------
+    def test_quietest_msg_day_lowest_with_ties_earliest(self):
+        self.bot["msg_history"] = {"2026-12-09": 5, "2026-12-08": 2,
+                                   "2026-12-07": 9, "2026-12-06": 2}
+        self.assertEqual(bm.quietest_msg_day(self.bot),
+                         ("2026-12-06", 2))
+        # The best day is the opposite end of the same history.
+        self.assertEqual(bm.best_msg_day(self.bot),
+                         ("2026-12-07", 9))
+        self.assertNotEqual(bm.quietest_msg_day(self.bot),
+                            bm.best_msg_day(self.bot))
+
+    def test_quietest_msg_day_empty_and_damaged(self):
+        self.assertIsNone(bm.quietest_msg_day(self.bot))
+        self.bot["msg_history"] = {"2026-12-09": 0}
+        self.assertIsNone(bm.quietest_msg_day(self.bot))
+        self.bot["msg_history"] = {"2026-12-09": "junk"}
+        self.assertIsNone(bm.quietest_msg_day(self.bot))
+        self.bot["msg_history"] = "junk"
+        self.assertIsNone(bm.quietest_msg_day(self.bot))
+
+    def test_quietest_msg_day_text(self):
+        self.bot["msg_history"] = {"2026-12-09": 5, "2026-12-08": 2,
+                                   "2026-12-07": 9}
+        self.assertEqual(bm.quietest_msg_day_text(self.bot),
+                         "2 msgs (08 Dec)")
+        self.bot["msg_history"] = {}
+        self.assertEqual(bm.quietest_msg_day_text(self.bot), "—")
+
+    def test_quietest_differs_from_best_total_and_breakdown(self):
+        # 5 + 2 + 9: best 9 (07 Dec), quietest 2 (08 Dec), total
+        # 16 — three different numbers from the same history, plus
+        # the per-day breakdown lines the quietest day is not.
+        self.bot["msg_history"] = {"2026-12-09": 5, "2026-12-08": 2,
+                                   "2026-12-07": 9}
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Sabse zyada: 9 msgs (07 Dec)", text)
+        self.assertIn("Sabse shaant din: 2 msgs (08 Dec)", text)
+        self.assertIn("Pichle 7 din (total): 16 msgs", text)
+        self.assertIn("2026-12-07: 9 msgs", text)
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Sabse zyada: 9 msgs (07 Dec)", body)
+        self.assertIn("Sabse shaant din: 2 msgs (08 Dec)", body)
+
+    # -- (e) Feedbacks export --------------------------------------
+    def test_feedbacks_export_text_newest_first_full_text(self):
+        long_text = "Bahut badhiya bot hai! " + "x" * 100
+        self.bot["feedbacks"] = [
+            {"user": 2, "name": "Doosra", "text": "Chhota sawaal",
+             "time": "09 Dec 18:00"},
+            {"user": 1, "name": "Pehla", "text": long_text,
+             "time": "09 Dec 17:00"},
+        ]
+        body = bm.build_feedbacks_export_text(self.bot)
+        lines = body.split("\n")
+        # Newest first (stored order), FULL text — the screen
+        # truncates to 80 chars, the export does not.
+        self.assertEqual(lines[0], f"Doosra (09 Dec 18:00): Chhota sawaal")
+        self.assertEqual(lines[1], f"Pehla (09 Dec 17:00): {long_text}")
+        self.assertNotIn("…", body)
+
+    def test_feedbacks_export_text_empty_and_no_time(self):
+        self.assertEqual(bm.build_feedbacks_export_text(self.bot), "")
+        self.bot["feedbacks"] = [
+            {"user": 1, "name": "Ravi", "text": "Shukriya", "time": ""},
+        ]
+        self.assertEqual(bm.build_feedbacks_export_text(self.bot),
+                         "Ravi: Shukriya")
+
+    def test_bot_feedbacks_kb_has_export_button(self):
+        cbs = _kb_callbacks(bm.bot_feedbacks_kb(self.bot))
+        self.assertIn(f"fbexp:{self.bot['id']}", cbs)
+
+
+class TestV1135Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.35 flows: the Owner Panel banned-words overview lists
+    every bot's words, and the banned-words + feedbacks export
+    buttons send the .txt document (and stay polite when empty)."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        self.store.set_bot(self.bot)
+
+    async def test_panel_bannedwords_flow(self):
+        other = _make_bot(self.store, owner=self.OWNER)
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        bm.add_bot_banned_word(self.store, other, "junk")
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback("panel")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_bannedwords", cbs)
+            q2 = await h.callback("panel_bannedwords")
+            text2 = q2.message.edited[-1][0]
+            self.assertIn("Saare banned words", text2)
+            self.assertIn("`spam`", text2)
+            self.assertIn("`junk`", text2)
+
+    async def test_panel_bannedwords_flow_empty(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            await h.callback("panel")
+            q = await h.callback("panel_bannedwords")
+            self.assertIn("Abhi koi banned word nahi hai",
+                          q.message.edited[-1][0])
+
+    async def test_banexp_flow_sends_document(self):
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("banned", bot_id=self.bot["id"])
+            q = await h.callback(f"banexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            body, caption = q.message.documents[0]
+            self.assertEqual(body.getvalue().decode("utf-8").split("\n"),
+                             ["bad", "spam"])
+            self.assertIn("Banned words", caption)
+            self.assertIn("(2 words)", caption)
+
+    async def test_banexp_flow_empty_shows_polite(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("banned", bot_id=self.bot["id"])
+            q = await h.callback(f"banexp:{self.bot['id']}")
+            self.assertIn("Abhi koi banned word nahi hai 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(q.message.documents, [])
+
+    async def test_fbexp_flow_sends_document(self):
+        bm.record_feedback(self.bot, 111, "Pehla", "Pehla feedback")
+        bm.record_feedback(self.bot, 222, "Doosra", "Doosra feedback")
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("botfeedbacks", bot_id=self.bot["id"])
+            q = await h.callback(f"fbexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            body, caption = q.message.documents[0]
+            lines = body.getvalue().decode("utf-8").split("\n")
+            # Newest first: Doosra (recorded second) comes first.
+            self.assertTrue(lines[0].startswith("Doosra ("))
+            self.assertIn("Doosra feedback", lines[0])
+            self.assertTrue(lines[1].startswith("Pehla ("))
+            self.assertIn("Pehla feedback", lines[1])
+            self.assertIn("Feedbacks", caption)
+            self.assertIn("(2 feedbacks)", caption)
+
+    async def test_fbexp_flow_empty_shows_polite(self):
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            h.sess()["nav"].push("botfeedbacks", bot_id=self.bot["id"])
+            q = await h.callback(f"fbexp:{self.bot['id']}")
+            self.assertIn("Abhi koi feedback nahi hai 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(q.message.documents, [])
 
 
 if __name__ == "__main__":

@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.34"
+VERSION = "1.1.35"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -2267,6 +2267,35 @@ TEMPLATES = {
             },
         },
     },
+    # (v1.1.35) Horoscope Bot — 27th template, same fixed-reply
+    # shape as the Finance Bot (v1.1.33): AI chat OFF, one fixed
+    # /horoscope text, /about, rashi keywords. No rotation list, so
+    # apply_template needs no new clear rule. NOTE on the brief:
+    # the briefed Study Bot template already existed (v1.1.13 —
+    # TEMPLATES["study"]: "📚 Study Bot", /tip, keywords padhai /
+    # study / motivation / exam / timetable), so it was NOT rebuilt;
+    # this Horoscope Bot replaces it (same fixed-reply family).
+    "horoscope": {
+        "label": "🔮 Horoscope Bot",
+        "desc": "Rashifal aur daily horoscope wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🔮 Main tumhara horoscope bot hoon — aaj ka rashifal jaanne ke liye /horoscope likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🔮 Main tumhara horoscope bot hoon — aaj ka rashifal jaanne ke liye /horoscope likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/horoscope — aaj ka rashifal\n/about — bot ke baare me\n\nKeywords: rashi, horoscope, bhavishya, kismat, lucky", "buttons": []},
+                "/horoscope": {"text": "🔮 Aaj ka rashifal:\n\nAaj ka din tumhare liye shubh hai — mehnat ka phal milega, aur kisi purane dost se achhi khabar aa sakti hai. Lucky number: 7 🙂\n\nApni rashi ka haal jaanne ke liye 'rashi' likho!", "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Sitaare tumhare saath hain!", "buttons": []},
+            },
+            "keywords": {
+                "rashi": "🔮 Apni rashi ka haal jaanne ke liye /horoscope likho — aaj ka rashifal milega!",
+                "horoscope": "🔮 Horoscope dekhna hai? /horoscope likho, aaj ka rashifal milega!",
+                "bhavishya": "🔮 Bhavishya jaanna hai? /horoscope likho — sitaare kya kehte hain, dekho!",
+                "kismat": "🍀 Kismat aaj tumhare saath hai — /horoscope likho aur aaj ka rashifal dekho!",
+                "lucky": "🍀 Lucky number aaj 7 hai — poora rashifal dekhne ke liye /horoscope likho!",
+            },
+        },
+    },
 }
 
 
@@ -3456,6 +3485,10 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.22) Best day + active users (7 din) — same values
         # as the Stats screen, "—" when there is no history yet.
         f"Sabse zyada: {best_msg_day_text(bot)}",
+        # (v1.1.35) Quietest day — the LOWEST-count day in the
+        # same 7-day history (opposite of "Sabse zyada", different
+        # from the "Pichle 7 din (total)" sum above).
+        f"Sabse shaant din: {quietest_msg_day_text(bot)}",
         f"Active users (7 din): {active_users_7d_count(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
@@ -3603,6 +3636,36 @@ def bot_feedbacks_text(bot: dict) -> str:
         else:
             lines.append(f"• {user}: {text}")
     return "\n".join(lines)
+
+
+def build_feedbacks_export_text(bot: dict) -> str:
+    """The bot's feedbacks as a plain-text file body (v1.1.35): one
+    feedback per line, "name (time): text" — newest first, the same
+    order as the Feedbacks screen, but with the FULL text (the
+    screen truncates to 80 chars). Empty when the bot has no
+    feedbacks (the caller shows the polite message instead of
+    sending an empty file)."""
+    entries = [fb for fb in (bot.get("feedbacks") or [])
+               if isinstance(fb, dict)]
+    lines = []
+    for fb in entries[:MAX_FEEDBACKS_PER_BOT]:
+        user = (fb.get("name") or "—").strip() or "—"
+        text = (fb.get("text") or "").strip()
+        when = (fb.get("time") or "").strip()
+        if when:
+            lines.append(f"{user} ({when}): {text}")
+        else:
+            lines.append(f"{user}: {text}")
+    return "\n".join(lines)
+
+
+def bot_feedbacks_kb(bot):
+    """Feedbacks screen keyboard (v1.1.35): export the bot's
+    feedbacks as a .txt file, plus Back."""
+    return InlineKeyboardMarkup([
+        [_btn("📤 Feedbacks export karo", f"fbexp:{bot['id']}")],
+        [_back_btn()],
+    ])
 
 
 def bot_ai_temperature(bot: dict) -> float:
@@ -4553,6 +4616,8 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"{history_block}"
         f"Aust: {avg_msgs_per_day_text(bot)} (pichle 7 din)\n"
         f"Sabse zyada: {best_msg_day_text(bot)}\n"
+        # (v1.1.35) Quietest day — same value as the stats export.
+        f"Sabse shaant din: {quietest_msg_day_text(bot)}\n"
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"{peak_line}"
@@ -4956,6 +5021,17 @@ def build_custom_commands_export_text(bot: dict) -> str:
     for name in sorted(cmds):
         lines.append(f"{name} → {_export_reply_text(cmds[name])}")
     return "\n".join(lines)
+
+
+def build_banned_words_export_text(bot: dict) -> str:
+    """The bot's banned words as a plain-text file body (v1.1.35):
+    one word per line, sorted like the Banned words screen.
+    Empty when the bot has no banned words (the caller shows the
+    polite message instead of sending an empty file)."""
+    words = bot.get("banned_words") or []
+    if not isinstance(words, list):
+        return ""
+    return "\n".join(sorted(w for w in words if isinstance(w, str)))
 
 
 _SCHEDULE_TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
@@ -5804,6 +5880,36 @@ def all_custom_commands_text(store: Store) -> str:
             f"{(reply or '')[:40]}")
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} commands")
+    return "\n".join(lines)
+
+
+def all_banned_words_text(store: Store) -> str:
+    """Owner Panel all-banned-words overview (v1.1.35): read-only
+    list of every child bot's banned words — bot display name +
+    word. Capped at 30 rows with an "…aur N banned words" line,
+    same cap pattern as all_keywords_text (v1.1.34). Stored state
+    only — no network calls, no editing from this screen (editing
+    stays in My Bots → Banned words). Empty when no banned word
+    exists anywhere."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for word in (b.get("banned_words") or []):
+            if isinstance(word, str):
+                rows.append((b, word))
+    # Bot name first, then word — same stable order as the
+    # per-bot Banned words screen (sorted words per bot).
+    rows.sort(key=lambda bw: (bot_display_name(bw[0]), bw[1]))
+    lines = [f"🚫 **Saare banned words**\n",
+             f"Total banned words: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi banned word nahi hai 🙂")
+        return "\n".join(lines)
+    for b, word in rows[:30]:
+        lines.append(f"• {bot_display_name(b)} — `{word}`")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} banned words")
     return "\n".join(lines)
 
 
@@ -7267,6 +7373,45 @@ def best_msg_day_text(bot: dict) -> str:
     return f"{count} msgs ({label})"
 
 
+def quietest_msg_day(bot: dict):
+    """The quietest day in bot["msg_history"] (v1.1.35): (date,
+    count) with the LOWEST count above zero, or None when there is
+    no history. Ties go to the EARLIEST date, so the answer is
+    deterministic — the mirror of best_msg_day (v1.1.22), which
+    picks the highest count. NOTE on the brief: the briefed
+    "busiest day in last 7 days" already existed as "Sabse zyada"
+    (best_msg_day, v1.1.22 — same msg_history, same Stats screen
+    + export), so it was NOT rebuilt; this quietest day replaces
+    it — the opposite end of the same history, genuinely
+    different from the best day, the "Pichle 7 din (total)" sum
+    and the "Pichle 7 din:" daily breakdown. Pure — computed
+    from the existing history, no new stored field."""
+    hist = bot.get("msg_history") or {}
+    if not isinstance(hist, dict):
+        return None
+    items = [(d, n) for d, n in hist.items()
+             if isinstance(d, str) and isinstance(n, int) and n > 0]
+    if not items:
+        return None
+    return sorted(items, key=lambda item: (item[1], item[0]))[0]
+
+
+def quietest_msg_day_text(bot: dict) -> str:
+    """The quietest day as shown on Stats + the stats export
+    (v1.1.35): "3 msgs (07 Dec)", or "—" when there is no history
+    yet — same shape as best_msg_day_text, the opposite end of the
+    same 7-day history."""
+    quiet = quietest_msg_day(bot)
+    if not quiet:
+        return "—"
+    date_str, count = quiet
+    try:
+        label = datetime.strptime(date_str, "%Y-%m-%d").strftime("%d %b")
+    except ValueError:
+        label = date_str
+    return f"{count} msgs ({label})"
+
+
 def active_users_7d_count(bot: dict, now=None) -> int:
     """How many of this bot's users were active in the last 7 days
     (v1.1.22): reuses bot_active_user_ids (v1.1.17) — a user's
@@ -7675,6 +7820,9 @@ def banned_kb(bot):
     if bot.get("banned_words"):
         rows.append([_btn("🧹 Saare banned words saaf karo",
                           f"bannedclear:{bot['id']}")])
+    # (v1.1.35) Export the banned words as a .txt file.
+    rows.append([_btn("📤 Banned words export karo",
+                      f"banexp:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -8009,6 +8157,8 @@ def panel_kb(store=None):
         # custom commands.
         [_btn("🔑 Saare keywords", "panel_keywords"),
          _btn("📝 Saare custom commands", "panel_customcmds")],
+        # v1.1.35: read-only overview of every bot's banned words.
+        [_btn("🚫 Saare banned words", "panel_bannedwords")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -8343,11 +8493,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         return bot_groups_text(bot), InlineKeyboardMarkup([[_back_btn()]])
     if screen == "botfeedbacks":
         # v1.1.33: read-only list of this bot's own feedbacks,
-        # newest first. Back only.
+        # newest first. (v1.1.35) Export button added.
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        return bot_feedbacks_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+        return bot_feedbacks_text(bot), bot_feedbacks_kb(bot)
     if screen == "botuser":
         # v1.1.23: one user's detail screen — name, id, messages,
         # last seen (IST date), blocked status; the same Block/
@@ -8679,6 +8829,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # commands — name, "/cmd → reply" preview. Back only;
         # editing stays in My Bots → Commands.
         return (all_custom_commands_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_bannedwords":
+        # v1.1.35: read-only overview of every child bot's banned
+        # words — name + word. Back only; editing stays in My Bots
+        # → Banned words.
+        return (all_banned_words_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bcast_history":
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
@@ -10942,6 +11098,76 @@ def register_master_handlers(app: Client):
                         reply_markup=customcmds_kb(bot),
                     )
                 return
+            # -- v1.1.35: per-bot banned-words export (text file) ---
+            if data.startswith("banexp:"):
+                bot_id = data[len("banexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                words = bot.get("banned_words", []) or []
+                if not words:
+                    await query.message.edit_text(
+                        "Abhi koi banned word nahi hai 🙂",
+                        reply_markup=banned_kb(bot),
+                    )
+                    return
+                body = build_banned_words_export_text(bot)
+                filename = f"{bot.get('name')}-banned-words.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Banned words** "
+                            f"({len(words)} words)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"banned words export bheja ({len(words)} words)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=banned_kb(bot),
+                    )
+                return
+            # -- v1.1.35: per-bot feedbacks export (text file) ------
+            # NOTE on the brief: the briefed per-bot users export
+            # already existed (v1.1.13, "📤 Users export karo" /
+            # buserexp: → {name}-users.txt, "name — id" per line,
+            # cap MAX_BOT_USERS), so it was NOT rebuilt; this
+            # feedbacks export replaces it (same export family).
+            if data.startswith("fbexp:"):
+                bot_id = data[len("fbexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                entries = [fb for fb in (bot.get("feedbacks") or [])
+                           if isinstance(fb, dict)]
+                if not entries:
+                    await query.message.edit_text(
+                        "Abhi koi feedback nahi hai 🙂",
+                        reply_markup=bot_feedbacks_kb(bot),
+                    )
+                    return
+                body = build_feedbacks_export_text(bot)
+                filename = f"{bot.get('name')}-feedbacks.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Feedbacks** "
+                            f"({len(entries)} feedbacks)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"feedbacks export bheja ({len(entries)} feedbacks)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=bot_feedbacks_kb(bot),
+                    )
+                return
             # -- v1.1.10: per-bot user block/unblock -----------------
             if data.startswith("buser:"):
                 parts = data[len("buser:"):].rsplit(":", 1)
@@ -11624,6 +11850,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_customcmds":
                 nav.push("panel_customcmds")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_bannedwords":
+                nav.push("panel_bannedwords")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_bcast_history":

@@ -1,7 +1,53 @@
-# Bot Creater v1.1.34 🤖
+# Bot Creater v1.1.35 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.35 — Owner Panel saare banned words, banned words export, Horoscope Bot template, Stats sabse shaant din, per-bot feedbacks export (2026-12-09)
+
+Cycle 31 of the 30-min improvement loop.
+
+- **🚫 Owner Panel → Saare banned words** — Read-only overview: har
+  child bot ke banned words ek hi screen pe — bot name + word. Cap
+  30 rows + "…aur N banned words" line; bot name, phir word se
+  sorted. "Saare keywords" / "Saare custom commands" (v1.1.34) ke
+  exact pattern pe; editing My Bots → Banned words me hi hoti hai.
+- **📤 Banned words export karo** — Banned words screen me naya
+  button: `{bot-name}-banned-words.txt` bhejta hai, ek word per line,
+  sorted. Koi banned word nahi hai to polite message, koi file nahi.
+  Keywords / custom-commands export (v1.1.32) ke exact pattern pe.
+- **🔮 Horoscope Bot template (27th)** — New Bot picker me 27th
+  template: fixed-reply bot, AI chat OFF — Finance Bot (v1.1.33) ki
+  shape pe. Welcome text, `/horoscope` command (aaj ka rashifal +
+  lucky number), `/about`, aur keywords rashi / horoscope / bhavishya
+  / kismat / lucky with short Hinglish replies.
+- **📊 Stats — Sabse shaant din** — Stats screen + stats export me
+  nayi line: pichle 7 din ka sabse KAM-message wala din — "Sabse
+  shaant din: 3 msgs (07 Dec)". Sirf `msg_history` se banta hai, koi
+  naya field nahi. "Sabse zyada" (best day, v1.1.22) ka mirror image
+  hai — lowest count vs highest — aur "Pichle 7 din (total)" sum aur
+  "Pichle 7 din:" daily breakdown se bhi alag hai. Tie ho to sabse
+  pehli date.
+- **📤 Feedbacks export karo** — Per-bot Feedbacks screen me naya
+  button: `{bot-name}-feedbacks.txt` bhejta hai, ek feedback per
+  line — "name (time): text", newest first (screen wali order), par
+  FULL text (screen 80 chars pe truncate karta hai). Koi feedback
+  nahi hai to polite message, koi file nahi.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 me se 3
+  item pehle se bane hue the — Study Bot template (v1.1.13,
+  `TEMPLATES["study"]`: "📚 Study Bot", `/tip`, keywords padhai /
+  study / motivation / exam / timetable — brief ka exact spec);
+  Stats busiest day (v1.1.22, `best_msg_day` + "Sabse zyada" line —
+  brief wala "Sabse active din: date (N msgs)" shape pehle se Stats
+  screen aur export dono me); aur per-bot users export (v1.1.13,
+  "📤 Users export karo" / `buserexp:` → `{name}-users.txt`, "name —
+  id" per line, cap 200). Inki jagah Horoscope Bot template, sabse
+  shaant din aur feedbacks export banaye gaye (upar). 15 purane
+  template-count tests (`len(TEMPLATES) == 26`) aur 3 positional
+  assertions (movie/tech/finance) ko 27 pe update kiya gaya — naya
+  template add karne par ye har cycle me karna padta hai.
+- **Tests:** 1065 tests, sab pass (do baar run karke verify kiya;
+  baseline 1042 tha, +23 naye tests).
 
 ## v1.1.34 — Schedule repeat Yearly, saare banned words saaf karo, saare custom commands saaf karo, Owner Panel saare keywords + saare custom commands, /rules reserved (2026-12-09)
 
