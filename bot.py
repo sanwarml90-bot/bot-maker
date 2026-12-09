@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.10 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.12 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -21,6 +21,7 @@ import asyncio
 import json
 import logging
 import os
+import random
 import re
 import threading
 import time
@@ -36,7 +37,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.11"
+VERSION = "1.1.12"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -65,6 +66,16 @@ MAX_HELP_LEN = 500
 MAX_FEEDBACK_LEN = 300
 # v1.1.11 limits: per-bot DM to one user (My Bots -> Users -> user).
 MAX_USER_MESSAGE_LEN = 300
+# v1.1.12 limits: per-bot owner note (My Bots -> Note), free text.
+MAX_OWNER_NOTE_LEN = 200
+# v1.1.12: per-bot quiet hours (IST). "off" = no quiet window (default);
+# "22-08" = 22:00-08:00, "23-07" = 23:00-07:00. During the window the
+# child bot ignores AI-chat messages and keyword replies.
+QUIET_HOURS_OPTIONS = {
+    "off": "Off",
+    "22-08": "22:00–08:00",
+    "23-07": "23:00–07:00",
+}
 # v1.1.11: per-bot AI reply length (max_tokens). Medium = default.
 AI_LENGTH_OPTIONS = {"short": 150, "medium": 400, "long": 800}
 AI_LENGTH_LABELS = {"short": "Short", "medium": "Medium", "long": "Long"}
@@ -347,6 +358,13 @@ class Store:
             # messages get NO AI chat reply (keywords/commands still
             # work; DM AI chat is unaffected). Default True.
             "ai_in_groups": True,
+            # Per-bot quiet hours (v1.1.12): "off" (default), "22-08"
+            # or "23-07" (IST) — in the window the bot ignores AI
+            # chat + keyword replies (commands still work).
+            "quiet_hours": "off",
+            # Per-bot owner note (v1.1.12): short free text the owner
+            # keeps for themselves, shown on the bot detail screen.
+            "owner_note": "",
             # /feedback count (v1.1.10): how many feedbacks users
             # sent to this bot (shown on the Stats screen).
             "feedback_count": 0,
@@ -546,6 +564,13 @@ def _normalize_bot_fields(bot: dict) -> None:
     tokens = bot.get("ai_max_tokens")
     bot["ai_max_tokens"] = (tokens if tokens in (150, 400, 800) else 400)
     bot.setdefault("ai_in_groups", True)
+    # (v1.1.12): per-bot quiet hours + owner note. An unknown quiet
+    # hours value is reset to Off, so pre-v1.1.12 bots behave like
+    # new ones; a non-string owner note is reset to empty.
+    qh = bot.get("quiet_hours")
+    bot["quiet_hours"] = (qh if qh in QUIET_HOURS_OPTIONS else "off")
+    note = bot.get("owner_note")
+    bot["owner_note"] = (note if isinstance(note, str) else "")
     blocked = bot.get("blocked_ids")
     if not isinstance(blocked, list):
         bot["blocked_ids"] = []
@@ -915,6 +940,25 @@ TEMPLATES = {
                 "inspire": "✨ Sapne wo nahi jo neend me aaye — sapne wo hain jo neend uda de. Aage badho!",
                 "sad": "💛 Sad feel hona normal hai, dost. Ek gehri saans lo — kal naya din hai, aur tum strong ho 🙂",
                 "tired": "😴 Thak gaye ho? Thoda rest lo, paani piyo — phir dobara shuru karo. Haar mat maano 💪",
+            },
+        },
+    },
+    "shayari": {
+        "label": "🎭 Shayari Bot",
+        "desc": "Shayari aur dard-e-dil wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎭 Main tumhara shayari bot hoon — /shayari likho aur dil ki baat suno!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎭 Main tumhara shayari bot hoon — /shayari likho aur dil ki baat suno!", "buttons": []},
+                "/help": {"text": "Commands:\n/shayari — aaj ki shayari\n\nKeywords: shayari, dard, mohabbat, dosti", "buttons": []},
+                "/shayari": {"text": "🎭 Shayari:\n\n\"Dil ke kone me chhupa hai ek afsana,\nMohabbat me dooba hai ye zamana.\"\n\nAur sunna ho to 'shayari' likho 🙂", "buttons": []},
+            },
+            "keywords": {
+                "shayari": "🎭 \"Zindagi ek shayari hai, har pal ek misra —\njo samajh gaya, wo jee gaya apna kissa.\" 🙂",
+                "dard": "💔 \"Dard bhi ek shayari hai, jo dil se nikalti hai —\njo seh gaya, wo hi to sach me jeeta hai.\"",
+                "mohabbat": "❤️ \"Mohabbat wo khamoshi hai jo dil sunta hai,\njo samajh gaya, wo hi to apna hota hai.\" 🙂",
+                "dosti": "🤝 \"Dosti wo daulat hai jo kabhi kam nahi hoti,\ndost ho to har raasta aasan lagta hai.\" 🙂",
             },
         },
     },
@@ -1809,6 +1853,106 @@ def set_ai_in_groups(store: Store, bot: dict, on: bool) -> None:
     store.set_bot(bot)
 
 
+# --------------------------------------------------------------------------
+# v1.1.12 — per-bot quiet hours, keyword multi-reply, per-bot owner
+# note, Owner Panel Top bots. Pure helpers (no network) so they are
+# easy to test. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def quiet_hours_label(bot: dict) -> str:
+    """The current quiet-hours choice label (Off by default)."""
+    return QUIET_HOURS_OPTIONS.get(bot.get("quiet_hours"), "Off")
+
+
+def is_quiet_hours_active(bot: dict, now=None) -> bool:
+    """True when the bot is inside its quiet-hours window (IST).
+    `now` may be a datetime (any tz, read as IST), an epoch float, or
+    None (= now, IST). "off" (and any unknown value) is never quiet.
+    Windows cross midnight: 22-08 = hour >= 22 or hour < 8."""
+    key = bot.get("quiet_hours") or "off"
+    if key == "off":
+        return False
+    if key == "22-08":
+        start, end = 22, 8
+    elif key == "23-07":
+        start, end = 23, 7
+    else:
+        return False
+    if now is None:
+        hour = datetime.now(IST).hour
+    elif isinstance(now, datetime):
+        hour = now.astimezone(IST).hour
+    else:
+        hour = datetime.fromtimestamp(now, IST).hour
+    if start > end:
+        return hour >= start or hour < end
+    return start <= hour < end
+
+
+def set_bot_quiet_hours(store: Store, bot: dict, key: str) -> tuple:
+    """Set a child bot's quiet hours (off / 22-08 / 23-07).
+    Returns (ok, message)."""
+    key = (key or "").strip()
+    if key not in QUIET_HOURS_OPTIONS:
+        return False, "Ye quiet hours nahi hai — Off, 22:00–08:00 ya 23:00–07:00 chuno."
+    bot["quiet_hours"] = key
+    store.set_bot(bot)
+    return True, (
+        f"Quiet hours set ho gaye ✅ ({QUIET_HOURS_OPTIONS[key]})"
+        if key != "off" else "Quiet hours band ho gaye ✅ (Off)"
+    )
+
+
+def pick_keyword_reply(reply: str) -> str:
+    """Pick one reply from a keyword reply string. Up to 3
+    alternatives separated by " // " — one is chosen at random per
+    match. A plain reply (no separator) comes back exactly as-is;
+    empty alternatives are ignored."""
+    parts = [p.strip() for p in (reply or "").split(" // ")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return reply or ""
+    return random.choice(parts)
+
+
+def set_bot_owner_note(store: Store, bot: dict, text: str) -> tuple:
+    """Save a short free-text note for a bot (max MAX_OWNER_NOTE_LEN
+    chars). Empty text clears the note. Returns (ok, message)."""
+    text = (text or "").strip()
+    if len(text) > MAX_OWNER_NOTE_LEN:
+        return False, (
+            f"Note bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_OWNER_NOTE_LEN} chars."
+        )
+    bot["owner_note"] = text
+    store.set_bot(bot)
+    if not text:
+        return True, "Note clear kar diya ✅"
+    return True, "Note save ho gaya ✅"
+
+
+def top_bots_text(store: Store) -> str:
+    """Owner Panel Top bots (v1.1.12): the top 5 child bots by
+    msg_count — name, messages, users. Ties break by name, so the
+    order is deterministic."""
+    bots = list(store.data.get("bots", {}).values())
+    ranked = sorted(
+        bots,
+        key=lambda b: (-(b.get("msg_count", 0) or 0),
+                       (b.get("name") or "")),
+    )[:5]
+    lines = ["🏆 **Top bots**\n"]
+    if not ranked:
+        lines.append("Abhi koi bot nahi hai.")
+        return "\n".join(lines)
+    for i, b in enumerate(ranked, 1):
+        lines.append(
+            f"{i}. {b.get('name')} (@{b.get('username')})\n"
+            f"   Messages: {b.get('msg_count', 0)} | "
+            f"Users: {len(b.get('users', []))}")
+    return "\n".join(lines)
+
+
 def _msg_is_group(msg) -> bool:
     """True when a child-bot message came from a group/supergroup
     (v1.1.11). Works with a real Pyrogram ChatType enum and with a
@@ -2669,7 +2813,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
     (v1.1.11) is_group=True when the message came from a group chat:
     with AI in groups OFF, group AI chat is simply ignored (text None,
     ai False) — keywords and commands still work, DM AI chat is
-    unaffected."""
+    unaffected. (v1.1.12) quiet hours: inside the bot's quiet window
+    (IST) keyword replies AND AI chat are both ignored — commands
+    still work, and the child handler skips counting entirely."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -2716,11 +2862,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
             return {"text": custom[cmd], "buttons": None, "ai": False}
         return {"text": "Ye command nahi hai 🙂 /help likho",
                 "buttons": None, "ai": False}
+    # v1.1.12: quiet hours — AI chat AND keyword replies are ignored
+    # (no reply, no AI call). Commands above already answered.
+    if is_quiet_hours_active(bot, now=now):
+        return {"text": None, "buttons": None, "ai": False}
     lowered = text.lower()
     for word, reply in (bot.get("keywords") or {}).items():
         # Whole-word match, so "hi" does not fire inside "bhi".
         if re.search(r"\b" + re.escape(word.lower()) + r"\b", lowered):
-            return {"text": reply, "buttons": None, "ai": False}
+            # v1.1.12: "a // b // c" replies — one picked at random.
+            return {"text": pick_keyword_reply(reply),
+                    "buttons": None, "ai": False}
     if bot.get("ai_chat"):
         # v1.1.7: AI switched OFF for this bot — keywords above still
         # matched, but AI chat is skipped with a polite fallback.
@@ -2836,6 +2988,8 @@ def manage_kb(bot):
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
         [_btn("📝 Help text", f"helptext:{bot['id']}"), _btn("🔄 Restart", f"restart:{bot['id']}")],
+        [_btn(f"🌙 Quiet Hours: {quiet_hours_label(bot)}", f"quiet:{bot['id']}"),
+         _btn("📝 Note", f"note:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
@@ -2876,6 +3030,18 @@ def botuser_kb(bot, user_id):
         rows.append([_btn(label, f"buserblock:{bot['id']}:{user_id}")])
         rows.append([_btn("✉️ Message bhejo",
                           f"busermsg:{bot['id']}:{user_id}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def quiet_kb(bot):
+    """Quiet hours picker keyboard (v1.1.12): Off / 22:00-08:00 /
+    23:00-07:00 (IST), current value marked."""
+    cur = bot.get("quiet_hours") or "off"
+    rows = []
+    for key, label in QUIET_HOURS_OPTIONS.items():
+        mark = "✅ " if key == cur else ""
+        rows.append([_btn(mark + label, f"quiet_set:{key}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -3045,6 +3211,7 @@ def panel_kb():
         [_btn("📣 Broadcast", "panel_broadcast"), _btn("📜 Logs", "panel_logs")],
         [_btn("📜 Broadcast history", "panel_bcast_history")],
         [_btn("📊 Usage", "panel_usage")],
+        [_btn("🏆 Top bots", "panel_topbots")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_back_btn()],
     ])
@@ -3124,7 +3291,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "🔔 Welcome ON/OFF, 🔔 New user alert, 🧹 Reset stats, "
             "📝 Commands, 💬 Fallback, ⏱️ Cooldown, ℹ️ About, "
             "📝 Help text, 🔄 Restart, ✂️ AI Length, "
-            "👥 AI in Groups, "
+            "👥 AI in Groups, 🌙 Quiet Hours, 📝 Note, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -3149,11 +3316,14 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                       else "Default")
         return (f"🤖 **{bot_display_name(bot)}** (@{bot['username']})\n"
                 f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
-                f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
+                + (f"📝 Note: {(bot.get('owner_note') or '').strip()}\n"
+                   if (bot.get("owner_note") or "").strip() else "")
+                + f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
                 f"AI replies: {'ON ✅' if is_bot_ai_enabled(bot) else 'OFF ⛔'}"
                 f" | Language: {lang}\n"
                 f"AI length: {ai_length_label(bot)} | "
                 f"AI in groups: {'ON ✅' if is_ai_in_groups_enabled(bot) else 'OFF ⛔'}\n"
+                f"Quiet hours: {quiet_hours_label(bot)} (IST)\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Help text: {help_state}\n"
                 f"Custom commands: {len(bot.get('custom_commands') or {})}/"
@@ -3237,6 +3407,17 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 "(400 tokens, default), Long = lambe jawab (800 tokens). "
                 "Ye sirf is bot ki AI chat pe lagega.",
                 ailen_kb(bot))
+    if screen == "quiet":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"🌙 **{bot_display_name(bot)} — Quiet Hours**\n\n"
+                f"Abhi: {quiet_hours_label(bot)} (IST)\n\n"
+                "Quiet hours me bot AI chat aur keyword replies ko "
+                "ignore karta hai — na reply, na AI call, na counting. "
+                "Commands (/start, /help, custom commands, /feedback) "
+                "us time bhi chalte hain. Off = pehle jaisa behaviour.",
+                quiet_kb(bot))
     if screen == "schedules":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -3431,6 +3612,10 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
     if screen == "panel_usage":
         # v1.1.11: read-only totals across ALL child bots. Back only.
         return (usage_summary_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_topbots":
+        # v1.1.12: read-only top 5 child bots by messages. Back only.
+        return (top_bots_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
@@ -3658,10 +3843,16 @@ def _register_child_handlers(client: Client, bot_id: str):
         # v1.1.9: is this the user's FIRST message to this bot? Check
         # BEFORE the upsert below — the new-user alert only fires once.
         is_new = user.id not in bot_user_ids(bot)
+        text = msg.text or msg.caption or ""
+        # v1.1.12: quiet hours — a non-command message inside the
+        # window is ignored entirely: no user record, no counting,
+        # no alert, no reply, no AI call. Commands still work.
+        if not (text or "").strip().startswith("/") \
+                and is_quiet_hours_active(bot):
+            return
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
         record_bot_user(bot, user.id, user.first_name or "")
-        text = msg.text or msg.caption or ""
         # v1.1.5: count the message (and the command, if it is one).
         record_bot_message(bot, text)
         store.set_bot(bot)
@@ -4555,6 +4746,9 @@ def register_master_handlers(app: Client):
                     "Is format me bhejo:\n"
                     "`keyword | reply`\n\n"
                     f"Jaise: `price | Hamare plans /help me dekho 🙂`\n"
+                    "Tip: reply me ` // ` se alag-alag replies likho "
+                    "(max 3) — bot har baar ek random reply dega. "
+                    "Jaise: `hi | Hiee! 🙂 // Helloo! 👋 // Namaste 🙏`\n"
                     f"Max {MAX_KEYWORDS_PER_BOT} keywords per bot, "
                     f"keyword ≤ {MAX_KEYWORD_LEN} chars, "
                     f"reply ≤ {MAX_KEYWORD_REPLY_LEN} chars.",
@@ -4888,6 +5082,55 @@ def register_master_handlers(app: Client):
                         + " kiya")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.12: per-bot quiet hours + owner note -----------
+            if data.startswith("quiet:"):
+                nav.push("quiet", bot_id=data[len("quiet:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("quiet_set:"):
+                key = data[len("quiet_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_quiet_hours(store, bot, key)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"Quiet hours: "
+                                  f"{QUIET_HOURS_OPTIONS[key]}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("note:"):
+                bot_id = data[len("note:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "note"
+                sess["bot_id"] = bot_id
+                current = (bot.get("owner_note") or "").strip()
+                await query.message.edit_text(
+                    f"📝 **{bot_display_name(bot)}** — Note\n\n"
+                    f"Abhi ki note: {current or '(koi note nahi)'}\n\n"
+                    f"Nayi note bhejo (max {MAX_OWNER_NOTE_LEN} chars). "
+                    "Ye note sirf tumhe bot detail screen pe dikhegi — "
+                    "users ko kabhi nahi.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("🗑️ Note clear karo",
+                              f"note_clear:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("note_clear:"):
+                bot_id = data[len("note_clear:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_owner_note(store, bot, "")
+                    log_event(store, bot["id"], "note clear ki")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
             if data.startswith("about:"):
                 bot_id = data[len("about:"):]
                 bot = store.get_bot(bot_id)
@@ -4981,6 +5224,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_usage":
                 nav.push("panel_usage")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_topbots":
+                nav.push("panel_topbots")
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
@@ -5207,6 +5454,29 @@ def register_master_handlers(app: Client):
                 )
                 return
             log_event(store, bot["id"], f"rename: {bot['display_name']}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "note":
+            # v1.1.12: per-bot owner note (My Bots -> Note).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_owner_note(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "note save ki")
             sess["mode"] = "idle"
             sess["bot_id"] = None
             await msg.reply_text(

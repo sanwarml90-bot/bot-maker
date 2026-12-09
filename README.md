@@ -1,7 +1,40 @@
-# Bot Creater v1.1.11 🤖
+# Bot Creater v1.1.12 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.12 — Shayari Bot template, per-bot quiet hours, keyword multi-reply, Owner Panel Top bots, per-bot owner note (2026-12-09)
+
+Cycle 8 of the 30-min improvement loop.
+
+- **🎭 New template: Shayari Bot** — New Bot picker me saatvaan
+  template. Shayari wala welcome, keywords (`shayari`, `dard`,
+  `mohabbat`, `dosti` — har ek pe chhoti Hinglish shayari) aur
+  `/shayari` command (fixed shayari reply). AI chat OFF rehta hai —
+  ye template Motivation template ki tarah fixed replies se chalta hai.
+- **🌙 Per-bot quiet hours** — My Bots → bot → Quiet Hours: Off
+  (default) / 22:00–08:00 / 23:00–07:00 (IST). Quiet window me child
+  bot AI-chat messages aur keyword replies ko bilkul ignore karta hai
+  — na reply, na AI call, na counting (user record aur new-user alert
+  bhi nahi). Commands (/start, /help, custom commands, /feedback) us
+  time bhi chalte hain. Purane bots ke liye Off backfill hota hai;
+  export/import me `quiet_hours` round-trip karta hai.
+- **🎲 Keyword multi-reply** — Keywords manager me reply me
+  ` // ` se max 3 alternatives likho (jaise `hi // hello //
+  namaste`) — bot har match pe ek random reply dega. Single reply
+  (bina separator) bilkul pehle jaisa kaam karta hai. Reply raw
+  string ki tarah store hota hai (koi schema change nahi); add-keyword
+  screen pe hint line bhi hai.
+- **🏆 Owner Panel → Top bots** — Owner Panel me naya button: top 5
+  child bots by messages (naam + messages + users), ties naam se
+  tootti hain. Read-only screen hai, sirf Back button; koi bot nahi
+  ho to empty state dikhta hai.
+- **📝 Per-bot owner note** — My Bots → bot → Note: owner apne liye
+  ek chhoti note save kar sakta hai (max 200 chars, khaali bhejne se
+  ya Clear button se note hat jati hai). Note bot detail screen pe
+  naam ke neeche dikhti hai — users ko kabhi nahi. Purane bots ke
+  liye khaali backfill hota hai; export/import me `owner_note`
+  round-trip karta hai.
 
 ## v1.1.11 — Usage summary, Motivation Bot template, AI reply length, AI in groups, DM to one user (2026-12-09)
 
@@ -444,7 +477,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**294 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**362 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,

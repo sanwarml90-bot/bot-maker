@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.11. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.12. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -12,6 +12,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import os
+import random
 import re
 import sys
 import tempfile
@@ -5291,6 +5292,510 @@ class TestV1111Flows(unittest.IsolatedAsyncioTestCase):
         finally:
             bm.CHILD_CLIENTS.clear()
             bm.CHILD_CLIENTS.update(old_children)
+
+
+class TestV1112Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1112_defaults(self):
+        self.assertEqual(self.bot.get("quiet_hours"), "off")
+        self.assertEqual(self.bot.get("owner_note"), "")
+
+    def test_shayari_template_in_picker_and_builds(self):
+        self.assertIn("shayari", bm.TEMPLATES)
+        self.assertIn("🎭", bm.TEMPLATES["shayari"]["label"])
+        ok = bm.apply_template(self.bot, "shayari")
+        self.assertTrue(ok)
+        self.assertIn("shayari", self.bot["welcome"].lower())
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("/shayari", self.bot["commands"])
+        self.assertIn("shayari",
+                      self.bot["commands"]["/shayari"]["text"].lower())
+        self.assertEqual(
+            set(self.bot["keywords"]),
+            {"shayari", "dard", "mohabbat", "dosti"})
+
+    def test_set_quiet_hours_valid_invalid_and_label(self):
+        for key, label in (("off", "Off"),
+                           ("22-08", "22:00–08:00"),
+                           ("23-07", "23:00–07:00")):
+            ok, msg = bm.set_bot_quiet_hours(self.store, self.bot, key)
+            self.assertTrue(ok, msg)
+            self.assertIn(label, msg)
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["quiet_hours"], key)
+            self.assertEqual(bm.quiet_hours_label(got), label)
+        ok, msg = bm.set_bot_quiet_hours(self.store, self.bot, "99-99")
+        self.assertFalse(ok)
+        self.assertIn("quiet hours", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["quiet_hours"], "23-07")
+
+    def test_quiet_hours_active_windows(self):
+        def at(hour):
+            return datetime(2026, 12, 9, hour, 0, tzinfo=bm.IST)
+
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        for hour in (22, 23, 0, 2, 7):
+            self.assertTrue(bm.is_quiet_hours_active(self.bot, now=at(hour)),
+                            f"22-08 should be quiet at {hour}:00")
+        for hour in (8, 12, 21):
+            self.assertFalse(bm.is_quiet_hours_active(self.bot, now=at(hour)),
+                             f"22-08 should NOT be quiet at {hour}:00")
+        bm.set_bot_quiet_hours(self.store, self.bot, "23-07")
+        for hour in (23, 0, 3, 6):
+            self.assertTrue(bm.is_quiet_hours_active(self.bot, now=at(hour)),
+                            f"23-07 should be quiet at {hour}:00")
+        for hour in (7, 12, 22):
+            self.assertFalse(bm.is_quiet_hours_active(self.bot, now=at(hour)),
+                             f"23-07 should NOT be quiet at {hour}:00")
+        # Off is never quiet; an unknown value is never quiet either.
+        bm.set_bot_quiet_hours(self.store, self.bot, "off")
+        self.assertFalse(bm.is_quiet_hours_active(self.bot, now=at(2)))
+        self.bot["quiet_hours"] = "99-99"
+        self.assertFalse(bm.is_quiet_hours_active(self.bot, now=at(2)))
+        # An epoch float works too (23:30 IST on 2026-12-09).
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        epoch = datetime(2026, 12, 9, 23, 30, tzinfo=bm.IST).timestamp()
+        self.assertTrue(bm.is_quiet_hours_active(self.bot, now=epoch))
+        epoch = datetime(2026, 12, 9, 12, 0, tzinfo=bm.IST).timestamp()
+        self.assertFalse(bm.is_quiet_hours_active(self.bot, now=epoch))
+
+    def test_pick_keyword_reply_single_unchanged(self):
+        self.assertEqual(bm.pick_keyword_reply("Hiee! 🙂"), "Hiee! 🙂")
+        self.assertEqual(bm.pick_keyword_reply(""), "")
+
+    def test_pick_keyword_reply_multi_picks_from_set(self):
+        random.seed(7)
+        seen = {bm.pick_keyword_reply("hi // hello // namaste")
+                for _ in range(30)}
+        self.assertTrue(seen <= {"hi", "hello", "namaste"})
+        self.assertGreaterEqual(len(seen), 2)
+        # Empty alternatives are ignored, never returned.
+        seen = {bm.pick_keyword_reply("a //  // b") for _ in range(20)}
+        self.assertEqual(seen, {"a", "b"})
+        # Whitespace around alternatives is stripped.
+        self.assertIn(bm.pick_keyword_reply("  one  //  two  "),
+                      {"one", "two"})
+
+    def test_set_owner_note_valid_too_long_and_clear(self):
+        ok, msg = bm.set_bot_owner_note(self.store, self.bot, "  test note  ")
+        self.assertTrue(ok, msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["owner_note"], "test note")
+        ok, msg = bm.set_bot_owner_note(
+            self.store, self.bot, "x" * (bm.MAX_OWNER_NOTE_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn("lamba", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["owner_note"], "test note")
+        # Empty clears the note.
+        ok, msg = bm.set_bot_owner_note(self.store, self.bot, "   ")
+        self.assertTrue(ok, msg)
+        self.assertIn("clear", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["owner_note"], "")
+
+    def test_top_bots_ranking_ties_and_empty(self):
+        store, _ = _make_store()
+        self.assertIn("koi bot nahi", bm.top_bots_text(store))
+        bots = []
+        for i, (name, msgs) in enumerate(
+                (("Zebra", 5), ("Apple", 10), ("Mango", 10),
+                 ("Kiwi", 0), ("Berry", 3), ("Plum", 7))):
+            # Max 3 bots per user, so each test bot gets its own owner.
+            b, err = store.create_bot(200 + i, f"T-{name}", name,
+                                      name.lower())
+            self.assertIsNone(err)
+            b["msg_count"] = msgs
+            store.set_bot(b)
+            bots.append(b)
+        text = bm.top_bots_text(store)
+        # Top 5 only: Kiwi (0) is cut off.
+        self.assertNotIn("Kiwi", text)
+        # Ties (Apple/Mango, both 10) break by name; 7 before 5 before 3.
+        order = [m.start() for m in
+                 (re.search(n, text) for n in
+                  ("Apple", "Mango", "Plum", "Zebra", "Berry"))]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("Messages: 10", text)
+        self.assertIn("Messages: 7", text)
+
+    def test_normalize_backfills_v1112_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("quiet_hours", None)
+        b.pop("owner_note", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["quiet_hours"], "off")
+        self.assertEqual(got["owner_note"], "")
+        # Damaged values are reset, not trusted.
+        self.bot["quiet_hours"] = "99-99"
+        self.bot["owner_note"] = 123
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["quiet_hours"], "off")
+        self.assertEqual(self.bot["owner_note"], "")
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        bm.set_bot_owner_note(self.store, self.bot, "test note")
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["quiet_hours"], "22-08")
+        self.assertEqual(exp_bot["owner_note"], "test note")
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["quiet_hours"], "22-08")
+        self.assertEqual(got["owner_note"], "test note")
+
+
+class TestV1112Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂 // Helloo! 👋",
+                                "hello": "Hello dost!"}
+        self.store.set_bot(self.bot)
+
+    def _at(self, hour):
+        return datetime(2026, 12, 9, hour, 0, tzinfo=bm.IST)
+
+    def test_quiet_keyword_ignored(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        r = bm.route_child_message(self.bot, "hi dost", 999,
+                                   now=self._at(23))
+        self.assertFalse(r["ai"])
+        self.assertIsNone(r["text"])
+
+    def test_quiet_ai_chat_ignored(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "23-07")
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999,
+                                   now=self._at(3))
+        self.assertFalse(r["ai"])
+        self.assertIsNone(r["text"])
+
+    def test_quiet_command_still_works(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        r = bm.route_child_message(self.bot, "/help", 999,
+                                   now=self._at(23))
+        self.assertFalse(r["ai"])
+        self.assertIn("/start", r["text"])
+        r = bm.route_child_message(self.bot, "/start", 999,
+                                   now=self._at(23))
+        self.assertFalse(r["ai"])
+        self.assertTrue(r["text"])
+
+    def test_outside_quiet_keyword_works(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        r = bm.route_child_message(self.bot, "hi dost", 999,
+                                   now=self._at(12))
+        self.assertFalse(r["ai"])
+        self.assertIn(r["text"], {"Hiee! 🙂", "Helloo! 👋"})
+
+    def test_quiet_off_never_blocks(self):
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999,
+                                   now=self._at(23))
+        self.assertTrue(r["ai"])
+        self.assertIsNone(r["text"])
+
+    def test_multi_reply_random_pick(self):
+        seen = set()
+        for _ in range(30):
+            r = bm.route_child_message(self.bot, "hi dost", 999,
+                                       now=self._at(12))
+            seen.add(r["text"])
+        self.assertTrue(seen <= {"Hiee! 🙂", "Helloo! 👋"})
+        self.assertGreaterEqual(len(seen), 2)
+
+    def test_single_reply_unchanged(self):
+        r = bm.route_child_message(self.bot, "hello there", 999,
+                                   now=self._at(12))
+        self.assertEqual(r["text"], "Hello dost!")
+
+
+class TestV1112ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: quiet-hours
+    messages are ignored entirely (no reply, no counting, no user
+    record, no new-user alert); commands still work."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        self._old_quiet = bm.is_quiet_hours_active
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+        bm.is_quiet_hours_active = self._old_quiet
+
+    async def _route(self):
+        app = Client("t-child-v1112", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildChat:
+        def __init__(self, ctype):
+            self.type = ctype
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, chat_type="private"):
+            self.from_user = TestV1112ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.chat = TestV1112ChildRoute._FakeChildChat(chat_type)
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_quiet_keyword_ignored_no_count_no_record(self):
+        route = await self._route()
+        bm.is_quiet_hours_active = lambda bot, now=None: True
+        msg = self._FakeChildMsg(555, "Rahul", "hi dost")
+        await route(None, msg)
+        self.assertEqual(msg.replied, [])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 0)
+        self.assertEqual(got["users"], [])
+        # No new-user alert DM to the owner either.
+        self.assertEqual(self.client.sent, [])
+
+    async def test_quiet_ai_message_ignored_no_count(self):
+        route = await self._route()
+        bm.is_quiet_hours_active = lambda bot, now=None: True
+        msg = self._FakeChildMsg(555, "Rahul", "kuch bhi bolo")
+        await route(None, msg)
+        self.assertEqual(msg.replied, [])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 0)
+
+    async def test_quiet_command_still_counted_and_answered(self):
+        route = await self._route()
+        bm.is_quiet_hours_active = lambda bot, now=None: True
+        msg = self._FakeChildMsg(555, "Rahul", "/help")
+        await route(None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        self.assertIn("/start", msg.replied[0])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 1)
+
+    async def test_not_quiet_message_counted_normally(self):
+        route = await self._route()
+        bm.is_quiet_hours_active = lambda bot, now=None: False
+        msg = self._FakeChildMsg(555, "Rahul", "hi dost")
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["msg_count"], 1)
+
+
+class TestV1112Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Quiet Hours, Note, keyword multi-reply hint, and
+    Owner Panel -> Top bots, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v1112_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"quiet:{self.bot['id']}", cbs)
+        self.assertIn(f"note:{self.bot['id']}", cbs)
+        self.assertTrue(any("Quiet Hours: Off" in t for t in labels))
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"ailen:{self.bot['id']}", cbs)
+        self.assertIn(f"aigroups:{self.bot['id']}", cbs)
+        # Owner Panel has the Top bots button.
+        panel_cbs = [b.callback_data for row in bm.panel_kb().inline_keyboard
+                     for b in row]
+        self.assertIn("panel_topbots", panel_cbs)
+        # New template is in the picker.
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:shayari", tpl_cbs)
+
+    def test_manage_screen_shows_quiet_and_note(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        bm.set_bot_owner_note(self.store, self.bot, "test note")
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Quiet hours: 22:00–08:00", text)
+        self.assertIn("📝 Note: test note", text)
+        # Without a note the line is absent, not empty.
+        bm.set_bot_owner_note(self.store, self.bot, "")
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertNotIn("📝 Note:", text)
+
+    async def test_quiet_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"quiet:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Quiet Hours", text)
+            self.assertIn("Off", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("quiet_set:off", cbs)
+            self.assertIn("quiet_set:22-08", cbs)
+            self.assertIn("quiet_set:23-07", cbs)
+            q2 = await h.callback("quiet_set:23-07")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["quiet_hours"],
+                "23-07")
+            labels = [b.text for row in q2.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("23:00" in t for t in labels))
+            # Back on the manage screen the new value shows.
+            q3 = await h.callback("back")
+            self.assertIn("Quiet hours: 23:00–07:00",
+                          q3.message.edited[-1][0])
+
+    async def test_quiet_picker_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback("quiet_set:22-08")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["quiet_hours"], "off")
+
+    async def test_note_flow_save_and_clear(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"note:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "note")
+            self.assertIn("koi note nahi", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"note_clear:{self.bot['id']}", cbs)
+            msg = await h.text("Mera test note 🙂")
+            self.assertTrue(any("Note save ho gaya" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["owner_note"],
+                "Mera test note 🙂")
+            self.assertEqual(h.sess()["mode"], "idle")
+            # The manage screen shows the saved note.
+            nav = bm.NavStack()
+            nav.push("manage", bot_id=self.bot["id"])
+            text, _kb = bm.screen_for(self.store, nav, 111)
+            self.assertIn("📝 Note: Mera test note 🙂", text)
+            # Clear it via the button.
+            await h.callback(f"note:{self.bot['id']}")
+            await h.callback(f"note_clear:{self.bot['id']}")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["owner_note"], "")
+            text, _kb = bm.screen_for(self.store, nav, 111)
+            self.assertNotIn("📝 Note:", text)
+
+    async def test_note_too_long_rejected_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"note:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "note")
+            msg = await h.text("x" * (bm.MAX_OWNER_NOTE_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "note")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["owner_note"], "")
+
+    async def test_note_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"note:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+            msg = await h.text("Sneaky note")
+            self.assertFalse(any("Note save" in t
+                                 for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["owner_note"], "")
+
+    async def test_kwadd_hint_mentions_multi_reply(self):
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"kwadd:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn(" // ", text)
+            self.assertIn("random", text)
+
+    async def test_kwadd_multi_reply_stored_raw(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"kwadd:{self.bot['id']}")
+            msg = await h.text("hi | Hiee! 🙂 // Helloo! 👋")
+            self.assertTrue(any("add ho gaya" in t or "✅" in t
+                                for t, _ in msg.replied))
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["keywords"]["hi"],
+                             "Hiee! 🙂 // Helloo! 👋")
+
+    async def test_panel_topbots_flow(self):
+        bot2, err = self.store.create_bot(
+            111, "TOKEN-y", "Second Bot", "secondbot")
+        self.assertIsNone(err)
+        self.bot["msg_count"] = 4
+        bot2["msg_count"] = 9
+        bm.record_bot_user(bot2, 777, "Amit")
+        self.store.set_bot(self.bot)
+        self.store.set_bot(bot2)
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_topbots")
+            text = q.message.edited[-1][0]
+            self.assertIn("Top bots", text)
+            self.assertIn("Second Bot", text)
+            self.assertIn("Messages: 9", text)
+            self.assertIn("Messages: 4", text)
+            # Second Bot (9 msgs) ranks above Test Bot (4 msgs).
+            self.assertLess(text.index("Second Bot"),
+                            text.index("Test Bot"))
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertEqual(cbs, ["back"])  # read-only: Back only
+
+    async def test_panel_topbots_empty(self):
+        store, _ = _make_store()
+        async with _MasterHarness(store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_topbots")
+            self.assertIn("koi bot nahi", q.message.edited[-1][0])
+
+    async def test_panel_topbots_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_topbots")
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
 
 
 if __name__ == "__main__":
