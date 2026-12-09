@@ -1,7 +1,45 @@
-# Bot Creater v1.1.12 🤖
+# Bot Creater v1.1.13 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.13 — Study Bot template, per-bot AI tone, banned-words filter, users export, bot open link (2026-12-09)
+
+Cycle 9 of the 30-min improvement loop.
+
+- **📚 New template: Study Bot** — New Bot picker me aathvaan
+  template. Padhai wala welcome, keywords (`padhai`, `study`,
+  `motivation`, `exam`, `timetable` — har ek pe chhoti Hinglish
+  padhai tip) aur `/tip` command (fixed Pomodoro tip reply). AI chat
+  OFF rehta hai — ye template Motivation/Shayari template ki tarah
+  fixed replies se chalta hai.
+- **🎭 Per-bot AI tone picker** — My Bots → bot → AI Tone: Friendly
+  (default) / Funny / Formal. Child bot ki AI system prompt me tone
+  ki instruction jud jati hai — Friendly = pehle jaisa behaviour,
+  Funny = halke jokes aur cheeky andaaz, Formal = polite aur
+  professional. Manage screen pe abhi ki tone dikhti hai. Purane bots
+  ke liye Friendly backfill hota hai; export/import me `ai_tone`
+  round-trip karta hai.
+- **🚫 Per-bot banned-words filter** — My Bots → bot → Banned words:
+  ek word add karo (lowercase store hota hai, 1–30 chars, max 10 per
+  bot), list + index delete. Jab user apne message me banned word
+  likhe (poora word, case-insensitive — keywords jaisi matching), bot
+  sirf ek polite notice deta hai ("Ye shabd yahan allowed nahi hai
+  🙂") — na keyword reply, na AI chat, na counting, na user record,
+  na new-user alert. Commands pe iska koi asar nahi hota (quiet hours
+  window me to message bilkul ignore hi hota hai). Purane bots ke liye
+  khaali list backfill hoti hai; export/import me `banned_words`
+  round-trip karta hai.
+- **📤 Per-bot users export** — My Bots → bot → Users screen pe naya
+  "📤 Users export karo" button: bot owner ko master bot se ek text
+  file bhejta hai (`<botname>-users.txt`), ek user per line
+  "name — id" (max 200 users — user list pehle se hi capped hai). Koi
+  user nahi ho to "Abhi koi user nahi hai" reply aata hai.
+- **🤖 Bot kholo link** — Bot detail (manage) screen pe naya "🤖 Bot
+  kholo" button: `https://t.me/<bot username>` ka inline URL button
+  (callback nahi) — tap karte hi bot khul jata hai. Username creation
+  ke time getMe se store hota hai; agar username pata nahi ho to
+  button dikhta hi nahi (is ke liye koi naya network call nahi hai).
 
 ## v1.1.12 — Shayari Bot template, per-bot quiet hours, keyword multi-reply, Owner Panel Top bots, per-bot owner note (2026-12-09)
 

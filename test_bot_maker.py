@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.12. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.13. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -5796,6 +5796,450 @@ class TestV1112Flows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(q.message.edited, [])
             self.assertTrue(any("sirf owner" in (t or "")
                                 for t, _ in q.answered))
+
+
+class TestV1113Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1113_defaults(self):
+        self.assertEqual(self.bot.get("ai_tone"), "friendly")
+        self.assertEqual(self.bot.get("banned_words"), [])
+
+    def test_study_template_in_picker_and_builds(self):
+        self.assertIn("study", bm.TEMPLATES)
+        self.assertIn("📚", bm.TEMPLATES["study"]["label"])
+        ok = bm.apply_template(self.bot, "study")
+        self.assertTrue(ok)
+        self.assertIn("study", self.bot["welcome"].lower())
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("/tip", self.bot["commands"])
+        self.assertIn("tip", self.bot["commands"]["/tip"]["text"].lower())
+        self.assertEqual(
+            set(self.bot["keywords"]),
+            {"padhai", "study", "motivation", "exam", "timetable"})
+
+    def test_set_ai_tone_valid_invalid_and_label(self):
+        for key, label in (("friendly", "Friendly"),
+                           ("funny", "Funny"),
+                           ("formal", "Formal")):
+            ok, msg = bm.set_bot_ai_tone(self.store, self.bot, key)
+            self.assertTrue(ok, msg)
+            self.assertIn(label, msg)
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["ai_tone"], key)
+            self.assertEqual(bm.ai_tone_label(got), label)
+        ok, msg = bm.set_bot_ai_tone(self.store, self.bot, "silly")
+        self.assertFalse(ok)
+        self.assertIn("tone", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_tone"], "formal")
+
+    def test_ai_tone_instruction_in_system_prompt(self):
+        base = "You are a friendly Telegram bot."
+        self.bot["ai_prompt"] = base
+        # Friendly (default) adds nothing — prompt stays exactly as-is.
+        self.assertEqual(bm.child_ai_system_prompt(self.bot), base)
+        bm.set_bot_ai_tone(self.store, self.bot, "funny")
+        prompt = bm.child_ai_system_prompt(self.bot)
+        self.assertTrue(prompt.startswith(base))
+        self.assertIn("funny", prompt.lower())
+        bm.set_bot_ai_tone(self.store, self.bot, "formal")
+        self.assertIn("formal",
+                      bm.child_ai_system_prompt(self.bot).lower())
+        # Language + tone combine (Hinglish adds no language line).
+        bm.set_bot_ai_lang(self.store, self.bot, "english")
+        prompt = bm.child_ai_system_prompt(self.bot)
+        self.assertIn("English", prompt)
+        self.assertIn("formal", prompt.lower())
+
+    def test_add_banned_word_valid_duplicate_too_long_empty(self):
+        ok, msg = bm.add_bot_banned_word(self.store, self.bot, "  SpAm  ")
+        self.assertTrue(ok, msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["banned_words"], ["spam"])
+        # Duplicate in another case is rejected.
+        ok, msg = bm.add_bot_banned_word(self.store, self.bot, "SPAM")
+        self.assertFalse(ok)
+        self.assertIn("pehle se", msg)
+        # Empty and too-long are rejected, list unchanged.
+        self.assertFalse(bm.add_bot_banned_word(
+            self.store, self.bot, "   ")[0])
+        ok, msg = bm.add_bot_banned_word(
+            self.store, self.bot, "x" * (bm.MAX_BANNED_WORD_LEN + 1))
+        self.assertFalse(ok)
+        self.assertIn("lamba", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["banned_words"], ["spam"])
+
+    def test_add_banned_word_max_enforced(self):
+        for i in range(bm.MAX_BANNED_WORDS_PER_BOT):
+            ok, msg = bm.add_bot_banned_word(
+                self.store, self.bot, f"word{i}")
+            self.assertTrue(ok, msg)
+        ok, msg = bm.add_bot_banned_word(self.store, self.bot, "extra")
+        self.assertFalse(ok)
+        self.assertIn("Max", msg)
+        self.assertEqual(
+            len(self.store.get_bot(self.bot["id"])["banned_words"]),
+            bm.MAX_BANNED_WORDS_PER_BOT)
+
+    def test_delete_banned_word_case_insensitive(self):
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        self.assertTrue(
+            bm.delete_bot_banned_word(self.store, self.bot, "SPAM"))
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["banned_words"], [])
+        self.assertFalse(
+            bm.delete_bot_banned_word(self.store, self.bot, "spam"))
+
+    def test_find_banned_word_whole_word_case_insensitive(self):
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        self.assertEqual(bm.find_banned_word(self.bot, "that is BAD news"),
+                         "bad")
+        # Whole-word only: "bad" must not fire inside "badminton".
+        self.assertIsNone(
+            bm.find_banned_word(self.bot, "badminton is fun"))
+        self.assertIsNone(bm.find_banned_word(self.bot, "all good here"))
+        self.assertIsNone(bm.find_banned_word(self.bot, ""))
+
+    def test_bot_users_export_text(self):
+        self.assertEqual(bm.bot_users_export_text(self.bot), "")
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "")
+        self.bot["users"].append(888)  # legacy plain-int entry
+        self.store.set_bot(self.bot)
+        text = bm.bot_users_export_text(self.bot)
+        self.assertEqual(text.split("\n"),
+                         ["Rahul — 555", "— — 777", "— — 888"])
+
+    def test_normalize_backfills_v1113_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("ai_tone", None)
+        b.pop("banned_words", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["ai_tone"], "friendly")
+        self.assertEqual(got["banned_words"], [])
+        # Damaged values are reset, not trusted.
+        self.bot["ai_tone"] = "silly"
+        self.bot["banned_words"] = "not-a-list"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["ai_tone"], "friendly")
+        self.assertEqual(self.bot["banned_words"], [])
+        self.bot["banned_words"] = ["ok", 123, "  ", "toolongword" * 5]
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["banned_words"], ["ok"])
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.set_bot_ai_tone(self.store, self.bot, "funny")
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["ai_tone"], "funny")
+        self.assertEqual(exp_bot["banned_words"], ["spam", "bad"])
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["ai_tone"], "funny")
+        self.assertEqual(got["banned_words"], ["spam", "bad"])
+
+
+class TestV1113Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        self.store.set_bot(self.bot)
+
+    def test_banned_word_gets_notice_not_keyword_or_ai(self):
+        routed = bm.route_child_message(self.bot, "bad hi there", 555)
+        self.assertEqual(routed["text"], bm.BANNED_WORD_NOTICE)
+        self.assertFalse(routed["ai"])
+        # Keyword still works when no banned word is present.
+        routed = bm.route_child_message(self.bot, "hi there", 555)
+        self.assertEqual(routed["text"], "Hiee! 🙂")
+        self.assertFalse(routed["ai"])
+
+    def test_banned_word_whole_word_only(self):
+        routed = bm.route_child_message(self.bot, "badminton is fun", 555)
+        self.assertTrue(routed["ai"])  # no notice, routes to AI chat
+        self.assertIsNone(routed["text"])
+
+    def test_banned_word_case_insensitive(self):
+        routed = bm.route_child_message(self.bot, "BAD news", 555)
+        self.assertEqual(routed["text"], bm.BANNED_WORD_NOTICE)
+
+    def test_commands_unaffected_by_banned_word(self):
+        routed = bm.route_child_message(self.bot, "/start bad", 555)
+        self.assertNotEqual(routed["text"], bm.BANNED_WORD_NOTICE)
+        self.assertIn("Namaste", routed["text"])
+        routed = bm.route_child_message(self.bot, "/help bad", 555)
+        self.assertNotEqual(routed["text"], bm.BANNED_WORD_NOTICE)
+
+    def test_quiet_hours_still_wins_over_banned_word(self):
+        bm.set_bot_quiet_hours(self.store, self.bot, "22-08")
+        at_night = datetime(2026, 12, 9, 23, 0, tzinfo=bm.IST)
+        routed = bm.route_child_message(self.bot, "bad news", 555,
+                                        now=at_night)
+        self.assertIsNone(routed["text"])
+        self.assertFalse(routed["ai"])
+
+    def test_no_banned_words_no_notice(self):
+        self.bot["banned_words"] = []
+        routed = bm.route_child_message(self.bot, "bad news", 555)
+        self.assertTrue(routed["ai"])
+
+
+class TestV1113ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: a banned-word
+    message gets only the polite notice — no user record, no counting,
+    no alert — while commands and normal messages still work."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        bm.add_bot_banned_word(self.store, self.bot, "bad")
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _route(self):
+        app = Client("t-child-v1113", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text):
+            self.from_user = TestV1113ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_banned_message_gets_only_notice(self):
+        route = await self._route()
+        msg = self._FakeChildMsg(555, "Rahul", "this is bad news")
+        await route(None, msg)
+        self.assertEqual(msg.replied, [bm.BANNED_WORD_NOTICE])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["users"], [])
+        self.assertEqual(got["msg_count"], 0)
+        self.assertEqual(got["cmd_counts"], {})
+        self.assertEqual(got["daily_msgs"]["count"], 0)
+        self.assertEqual(self.client.sent, [])  # no new-user alert
+
+    async def test_banned_command_still_works(self):
+        route = await self._route()
+        msg = self._FakeChildMsg(555, "Rahul", "/start bad")
+        await route(None, msg)
+        self.assertNotEqual(msg.replied, [bm.BANNED_WORD_NOTICE])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 1)
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+
+    async def test_normal_message_after_banned_still_works(self):
+        route = await self._route()
+        await route(None, self._FakeChildMsg(555, "Rahul", "bad word here"))
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await route(None, msg)
+        # Keyword reply (no AI key needed), user now recorded + counted.
+        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 1)
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+
+
+class TestV1113Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> AI Tone picker, Banned words manager, Users export
+    and the Bot kholo link, driven through the master harness."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v1113_buttons_and_open_link(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"aitone:{self.bot['id']}", cbs)
+        self.assertIn(f"banned:{self.bot['id']}", cbs)
+        self.assertTrue(any("AI Tone: Friendly" in t for t in labels))
+        # The open-bot button is a URL button, not a callback.
+        urls = [b.url for row in kb.inline_keyboard for b in row]
+        self.assertIn("https://t.me/testbot", urls)
+        self.assertTrue(any("Bot kholo" in t for t in labels))
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"ailang:{self.bot['id']}", cbs)
+        self.assertIn(f"quiet:{self.bot['id']}", cbs)
+        # New template is in the picker.
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:study", tpl_cbs)
+        # No username = no open-bot button at all.
+        self.bot["username"] = ""
+        kb2 = bm.manage_kb(self.bot)
+        urls2 = [b.url for row in kb2.inline_keyboard for b in row]
+        self.assertNotIn("https://t.me/testbot", urls2)
+        self.assertFalse(any(u for u in urls2 if u))
+
+    def test_manage_screen_shows_tone_and_banned_count(self):
+        bm.set_bot_ai_tone(self.store, self.bot, "formal")
+        bm.add_bot_banned_word(self.store, self.bot, "spam")
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("AI tone: Formal", text)
+        self.assertIn("Banned words: 1/10", text)
+
+    def test_users_kb_has_export_button(self):
+        cbs = [b.callback_data for row in
+               bm.bot_users_kb(self.bot).inline_keyboard for b in row]
+        self.assertIn(f"buserexp:{self.bot['id']}", cbs)
+        self.assertIn("back", cbs)
+
+    async def test_aitone_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aitone:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("AI Tone", text)
+            self.assertIn("Friendly", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("aitone_set:friendly", cbs)
+            self.assertIn("aitone_set:funny", cbs)
+            self.assertIn("aitone_set:formal", cbs)
+            q2 = await h.callback("aitone_set:funny")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_tone"], "funny")
+            # Back on the manage screen the new tone shows.
+            q3 = await h.callback("back")
+            self.assertIn("AI tone: Funny", q3.message.edited[-1][0])
+
+    async def test_aitone_picker_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback("aitone_set:funny")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_tone"], "friendly")
+
+    async def test_banned_words_flow_add_and_delete(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"banned:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Banned words", text)
+            self.assertIn("0/10", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"bannedadd:{self.bot['id']}", cbs)
+            q2 = await h.callback(f"bannedadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "banned_add")
+            self.assertIn("word bhejo", q2.message.edited[-1][0].lower())
+            msg = await h.text("SpAm")
+            self.assertTrue(any("add ho gaya" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["banned_words"],
+                ["spam"])
+            self.assertEqual(h.sess()["mode"], "idle")
+            # Delete it via the index button.
+            q3 = await h.callback(f"banned:{self.bot['id']}")
+            cbs = _kb_callbacks(q3.message.edited[-1][1])
+            self.assertIn(f"banneddel:{self.bot['id']}:0", cbs)
+            await h.callback(f"banneddel:{self.bot['id']}:0")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["banned_words"], [])
+
+    async def test_banned_add_too_long_rejected_stays_in_mode(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bannedadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "banned_add")
+            msg = await h.text("x" * (bm.MAX_BANNED_WORD_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "banned_add")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["banned_words"], [])
+
+    async def test_banned_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"bannedadd:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+            msg = await h.text("spam")
+            self.assertFalse(any("add ho gaya" in t
+                                 for t, _ in msg.replied))
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["banned_words"], [])
+
+    async def test_users_export_flow(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Amit")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botusers", bot_id=self.bot["id"])
+            q = await h.callback(f"buserexp:{self.bot['id']}")
+            self.assertEqual(len(q.message.documents), 1)
+            doc, caption = q.message.documents[0]
+            body = doc.read().decode("utf-8")
+            self.assertEqual(body.split("\n"),
+                             ["Rahul — 555", "Amit — 777"])
+            self.assertIn("2 users", caption)
+
+    async def test_users_export_empty(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botusers", bot_id=self.bot["id"])
+            q = await h.callback(f"buserexp:{self.bot['id']}")
+            self.assertEqual(q.message.documents, [])
+            self.assertIn("Abhi koi user nahi hai",
+                          q.message.edited[-1][0])
+
+    async def test_users_export_other_user_cannot(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"buserexp:{self.bot['id']}")
+            self.assertEqual(q.message.documents, [])
+            self.assertEqual(q.message.edited, [])
 
 
 if __name__ == "__main__":

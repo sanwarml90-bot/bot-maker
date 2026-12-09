@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.12 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.13 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -18,6 +18,7 @@ Run:  MASTER_BOT_TOKEN=... OPENROUTER_API_KEY=... API_ID=... API_HASH=... \
 """
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -37,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.12"
+VERSION = "1.1.13"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -68,6 +69,12 @@ MAX_FEEDBACK_LEN = 300
 MAX_USER_MESSAGE_LEN = 300
 # v1.1.12 limits: per-bot owner note (My Bots -> Note), free text.
 MAX_OWNER_NOTE_LEN = 200
+# v1.1.13 limits: per-bot banned words (My Bots -> Banned words).
+MAX_BANNED_WORDS_PER_BOT = 10
+MAX_BANNED_WORD_LEN = 30
+# v1.1.13: polite notice a child-bot user gets when their message
+# contains a banned word (whole-word, case-insensitive match).
+BANNED_WORD_NOTICE = "Ye shabd yahan allowed nahi hai 🙂"
 # v1.1.12: per-bot quiet hours (IST). "off" = no quiet window (default);
 # "22-08" = 22:00-08:00, "23-07" = 23:00-07:00. During the window the
 # child bot ignores AI-chat messages and keyword replies.
@@ -103,6 +110,19 @@ AI_LANG_INSTRUCTION = {
     "hinglish": "",
     "hindi": "Reply in Hindi (Devanagari script).",
     "english": "Reply in English.",
+}
+# v1.1.13: per-bot AI tone. Friendly = default (existing behaviour —
+# the default prompt already says friendly). Funny/Formal append a
+# tone instruction to the child bot's system prompt.
+AI_TONES = {
+    "friendly": "Friendly",
+    "funny": "Funny",
+    "formal": "Formal",
+}
+AI_TONE_INSTRUCTION = {
+    "friendly": "",
+    "funny": "Be playful and funny — use light jokes and a cheeky, humorous tone.",
+    "formal": "Be polite and formal — use respectful, professional language.",
 }
 # v1.1.7: polite fallback when a child bot's AI is switched OFF —
 # keywords/commands still work, only AI chat is skipped.
@@ -365,6 +385,14 @@ class Store:
             # Per-bot owner note (v1.1.12): short free text the owner
             # keeps for themselves, shown on the bot detail screen.
             "owner_note": "",
+            # Per-bot AI tone (v1.1.13): "friendly" (default), "funny"
+            # or "formal" — appended to the child AI system prompt.
+            "ai_tone": "friendly",
+            # Per-bot banned words (v1.1.13): [word, ...] — a
+            # non-command message containing one (whole-word,
+            # case-insensitive) gets one polite notice and no other
+            # handling. Commands are never affected.
+            "banned_words": [],
             # /feedback count (v1.1.10): how many feedbacks users
             # sent to this bot (shown on the Stats screen).
             "feedback_count": 0,
@@ -571,6 +599,21 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot["quiet_hours"] = (qh if qh in QUIET_HOURS_OPTIONS else "off")
     note = bot.get("owner_note")
     bot["owner_note"] = (note if isinstance(note, str) else "")
+    # (v1.1.13): per-bot AI tone + banned words. An unknown tone is
+    # reset to Friendly, so pre-v1.1.13 bots behave like new ones;
+    # a damaged banned_words (not a list of short strings) is reset
+    # to empty rather than crashing the route check.
+    tone = (bot.get("ai_tone") or "friendly").strip().lower()
+    bot["ai_tone"] = tone if tone in AI_TONES else "friendly"
+    banned = bot.get("banned_words")
+    if not isinstance(banned, list):
+        bot["banned_words"] = []
+    else:
+        bot["banned_words"] = [
+            w.strip().lower() for w in banned
+            if isinstance(w, str) and w.strip()
+            and len(w.strip()) <= MAX_BANNED_WORD_LEN
+        ]
     blocked = bot.get("blocked_ids")
     if not isinstance(blocked, list):
         bot["blocked_ids"] = []
@@ -959,6 +1002,26 @@ TEMPLATES = {
                 "dard": "💔 \"Dard bhi ek shayari hai, jo dil se nikalti hai —\njo seh gaya, wo hi to sach me jeeta hai.\"",
                 "mohabbat": "❤️ \"Mohabbat wo khamoshi hai jo dil sunta hai,\njo samajh gaya, wo hi to apna hota hai.\" 🙂",
                 "dosti": "🤝 \"Dosti wo daulat hai jo kabhi kam nahi hoti,\ndost ho to har raasta aasan lagta hai.\" 🙂",
+            },
+        },
+    },
+    "study": {
+        "label": "📚 Study Bot",
+        "desc": "Padhai aur exam motivation wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 📚 Main tumhara study bot hoon — padhai, exam aur motivation ke liye /tip likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 📚 Main tumhara study bot hoon — padhai, exam aur motivation ke liye /tip likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/tip — aaj ki padhai tip\n\nKeywords: padhai, study, motivation, exam, timetable", "buttons": []},
+                "/tip": {"text": "📚 Padhai tip:\n\n25 minute padho, 5 minute break lo (Pomodoro) — chhote sessions me focus zyada rehta hai. Aaj ek chapter ka ek hissa poora karo! 🙂", "buttons": []},
+            },
+            "keywords": {
+                "padhai": "📚 Padhai ka best time wahi hai jab tum shuru karte ho — abhi ek page padh lo! 🙂",
+                "study": "📚 Study tip: pehle tough topic karo, phir easy — dimaag fresh rehta hai 🙂",
+                "motivation": "💪 Yaad rakho: roz thoda-thoda padhna hi toppers ki aadat hai. Tum bhi kar sakte ho!",
+                "exam": "📝 Exam ke liye: revision > naya padhna. Purane notes dobara padho aur ek mock test lo 🙂",
+                "timetable": "⏰ Timetable tip: har din ke 3 fixed study slots banao — subah, dopahar, shaam — aur unhe nibhao 🙂",
             },
         },
     },
@@ -1802,6 +1865,38 @@ def ai_lang_instruction(bot: dict) -> str:
 
 
 # --------------------------------------------------------------------------
+# v1.1.13 — per-bot AI tone, per-bot banned words, per-bot users export,
+# per-bot share/open link. Pure helpers (no network) except the one
+# async document send, which is best-effort like the v1.1.9 new-user
+# alert. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def ai_tone_label(bot: dict) -> str:
+    """The current AI tone choice label (Friendly by default)."""
+    return AI_TONES.get(
+        (bot.get("ai_tone") or "friendly").strip().lower(), "Friendly")
+
+
+def set_bot_ai_tone(store: Store, bot: dict, tone: str) -> tuple:
+    """Set a child bot's AI reply tone (friendly/funny/formal).
+    Returns (ok, message)."""
+    tone = (tone or "").strip().lower()
+    if tone not in AI_TONES:
+        return False, "Ye tone nahi hai — Friendly, Funny ya Formal chuno."
+    bot["ai_tone"] = tone
+    store.set_bot(bot)
+    return True, f"AI tone set ho gayi ✅ ({AI_TONES[tone]})"
+
+
+def ai_tone_instruction(bot: dict) -> str:
+    """The tone instruction appended to a child bot's system prompt.
+    Friendly (default) needs none — the default prompt already says
+    friendly."""
+    tone = (bot.get("ai_tone") or "friendly").strip().lower()
+    return AI_TONE_INSTRUCTION.get(tone, "")
+
+
+# --------------------------------------------------------------------------
 # v1.1.11 — per-bot AI reply length, AI in groups, usage summary,
 # per-bot DM to one user. Pure helpers (no network) except the one
 # async sender, which is best-effort like the v1.1.9 new-user alert.
@@ -2013,10 +2108,14 @@ async def maybe_send_user_message(client, bot: dict, user_id: int,
 
 def child_ai_system_prompt(bot: dict) -> str:
     """A child bot's full system prompt: its own ai_prompt plus the
-    per-bot language instruction (v1.1.7)."""
+    per-bot language instruction (v1.1.7) and tone instruction
+    (v1.1.13)."""
     prompt = (bot.get("ai_prompt") or "").strip()
-    instr = ai_lang_instruction(bot)
-    return f"{prompt}\n{instr}".strip() if instr else prompt
+    parts = [prompt]
+    for instr in (ai_lang_instruction(bot), ai_tone_instruction(bot)):
+        if instr:
+            parts.append(instr)
+    return "\n".join(parts).strip()
 
 
 async def send_bot_broadcast(client, bot: dict, body: str) -> int:
@@ -2152,6 +2251,57 @@ def delete_bot_keyword(store: Store, bot: dict, keyword: str) -> bool:
     return False
 
 
+def add_bot_banned_word(store: Store, bot: dict, word: str) -> tuple:
+    """Add one banned word (v1.1.13). Stored lowercase; max
+    MAX_BANNED_WORDS_PER_BOT per bot, word 1–MAX_BANNED_WORD_LEN
+    chars. A duplicate in another case is rejected. Returns
+    (ok, message)."""
+    word = (word or "").strip().lower()
+    if not word:
+        return False, "Word khaali hai."
+    if len(word) > MAX_BANNED_WORD_LEN:
+        return False, (
+            f"Word bahut lamba hai ({len(word)} chars) — "
+            f"max {MAX_BANNED_WORD_LEN} chars."
+        )
+    banned = bot.setdefault("banned_words", [])
+    if word in {w.lower() for w in banned if isinstance(w, str)}:
+        return False, f"'{word}' pehle se banned hai — pehle delete karo."
+    if len(banned) >= MAX_BANNED_WORDS_PER_BOT:
+        return False, (
+            f"Max {MAX_BANNED_WORDS_PER_BOT} banned words allowed — "
+            "pehle koi delete karo."
+        )
+    banned.append(word)
+    store.set_bot(bot)
+    return True, f"Banned word '{word}' add ho gaya ✅"
+
+
+def delete_bot_banned_word(store: Store, bot: dict, word: str) -> bool:
+    """Delete one banned word (case-insensitive match). Returns False
+    when the word is not on this bot."""
+    banned = bot.get("banned_words") or []
+    for w in list(banned):
+        if isinstance(w, str) and w.lower() == (word or "").strip().lower():
+            banned.remove(w)
+            store.set_bot(bot)
+            return True
+    return False
+
+
+def find_banned_word(bot: dict, text: str):
+    """The first banned word in `text`, or None. Whole-word,
+    case-insensitive — the same matching style as keywords, so "bad"
+    does not fire inside "badminton"."""
+    lowered = (text or "").lower()
+    for word in bot.get("banned_words") or []:
+        if not isinstance(word, str) or not word:
+            continue
+        if re.search(r"\b" + re.escape(word.lower()) + r"\b", lowered):
+            return word
+    return None
+
+
 # --------------------------------------------------------------------------
 # v1.1.6 — per-bot AI model picker, scheduled messages, per-bot users.
 # Pure helpers (no network) so they are easy to test.
@@ -2207,6 +2357,20 @@ def bot_users_text(bot: dict, limit: int = 10) -> str:
             lines.append(f"• {mark}`{u}`")
     if len(users) > limit:
         lines.append(f"\n...aur {len(users) - limit} users")
+    return "\n".join(lines)
+
+
+def bot_users_export_text(bot: dict) -> str:
+    """The bot's known users as a plain-text file body (v1.1.13):
+    one user per line, "name — id". Capped at MAX_BOT_USERS (the
+    user list is already capped at that size on record)."""
+    lines = []
+    for u in (bot.get("users", []) or [])[:MAX_BOT_USERS]:
+        if isinstance(u, dict):
+            name = (u.get("name") or "—").strip() or "—"
+            lines.append(f"{name} — {u.get('id')}")
+        else:
+            lines.append(f"— — {u}")
     return "\n".join(lines)
 
 
@@ -2815,7 +2979,11 @@ def route_child_message(bot: dict, text: str, user_id: int,
     ai False) — keywords and commands still work, DM AI chat is
     unaffected. (v1.1.12) quiet hours: inside the bot's quiet window
     (IST) keyword replies AND AI chat are both ignored — commands
-    still work, and the child handler skips counting entirely."""
+    still work, and the child handler skips counting entirely.
+    (v1.1.13) banned words: a non-command message containing a banned
+    word (whole-word, case-insensitive) gets one polite notice and no
+    keyword/command/AI processing — commands are never affected, and
+    the child handler skips counting/user record/alert for it too."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -2866,6 +3034,11 @@ def route_child_message(bot: dict, text: str, user_id: int,
     # (no reply, no AI call). Commands above already answered.
     if is_quiet_hours_active(bot, now=now):
         return {"text": None, "buttons": None, "ai": False}
+    # v1.1.13: banned words — one polite notice, no keyword/AI
+    # processing. Commands above already answered, so they are
+    # never affected by a banned word.
+    if find_banned_word(bot, text):
+        return {"text": BANNED_WORD_NOTICE, "buttons": None, "ai": False}
     lowered = text.lower()
     for word, reply in (bot.get("keywords") or {}).items():
         # Whole-word match, so "hi" does not fire inside "bhi".
@@ -2974,7 +3147,7 @@ def manage_kb(bot):
     aigroups_toggle = ("👥 AI in Groups: ON ✅"
                        if is_ai_in_groups_enabled(bot)
                        else "👥 AI in Groups: OFF ⛔")
-    return InlineKeyboardMarkup([
+    rows = [
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
@@ -2990,11 +3163,22 @@ def manage_kb(bot):
         [_btn("📝 Help text", f"helptext:{bot['id']}"), _btn("🔄 Restart", f"restart:{bot['id']}")],
         [_btn(f"🌙 Quiet Hours: {quiet_hours_label(bot)}", f"quiet:{bot['id']}"),
          _btn("📝 Note", f"note:{bot['id']}")],
+        # v1.1.13: AI tone picker + banned-words manager.
+        [_btn(f"🎭 AI Tone: {ai_tone_label(bot)}", f"aitone:{bot['id']}"),
+         _btn("🚫 Banned words", f"banned:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
-        [_back_btn()],
-    ])
+    ]
+    # v1.1.13: open-bot link — a URL button (not a callback) to the
+    # bot's t.me link, shown only when the username is known (it is
+    # stored at creation from getMe). No username = no button.
+    username = (bot.get("username") or "").strip()
+    if username:
+        rows.append([InlineKeyboardButton(
+            "🤖 Bot kholo", url=f"https://t.me/{username}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def bot_users_kb(bot):
@@ -3013,6 +3197,8 @@ def bot_users_kb(bot):
         mark = "🚫 " if is_bot_user_blocked(bot, uid) else ""
         rows.append([_btn(f"{mark}{name[:25]} ({uid})",
                           f"buser:{bot['id']}:{uid}")])
+    # v1.1.13: export the bot's user list as a text file.
+    rows.append([_btn("📤 Users export karo", f"buserexp:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -3075,6 +3261,30 @@ def ailang_kb(bot):
     for key, label in AI_LANGS.items():
         mark = "✅ " if key == cur else ""
         rows.append([_btn(mark + label, f"ailang_set:{key}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def aitone_kb(bot):
+    """AI Tone screen keyboard (v1.1.13): 3 choices, current marked."""
+    cur = (bot.get("ai_tone") or "friendly").strip().lower()
+    rows = []
+    for key, label in AI_TONES.items():
+        mark = "✅ " if key == cur else ""
+        rows.append([_btn(mark + label, f"aitone_set:{key}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def banned_kb(bot):
+    """Banned words screen keyboard (v1.1.13): one delete button per
+    word (index-based, so long words stay under the 64-byte callback
+    limit), plus Add."""
+    rows = []
+    for i, word in enumerate(sorted((bot.get("banned_words") or []))):
+        rows.append([_btn(f"❌ {str(word)[:30]}",
+                          f"banneddel:{bot['id']}:{i}")])
+    rows.append([_btn("➕ Add banned word", f"bannedadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -3292,6 +3502,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "📝 Commands, 💬 Fallback, ⏱️ Cooldown, ℹ️ About, "
             "📝 Help text, 🔄 Restart, ✂️ AI Length, "
             "👥 AI in Groups, 🌙 Quiet Hours, 📝 Note, "
+            "🎭 AI Tone, 🚫 Banned words, 📤 Users export, "
+            "🤖 Bot kholo, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -3324,6 +3536,9 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI length: {ai_length_label(bot)} | "
                 f"AI in groups: {'ON ✅' if is_ai_in_groups_enabled(bot) else 'OFF ⛔'}\n"
                 f"Quiet hours: {quiet_hours_label(bot)} (IST)\n"
+                f"AI tone: {ai_tone_label(bot)} | "
+                f"Banned words: {len(bot.get('banned_words') or [])}/"
+                f"{MAX_BANNED_WORDS_PER_BOT}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Help text: {help_state}\n"
                 f"Custom commands: {len(bot.get('custom_commands') or {})}/"
@@ -3407,6 +3622,32 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 "(400 tokens, default), Long = lambe jawab (800 tokens). "
                 "Ye sirf is bot ki AI chat pe lagega.",
                 ailen_kb(bot))
+    if screen == "aitone":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"🎭 **{bot_display_name(bot)} — AI Tone**\n\n"
+                f"Abhi ki tone: {ai_tone_label(bot)}\n\n"
+                "Bot ki AI is tone me jawab degi. "
+                "Friendly = pehle jaisa (default), Funny = halke jokes "
+                "aur cheeky andaaz, Formal = polite aur professional.",
+                aitone_kb(bot))
+    if screen == "banned":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        words = bot.get("banned_words") or []
+        text = (f"🚫 **{bot['name']} — Banned words**\n\n"
+                f"{len(words)}/{MAX_BANNED_WORDS_PER_BOT} words\n\n")
+        if not words:
+            text += ("Abhi koi banned word nahi hai. Add karo — jab user "
+                     "apne message me ye word likhega (poora word, "
+                     "case-insensitive), bot sirf ek polite notice dega "
+                     "aur kuch nahi karega. Commands pe iska koi asar "
+                     "nahi hota.")
+        for word in sorted(words):
+            text += f"• `{word}`\n"
+        return text, banned_kb(bot)
     if screen == "quiet":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -3849,6 +4090,17 @@ def _register_child_handlers(client: Client, bot_id: str):
         # no alert, no reply, no AI call. Commands still work.
         if not (text or "").strip().startswith("/") \
                 and is_quiet_hours_active(bot):
+            return
+        # v1.1.13: banned words — a non-command message containing
+        # one gets ONE polite notice and nothing else: no user
+        # record, no counting, no alert, no keyword/command/AI
+        # handling. Commands are never affected.
+        if not (text or "").strip().startswith("/") \
+                and find_banned_word(bot, text):
+            try:
+                await msg.reply_text(BANNED_WORD_NOTICE)
+            except Exception:
+                pass
             return
         # v1.1.6: record the user with name (upsert, capped at 200) —
         # My Bots → Users shows this list, schedules send to it.
@@ -4860,6 +5112,38 @@ def register_master_handlers(app: Client):
                 nav.push("botusers", bot_id=data[len("busers:"):])
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.13: per-bot users export (text file) -----------
+            if data.startswith("buserexp:"):
+                bot_id = data[len("buserexp:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                users = bot.get("users", []) or []
+                if not users:
+                    await query.message.edit_text(
+                        "Abhi koi user nahi hai 🙂",
+                        reply_markup=bot_users_kb(bot),
+                    )
+                    return
+                body = bot_users_export_text(bot)
+                filename = f"{bot.get('name')}-users.txt"
+                try:
+                    await query.message.reply_document(
+                        io.BytesIO(body.encode("utf-8")),
+                        file_name=filename,
+                        caption=(
+                            f"📤 **{bot.get('name')} — Users** "
+                            f"({len(users)} users)"
+                        ),
+                    )
+                    log_event(store, bot["id"],
+                              f"users export bheja ({len(users)} users)")
+                except Exception as exc:
+                    await query.message.edit_text(
+                        f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=bot_users_kb(bot),
+                    )
+                return
             # -- v1.1.10: per-bot user block/unblock -----------------
             if data.startswith("buser:"):
                 parts = data[len("buser:"):].rsplit(":", 1)
@@ -5259,6 +5543,61 @@ def register_master_handlers(app: Client):
                                   f"AI language: {lang}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.13: per-bot AI tone picker ----------------------
+            if data.startswith("aitone:"):
+                nav.push("aitone", bot_id=data[len("aitone:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("aitone_set:"):
+                tone = data[len("aitone_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_ai_tone(store, bot, tone)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"AI tone: {tone}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.13: per-bot banned words -----------------------
+            if data.startswith("banned:"):
+                nav.push("banned", bot_id=data[len("banned:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("bannedadd:"):
+                bot_id = data[len("bannedadd:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "banned_add"
+                sess["bot_id"] = bot_id
+                await query.message.edit_text(
+                    "🚫 **Banned word add karo**\n\n"
+                    "Ek word bhejo (sirf word, koi reply nahi).\n\n"
+                    f"Jaise: `spam`\n"
+                    "Jab user apne message me ye word likhega (poora "
+                    "word, case-insensitive), bot sirf ek polite notice "
+                    "dega — na keyword reply, na AI chat, na counting. "
+                    "Commands pe iska koi asar nahi hota.\n"
+                    f"Max {MAX_BANNED_WORDS_PER_BOT} words per bot, "
+                    f"word ≤ {MAX_BANNED_WORD_LEN} chars.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("banneddel:"):
+                parts = data[len("banneddel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        words = sorted(bot.get("banned_words") or [])
+                        idx = int(parts[1])
+                        if 0 <= idx < len(words):
+                            delete_bot_banned_word(store, bot, words[idx])
+                            log_event(store, bot["id"],
+                                      f"banned word delete: {words[idx]}")
+                await show_screen(query, store, sess)
+                return
             if data.startswith("rename:"):
                 bot_id = data[len("rename:"):]
                 bot = store.get_bot(bot_id)
@@ -5594,6 +5933,35 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}\n\n🔑 **{bot['name']} — Keywords** "
                 f"({len(kws)}/{MAX_KEYWORDS_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "banned_add":
+            # v1.1.13: add one banned word (plain word, no reply).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = add_bot_banned_word(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"banned word add: {text.strip().lower()}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            words = bot.get("banned_words") or []
+            listing = "\n".join(
+                f"• `{w}`" for w in sorted(words)
+            ) or "Koi banned word nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n🚫 **{bot['name']} — Banned words** "
+                f"({len(words)}/{MAX_BANNED_WORDS_PER_BOT}):\n{listing}",
                 reply_markup=manage_kb(bot),
             )
             return
