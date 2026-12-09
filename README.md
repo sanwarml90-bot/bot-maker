@@ -1,7 +1,61 @@
-# Bot Creater v1.1.43 🤖
+# Bot Creater v1.1.44 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.44 — Nature Bot template, group goodbye, Stats AI replies line, block Confirm + Blocked users list, broadcast to one group (2026-12-10)
+
+Cycle 40 of the 30-min improvement loop.
+
+- **🌿 Nature Bot template (36th)** — New Bot picker me 36th
+  template: fixed-reply bot, AI chat OFF — Pet Bot (v1.1.43)
+  ki shape pe. Welcome text, `/nature` command jo 5 fixed
+  nature facts me se rotate karta hai (msg_count se, `/pet`
+  ke pattern pe — pehla fact wahi hai jo welcome me likha hai:
+  ped — 4 logon jitni oxygen), `/about`, aur keywords nature /
+  prakriti / ped / paudha / jungle with short Hinglish replies.
+  Kisi aur template pe switch karne se nature_facts list clear
+  ho jati hai (baaki rotation lists ki tarah). NOTE: brief ne
+  News Bot manga tha, lekin wo template pehle se hai (v1.1.6:
+  `/news`, keywords news / khabar / headline / taaza) — use
+  dobara nahi banaya; Nature Bot uska same-kind substitute hai.
+- **👋 Group goodbye** — My Bots → bot detail pe Group Welcome
+  jaisa toggle + editable text: group se member jaane pe child
+  bot goodbye text bhejta hai. Default text "👋 {name} group se
+  chala gaya — alvida! Phir milenge 🙂" — {name} / {date} /
+  {time} placeholders group welcome wale shared helper se.
+  Toggle OFF, bot ka jaana, private chat, ya quiet hours ho to
+  kuch nahi bhejta; goodbye kabhi msg stats me count nahi hota.
+  Settings copy me bhi aata hai. Backfill + export/import
+  round-trip hai.
+- **📊 Stats — "AI replies: N" (child-bot /stats)** — Owner ke
+  `/stats` text (`stats_text`) me ab AI replies ki line hai,
+  Messages count ke bagal me. Counter (`ai_replies`) aur Stats
+  screen + stats export wali line v1.1.23 se pehle se thi —
+  sirf ye ek gap bacha tha (cycle 38 ke log me noted). Sirf
+  successful AI reply count hota hai — keywords, commands,
+  fallback aur AI errors kabhi nahi.
+- **🚫 Block/Unblock Confirm + Blocked users list** — Per-bot
+  block/unblock v1.1.10 se tha (blocked_ids, user detail toggle,
+  owner kabhi block nahi hota); is cycle me do missing parts
+  add hue: Block/Unblock tap pe Confirm screen ("Haan, block /
+  unblock karo"), aur Users screen pe "🚫 Blocked users (N)"
+  button jo blocked users ki list kholta hai — har row pe
+  "Unblock karo" button (wahi Confirm step). Blocked user ko
+  sirf ek polite notice milta hai ("Is bot par aapko rok diya
+  gaya hai 🙂") — koi command, keyword ya AI reply nahi, aur
+  kuch count nahi hota. Brief me "no reply" likha tha, lekin
+  v1.1.10 ka deliberate behaviour polite notice hai — use
+  change nahi kiya. Backfill + export/import round-trip hai.
+- **📩 Broadcast — "Sirf ek group ko bhejo"** — Per-bot
+  broadcast picker me naya target: bot ke tracked groups ki
+  list se ek group chuno, broadcast sirf us group ko jayega.
+  Koi group na ho to "Is bot ka abhi koi group nahi hai 🙂"
+  notice. Preview me "Sirf ek group (-100) — 1 group ko
+  jayega", history me bhi group id ke saath. Send se pehle
+  group dobara check hota hai — group hat gaya ho to kuch
+  nahi bhejta. Purane targets (All users / Active / DM /
+  Groups) jaise ke waise hain.
 
 ## v1.1.43 — Pet Bot template, Stats Sabse active group, schedule {name}/{date}/{time}, per-user owner notes, schedules export (2026-12-09)
 

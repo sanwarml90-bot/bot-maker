@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.43"
+VERSION = "1.1.44"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -124,6 +124,9 @@ AI_CREATIVITY_LABELS = {"low": "Low", "balanced": "Balanced",
 # -> Rules / Group Welcome), both max 300 chars like /about.
 MAX_RULES_LEN = 300
 MAX_GROUP_WELCOME_LEN = 300
+# v1.1.44: max length for the per-bot group goodbye text — same
+# 300 chars as the group welcome, same placeholder style.
+MAX_GROUP_GOODBYE_LEN = 300
 # v1.1.14: default group rules — the same text the Welcome template
 # has always served for /rules, so existing Welcome bots behave
 # exactly as before while every other bot gains /rules too.
@@ -139,6 +142,12 @@ DEFAULT_RULES_TEXT = (
 DEFAULT_GROUP_WELCOME_TEXT = (
     "Welcome {name}! 🎉 Group me swagat hai — "
     "rules ke liye /rules likho 🙂"
+)
+# v1.1.44: default group goodbye (used when Group Goodbye is ON
+# but no custom text is set). {name} is replaced by the leaving
+# member's first name, like the group welcome text.
+DEFAULT_GROUP_GOODBYE_TEXT = (
+    "👋 {name} group se chala gaya — alvida! Phir milenge 🙂"
 )
 # v1.1.16: fixed dice faces for the Game Bot template — /dice
 # rotates through these (by message count), like /joke rotates
@@ -467,6 +476,24 @@ PET_FACTS = [
     "🐘 Haathi apne pairon se zameen ke halke kampan mehsus kar sakta hai — kilometres door se bhi! 👣",
     "🐬 Dolphin apna naam rakhti hai — har dolphin ki ek khaas seeti hoti hai jisse use bulaya jata hai! 🌊",
     "🦉 Ullu apna sir 270 degree tak ghuma sakta hai — isiliye use raat ka raja kehte hain! 🌙",
+]
+# v1.1.44: fixed nature facts for the Nature Bot template — /nature
+# rotates through these (by message count), like /pet rotates
+# through PET_FACTS. NATURE_FACTS[0] is the same fact the welcome
+# text mentions (ped — 4 logon jitni oxygen), so the first /nature
+# matches the greeting. NOTE: this is the SUBSTITUTE for the
+# briefed News Bot template — the News Bot ALREADY EXISTS (v1.1.6:
+# "news" key, /news command, keywords news / khabar / headline /
+# taaza, pinned by tests), so it was NOT rebuilt; this Nature Bot
+# is the same-kind replacement (new command /nature, new keywords
+# nature / prakriti / ped / paudha / jungle — no earlier template
+# covers nature facts).
+NATURE_FACTS = [
+    "🌳 Ped ek din me utni oxygen deta hai jitni 4 logon ko chahiye hoti hai — ped lagao, saans bachao! 🌿",
+    "🌸 Phool sirf khubsurti ke liye nahi khilte — woh madhumakhiyon ko bula kar prakriti ka kaam karte hain! 🐝",
+    "🌧️ Baarish ki khushboo ka naam hai Petrichor — sookhi mitti par pehli boond girte hi ye mehak uthti hai! 💧",
+    "🦋 Titli ke pankhon par rang nahi hota — chhote-chhote kanon se roshni aise murti hai ki rang dikhta hai! ✨",
+    "🌊 Samundar duniya ki aadhi se zyada oxygen banata hai — pedon se bhi zyada! 🐠",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -849,6 +876,12 @@ class Store:
             # normal welcome. {name} is the member's first name.
             "group_welcome_enabled": False,
             "group_welcome_text": None,
+            # Group goodbye (v1.1.44): OFF by default — when ON, a
+            # member leaving a group gets group_goodbye_text
+            # (None = DEFAULT_GROUP_GOODBYE_TEXT). {name} is the
+            # leaving member's first name. Mirrors group welcome.
+            "group_goodbye_enabled": False,
+            "group_goodbye_text": None,
             # Fixed jokes (v1.1.14): the Joke template's list — /joke
             # rotates through these. [] for every other bot.
             "jokes": [],
@@ -1185,6 +1218,10 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot.setdefault("rules_text", None)
     bot.setdefault("group_welcome_enabled", False)
     bot.setdefault("group_welcome_text", None)
+    # (v1.1.44): group goodbye (toggle + text) — pre-v1.1.44 bots
+    # read as OFF with the default goodbye text.
+    bot.setdefault("group_goodbye_enabled", False)
+    bot.setdefault("group_goodbye_text", None)
     new_users = bot.get("daily_new_users")
     if (not isinstance(new_users, dict)
             or not isinstance(new_users.get("date"), str)
@@ -1658,6 +1695,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["pet_facts"] = [f for f in pfacts
                             if isinstance(f, str) and f.strip()]
+    # (v1.1.44): fixed nature-fact list for the Nature Bot
+    # template. A damaged nature_facts is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.44 bots behave like
+    # new ones (their fixed /nature text still answers, the
+    # rotation just has no list to rotate).
+    nfacts = bot.get("nature_facts")
+    if not isinstance(nfacts, list):
+        bot["nature_facts"] = []
+    else:
+        bot["nature_facts"] = [f for f in nfacts
+                               if isinstance(f, str) and f.strip()]
     # (v1.1.43): per-group message counts — bot["per_group_msgs"]
     # is {"<chat_id>": count} for GROUP messages only (the
     # "Sabse active group" stat). NOTE: bot["group_msgs"] is
@@ -1982,29 +2030,44 @@ BROADCAST_TARGETS = {
 
 
 # Per-bot broadcast target labels (v1.1.17 "all"/"active",
-# v1.1.27 "dm"/"groups") — one place for the picker, the preview
-# and the history entry, so they can never drift apart.
+# v1.1.27 "dm"/"groups", v1.1.44 "one_group") — one place for
+# the picker, the preview and the history entry, so they can
+# never drift apart.
 BBC_TARGET_LABELS = {
     "all": "All users",
     "active": "Active users (last 7 days)",
     "dm": "DM only",
     "groups": "Groups only",
+    "one_group": "Sirf ek group",
 }
 
 
-def bot_broadcast_recipients(bot: dict, target: str = "all") -> list:
+def bot_broadcast_recipients(bot: dict, target: str = "all",
+                             group_id=None) -> list:
     """Recipient ids for a per-bot broadcast target (v1.1.17/27):
     "all" = every known user, "active" = users seen in the last 7
     days, "dm" = known users only (positive ids — group chats are
     negative, so they never sneak in), "groups" = the bot's known
     group chats (bot["groups"], recorded on counted group
-    messages). Unknown target falls back to "all". Pure."""
+    messages). (v1.1.44) "one_group" = just the one tracked group
+    given by group_id — any other group_id (unknown, not tracked,
+    damaged) reads as no recipients, never "all". Unknown target
+    falls back to "all". Pure."""
     if target == "active":
         return bot_active_user_ids(bot)
     if target == "dm":
         return [uid for uid in bot_user_ids(bot) if uid > 0]
     if target == "groups":
         return bot_group_ids(bot)
+    if target == "one_group":
+        # (v1.1.44) Only the one picked group — and only when it
+        # is actually tracked by this bot. Anything else reads as
+        # no recipients (the caller shows the polite line).
+        try:
+            gid = int(group_id)
+        except (TypeError, ValueError):
+            return []
+        return [gid] if gid in bot_group_ids(bot) else []
     return bot_user_ids(bot)
 
 
@@ -2903,6 +2966,37 @@ TEMPLATES = {
             "pet_facts": PET_FACTS,
         },
     },
+    # (v1.1.44) Nature Bot — 36th template, same fixed-reply shape
+    # as the Pet Bot (v1.1.43): AI chat OFF, one fixed /nature
+    # text, /about, nature keywords. /nature rotates through the
+    # fixed NATURE_FACTS list by msg_count (see
+    # route_child_message), so NATURE_FACTS[0] is the /nature
+    # command text AND the fact the welcome mentions (ped — 4
+    # logon jitni oxygen). SUBSTITUTE for the briefed News Bot:
+    # that template already exists (v1.1.6, "news" key) and was
+    # NOT rebuilt — see the NATURE_FACTS note above.
+    "nature": {
+        "label": "🌿 Nature Bot",
+        "desc": "Prakriti ke mazedaar facts",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🌿 Main tumhara Nature bot hoon — ped, phool, baarish, titli, samundar — prakriti ke mazedaar facts yahin milege! Pehla fact: 🌳 Ped ek din me utni oxygen deta hai jitni 4 logon ko chahiye hoti hai — ped lagao, saans bachao! 🌿 Agla fact chahiye to /nature likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🌿 Main tumhara Nature bot hoon — ped, phool, baarish, titli, samundar — prakriti ke mazedaar facts yahin milege! Pehla fact: 🌳 Ped ek din me utni oxygen deta hai jitni 4 logon ko chahiye hoti hai — ped lagao, saans bachao! 🌿 Agla fact chahiye to /nature likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/nature — prakriti ka fact\n/about — bot ke baare me\n\nKeywords: nature, prakriti, ped, paudha, jungle", "buttons": []},
+                "/nature": {"text": NATURE_FACTS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Prakriti ke mazedaar facts yahin milege!", "buttons": []},
+            },
+            "keywords": {
+                "nature": "🌿 Nature ki baat hai? /nature likho — prakriti ka mazedaar fact milega!",
+                "prakriti": "🌿 Prakriti ke baare me jaanna hai? /nature likho — mazedaar fact milega!",
+                "ped": "🌳 Ped ek din me 4 logon jitni oxygen deta hai! /nature likho — aur facts milege!",
+                "paudha": "🌱 Paudha lagana sabse achha kaam hai! /nature likho — aur facts milege!",
+                "jungle": "🌲 Jungle prakriti ka ghar hai! /nature likho — mazedaar fact milega!",
+            },
+            "nature_facts": NATURE_FACTS,
+        },
+    },
 }
 
 
@@ -3005,6 +3099,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /pet never rotates on a bot
     # that was re-templated away from Pet Bot.
     bot["pet_facts"] = list(patch.get("pet_facts", []))
+    # v1.1.44: same for the Nature template's fixed fact list — any
+    # other template clears it, so /nature never rotates on a bot
+    # that was re-templated away from Nature Bot.
+    bot["nature_facts"] = list(patch.get("nature_facts", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3788,6 +3886,14 @@ def stats_text(bot: dict) -> str:
         f"📊 {bot.get('name')} stats\n"
         f"Users: {len(bot.get('users', []))}\n"
         f"Messages: {bot.get('msg_count', 0)}\n"
+        # (v1.1.44) AI replies — the same ai_replies_total the
+        # Stats screen (bot_detail_stats_text) and the stats
+        # export already showed since v1.1.23; this closes the
+        # known gap the cycle-38 log recorded (stats_text had no
+        # "AI replies" line). Counted only on a successful AI
+        # reply actually sent (record_ai_reply_count) — keywords,
+        # commands, fallbacks and AI errors never count.
+        f"AI replies: {ai_replies_total(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
         f"Status: {'ON' if bot.get('on') else 'OFF'}"
@@ -4030,6 +4136,77 @@ def group_welcome_reply(bot: dict, is_group: bool, member_is_bot: bool,
     if is_quiet_hours_active(bot, now=now):
         return None
     return fill_placeholders(group_welcome_text(bot), name=name,
+                             now=now)
+
+
+# --------------------------------------------------------------------------
+# v1.1.44 — per-bot group goodbye (mirrors the v1.1.14 group
+# welcome): an ON/OFF toggle + editable text on the bot detail
+# screen. When a member leaves a group the bot is in, the child
+# bot sends the goodbye text. {name} is the leaving member's
+# first name; {date} / {time} work too (same shared helper).
+# Toggle OFF, not a group chat, a bot leaving, or quiet hours =
+# nothing sent. Never counts toward msg stats.
+# --------------------------------------------------------------------------
+
+def is_group_goodbye_enabled(bot: dict) -> bool:
+    """True when the owner switched this bot's group goodbye ON.
+    Bots created before v1.1.44 have no field — they read as OFF."""
+    return bot.get("group_goodbye_enabled", False) is True
+
+
+def set_group_goodbye_enabled(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's group goodbye on/off and save. OFF
+    means a leaving member gets nothing; the custom goodbye text
+    stays saved."""
+    bot["group_goodbye_enabled"] = bool(on)
+    store.set_bot(bot)
+
+
+def set_bot_group_goodbye_text(store: Store, bot: dict,
+                               text: str) -> tuple:
+    """Set a bot's group goodbye text (max MAX_GROUP_GOODBYE_LEN
+    chars). Empty text resets to the default group goodbye.
+    Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        bot["group_goodbye_text"] = None
+        store.set_bot(bot)
+        return True, "Group goodbye reset ho gaya ✅ (default text use hoga)"
+    if len(text) > MAX_GROUP_GOODBYE_LEN:
+        return False, (
+            f"Group goodbye bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_GROUP_GOODBYE_LEN} chars."
+        )
+    bot["group_goodbye_text"] = text
+    store.set_bot(bot)
+    return True, "Group goodbye set ho gaya ✅"
+
+
+def group_goodbye_text(bot: dict) -> str:
+    """The group goodbye text for a child bot: the owner's custom
+    text when set, else the default group goodbye. {name} is left
+    in place — the caller replaces it with the member's name."""
+    return ((bot.get("group_goodbye_text") or "").strip()
+            or DEFAULT_GROUP_GOODBYE_TEXT)
+
+
+def group_goodbye_reply(bot: dict, is_group: bool, member_is_bot: bool,
+                        name: str = "", now=None):
+    """The group-goodbye reply for one leaving member, or None
+    when nothing should be sent: group goodbye OFF, not a group
+    chat, the leaving member is a bot (incl. this bot itself), or
+    quiet hours are active. {name} is replaced by the member's
+    first name; (v1.1.27-style) {date} and {time} are replaced by
+    the current IST date/time too — all through fill_placeholders.
+    Pure — the caller sends it. Never counts toward msg stats."""
+    if not is_group_goodbye_enabled(bot):
+        return None
+    if not is_group or member_is_bot:
+        return None
+    if is_quiet_hours_active(bot, now=now):
+        return None
+    return fill_placeholders(group_goodbye_text(bot), name=name,
                              now=now)
 
 
@@ -6006,7 +6183,56 @@ def bot_users_text(bot: dict, limit: int = 10) -> str:
             lines.append(f"• {mark}`{u}`")
     if len(users) > limit:
         lines.append(f"\n...aur {len(users) - limit} users")
+    # v1.1.44: blocked count at a glance (the rows already carry
+    # 🚫 marks) — the full list lives on the Blocked users screen.
+    blocked_n = len([u for u in (bot.get("blocked_ids") or [])
+                     if isinstance(u, int)])
+    if blocked_n:
+        lines.append(f"\n🚫 Blocked users: {blocked_n}")
     return "\n".join(lines)
+
+
+def _bot_user_display_name(bot: dict, user_id: int) -> str:
+    """One user's stored name for a list row, "—" when unknown
+    (v1.1.44 — shared by the blocked-users list + keyboard)."""
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and u.get("id") == user_id:
+            return (u.get("name") or "—").strip() or "—"
+    return "—"
+
+
+def blocked_users_text(bot: dict) -> str:
+    """Blocked-users list for My Bots → Users → Blocked users
+    (v1.1.44): every blocked user with name + id, most recently
+    blocked first (blocked_ids keeps block order). Empty state
+    when nobody is blocked."""
+    blocked = [u for u in (bot.get("blocked_ids") or [])
+               if isinstance(u, int)]
+    lines = [
+        f"🚫 **{bot.get('name')} — Blocked users**\n",
+        f"Total blocked: {len(blocked)}\n",
+    ]
+    if not blocked:
+        lines.append("Koi blocked user nahi hai 🙂")
+        return "\n".join(lines)
+    for uid in reversed(blocked):
+        lines.append(f"• {_bot_user_display_name(bot, uid)} — `{uid}`")
+    return "\n".join(lines)
+
+
+def blocked_users_kb(bot):
+    """Blocked users screen keyboard (v1.1.44): one Unblock button
+    per blocked user — each opens the same Block/Unblock confirm
+    as the user detail screen — plus Back."""
+    rows = []
+    blocked = [u for u in (bot.get("blocked_ids") or [])
+               if isinstance(u, int)]
+    for uid in reversed(blocked):
+        rows.append([_btn(
+            f"✅ {_bot_user_display_name(bot, uid)[:25]} unblock karo",
+            f"bublock:{bot['id']}:{uid}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def bot_groups_kb(bot):
@@ -8847,6 +9073,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(facts)
                 return {"text": facts[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/nature":
+            # v1.1.44: Nature Bot's /nature rotates through the
+            # bot's fixed nature-fact list (by message count —
+            # every /nature is a message, so consecutive /natures
+            # differ). A bot with no fact list falls through to
+            # its /nature command text.
+            facts = [f for f in (bot.get("nature_facts") or [])
+                     if isinstance(f, str) and f.strip()]
+            if facts:
+                idx = bot.get("msg_count", 0) % len(facts)
+                return {"text": facts[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -9603,6 +9841,7 @@ def active_users_7d_count(bot: dict, now=None) -> int:
 CLONE_SETTINGS_FIELDS = (
     "welcome", "welcome_enabled", "welcome_buttons",
     "group_welcome_enabled", "group_welcome_text",
+    "group_goodbye_enabled", "group_goodbye_text",
     "keywords", "keyword_hits", "custom_commands",
     "ai_enabled", "ai_model", "ai_lang", "ai_tone",
     "ai_max_tokens", "ai_creativity", "ai_system_prompt",
@@ -9764,6 +10003,10 @@ def manage_kb(bot):
     gwelcome_toggle = ("👋 Group Welcome: ON ✅"
                        if is_group_welcome_enabled(bot)
                        else "👋 Group Welcome: OFF ⛔")
+    # v1.1.44: group goodbye toggle shows its state (same style).
+    gbye_toggle = ("👋 Group Goodbye: ON ✅"
+                   if is_group_goodbye_enabled(bot)
+                   else "👋 Group Goodbye: OFF ⛔")
     rows = [
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
@@ -9820,6 +10063,9 @@ def manage_kb(bot):
         # v1.1.14: group welcome toggle + text editor, rules editor.
         [_btn(gwelcome_toggle, f"gwelcome:{bot['id']}"),
          _btn("👋 Group welcome text", f"gwtext:{bot['id']}")],
+        # v1.1.44: group goodbye toggle + text editor (same shape).
+        [_btn(gbye_toggle, f"gbye:{bot['id']}"),
+         _btn("👋 Group goodbye text", f"gbyetext:{bot['id']}")],
         [_btn("📜 Rules", f"rules:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
@@ -9859,6 +10105,13 @@ def bot_users_kb(bot):
         mark = "🚫 " if is_bot_user_blocked(bot, uid) else ""
         rows.append([_btn(f"{mark}{name[:25]} ({uid})",
                           f"buser:{bot['id']}:{uid}")])
+    # v1.1.44: the blocked-users list (only when someone is
+    # blocked — the button count is the blocked count).
+    blocked_n = len([u for u in (bot.get("blocked_ids") or [])
+                     if isinstance(u, int)])
+    if blocked_n:
+        rows.append([_btn(f"🚫 Blocked users ({blocked_n})",
+                          f"bblocked:{bot['id']}")])
     # v1.1.13: export the bot's user list as a text file.
     rows.append([_btn("📤 Users export karo", f"buserexp:{bot['id']}")])
     # v1.1.42: search this bot's users by name or id.
@@ -10423,7 +10676,9 @@ def bbc_target_kb(bot):
     """Per-bot broadcast target choice (v1.1.17): All users, or only
     users active in the last 7 days — each with its live count.
     (v1.1.27) DM only (known users, positive ids) and Groups only
-    (the bot's known group chats) join the picker."""
+    (the bot's known group chats) join the picker. (v1.1.44)
+    "Sirf ek group" joins too — the group is picked on the next
+    screen (the button goes to bbc_grouppick:, not bbc_target:)."""
     all_n = len(bot_user_ids(bot))
     active_n = len(bot_active_user_ids(bot))
     dm_n = len(bot_broadcast_recipients(bot, "dm"))
@@ -10437,8 +10692,39 @@ def bbc_target_kb(bot):
               f"bbc_target:{bot['id']}:dm")],
         [_btn(f"👥 Groups only ({groups_n})",
               f"bbc_target:{bot['id']}:groups")],
+        # (v1.1.44) Sirf ek group — the group is picked on the
+        # next screen (bbc_grouppick:), not here.
+        [_btn("🎯 Sirf ek group ko bhejo",
+              f"bbc_grouppick:{bot['id']}")],
         [_back_btn()],
     ])
+
+
+def bbc_group_pick_kb(bot):
+    """One-group broadcast picker keyboard (v1.1.44): one button
+    per tracked group (newest first), plus Back."""
+    rows = []
+    for gid in reversed(bot_group_ids(bot)):
+        rows.append([_btn(f"👥 Group {gid}",
+                          f"bbc_group:{bot['id']}:{gid}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def bbc_group_pick_screen(bot):
+    """The one-group broadcast picker (v1.1.44): text + keyboard
+    for choosing ONE tracked group, or the polite no-groups
+    notice (with the manage keyboard) when there is none.
+    Shared by the bbc_grouppick: button and the bbc_target:
+    one_group redirect, so they can never drift apart."""
+    if not bot_group_ids(bot):
+        return ("📣 Is bot ka abhi koi group nahi hai 🙂 — "
+                "broadcast karne ke liye pehle bot ko kisi "
+                "group me add karo.", manage_kb(bot))
+    return (f"📣 **{bot_display_name(bot)}** — Broadcast\n\n"
+            "Kis group ko bhejna hai?\n\n"
+            f"{bot_broadcast_history_text(bot)}",
+            bbc_group_pick_kb(bot))
 
 
 def _model_label(provider: str, model_id: str) -> str:
@@ -10569,6 +10855,7 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI prompt: {bot_ai_system_prompt_state(bot)}\n"
                 f"Group welcome: {'ON ✅' if is_group_welcome_enabled(bot) else 'OFF ⛔'} | "
                 f"Rules: {'Set ✅' if (bot.get('rules_text') or '').strip() else 'Default'}\n"
+                f"Group goodbye: {'ON ✅' if is_group_goodbye_enabled(bot) else 'OFF ⛔'}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Help text: {help_state}\n"
                 f"Custom commands: {len(bot.get('custom_commands') or {})}/"
@@ -10725,6 +11012,13 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
         # v1.1.10: tap a user to open their block/unblock screen.
         return bot_users_text(bot), bot_users_kb(bot)
+    if screen == "botblocked":
+        # v1.1.44: blocked-users list — each row unblocks (with
+        # the same confirm as the user detail screen).
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return blocked_users_text(bot), blocked_users_kb(bot)
     if screen == "botgroups":
         # v1.1.28: read-only list of the groups this bot is in —
         # count + each group id, newest first. (v1.1.40) Clear-all
@@ -10800,6 +11094,35 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 InlineKeyboardMarkup([
                     [_btn("🗑️ Haan, hatao",
                           f"buserdel_yes:{kw.get('bot_id', '')}:{uid}")],
+                    [_back_btn()],
+                ]))
+    if screen == "botuserblock_confirm":
+        # v1.1.44: confirm before blocking / unblocking one user
+        # (same shape as botuserdel_confirm above).
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        uid = kw.get("user_id")
+        try:
+            uid = int(uid)
+        except (TypeError, ValueError):
+            return "User nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        if uid == bot.get("owner_id"):
+            return ("Bot ke owner ko block nahi kar sakte 🙂",
+                    InlineKeyboardMarkup([[_back_btn()]]))
+        name = _bot_user_display_name(bot, uid)
+        blocked = is_bot_user_blocked(bot, uid)
+        verb = "unblock" if blocked else "block"
+        emoji = "✅" if blocked else "🚫"
+        return (f"{emoji} **{name}** (`{uid}`) ko {verb} kar dun?\n\n"
+                + ("Unblock karne pe user ko bot ke saare replies "
+                   "wapas milne lagenge."
+                   if blocked else
+                   "Block karne pe user ko sirf ek polite notice "
+                   "milega — koi command, keyword ya AI reply nahi."),
+                InlineKeyboardMarkup([
+                    [_btn(f"{emoji} Haan, {verb} karo",
+                          f"buserblock_yes:{kw.get('bot_id', '')}:{uid}")],
                     [_back_btn()],
                 ]))
     if screen == "restart_confirm":
@@ -11370,6 +11693,8 @@ def get_session(user_id: int) -> dict:
             "pending_bbc": None,  # v1.1.7: per-bot broadcast text
             "bbc_target": "all",  # v1.1.17: per-bot broadcast target
                                   # (all/active) for the pending broadcast
+            "bbc_group": None,  # v1.1.44: the picked group for the
+                                # "one_group" broadcast target
             "pending_busermsg": None,  # v1.1.11: DM text for one user
             "busermsg_uid": None,  # v1.1.11: target user id for the DM
             "pending_fbans": None,  # v1.1.36: feedback-reply text
@@ -11531,6 +11856,28 @@ def _register_child_handlers(client: Client, bot_id: str):
                 )
             except Exception:
                 pass
+
+    @client.on_message(filters.left_chat_member)
+    async def _goodbye(_c, msg: Message):
+        # v1.1.44: group goodbye — mirrors _welcome above, but
+        # there is no fallback: when Group Goodbye is OFF the
+        # leaving member gets nothing at all. group_goodbye_reply
+        # already refuses bots, non-group chats and quiet hours;
+        # this handler never counts anything.
+        bot = store.get_bot(bot_id)
+        if not bot or not bot.get("on"):
+            return
+        member = getattr(msg, "left_chat_member", None)
+        if member is None or member.is_bot:
+            return
+        gb = group_goodbye_reply(bot, _msg_is_group(msg), False,
+                                 member.first_name or "dost")
+        if gb is None:
+            return
+        try:
+            await msg.reply_text(gb)
+        except Exception:
+            pass
 
     @client.on_callback_query()
     async def _quick_buttons(_c, query: CallbackQuery):
@@ -13834,6 +14181,19 @@ def register_master_handlers(app: Client):
                 if len(parts) == 2 and parts[1].lstrip("-").isdigit():
                     bot = store.get_bot(parts[0])
                     uid = int(parts[1])
+                    # v1.1.44: Block/Unblock now asks first — the
+                    # toggle itself runs on buserblock_yes: below.
+                    if bot and bot["owner_id"] == user_id \
+                            and uid != bot.get("owner_id"):
+                        nav.push("botuserblock_confirm", bot_id=parts[0],
+                                 user_id=uid)
+                        await show_screen(query, store, sess)
+                return
+            if data.startswith("buserblock_yes:"):
+                parts = data[len("buserblock_yes:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
                     if bot and bot["owner_id"] == user_id:
                         blocked = is_bot_user_blocked(bot, uid)
                         if set_bot_user_blocked(store, bot, uid,
@@ -13843,7 +14203,32 @@ def register_master_handlers(app: Client):
                                 "user "
                                 + ("block" if not blocked else "unblock")
                                 + f": {uid}")
-                await show_screen(query, store, sess)
+                    # Back to the screen the confirm came from
+                    # (user detail or Blocked users list).
+                    nav.back()
+                    await show_screen(query, store, sess)
+                return
+            # -- v1.1.44: blocked-users list + unblock from it -----
+            if data.startswith("bblocked:"):
+                bot_id = data[len("bblocked:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    nav.push("botblocked", bot_id=bot_id)
+                    await show_screen(query, store, sess)
+                return
+            if data.startswith("bublock:"):
+                parts = data[len("bublock:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    # Only a currently-blocked user gets the confirm
+                    # (a tap after an unblock elsewhere does nothing).
+                    if bot and bot["owner_id"] == user_id \
+                            and uid != bot.get("owner_id") \
+                            and is_bot_user_blocked(bot, uid):
+                        nav.push("botuserblock_confirm", bot_id=parts[0],
+                                 user_id=uid)
+                        await show_screen(query, store, sess)
                 return
             # -- v1.1.16: per-bot remove user (confirm screen) -----
             if data.startswith("buserdel:"):
@@ -14587,6 +14972,58 @@ def register_master_handlers(app: Client):
                 sess["bot_id"] = None
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.44: group goodbye toggle + text editor -------
+            if data.startswith("gbye:"):
+                bot_id = data[len("gbye:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_group_goodbye_enabled(
+                        store, bot, not is_group_goodbye_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Group goodbye "
+                        + ("ON" if is_group_goodbye_enabled(bot)
+                           else "OFF") + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("gbyetext:"):
+                bot_id = data[len("gbyetext:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "gbyetext"
+                sess["bot_id"] = bot_id
+                current = group_goodbye_text(bot)
+                custom = bool((bot.get("group_goodbye_text") or "").strip())
+                await query.message.edit_text(
+                    f"👋 **{bot['name']}** — Group goodbye text\n\n"
+                    f"Abhi ka group goodbye "
+                    f"({'custom' if custom else 'default'}):\n"
+                    f"{current}\n\n"
+                    f"Naya group goodbye bhejo "
+                    f"(max {MAX_GROUP_GOODBYE_LEN} chars). "
+                    "{name} likho to jaane wale member ka naam, {date} se "
+                    "aaj ki date aur {time} se time (IST) aa jayega. "
+                    "Ye sirf group se member ke jaane pe bhejta "
+                    "hai — Group Goodbye ON hona chahiye.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("↩️ Default wapas lao",
+                              f"gbyetext_reset:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("gbyetext_reset:"):
+                bot_id = data[len("gbyetext_reset:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_group_goodbye_text(store, bot, "")
+                    log_event(store, bot["id"],
+                              "group goodbye reset (default)")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.10: per-bot restart ---------------------------
             if data.startswith("restart:"):
                 nav.push("restart_confirm",
@@ -14989,6 +15426,13 @@ def register_master_handlers(app: Client):
                     return
                 if target not in BBC_TARGET_LABELS:
                     target = "all"
+                # (v1.1.44) "Sirf ek group" needs a group picked
+                # first — same picker as the bbc_grouppick: button
+                # (a crafted bbc_target:one_group lands here too).
+                if target == "one_group":
+                    text, kb = bbc_group_pick_screen(bot)
+                    await query.message.edit_text(text, reply_markup=kb)
+                    return
                 recipients = bot_broadcast_recipients(bot, target)
                 if not recipients:
                     await query.message.edit_text(
@@ -14999,12 +15443,52 @@ def register_master_handlers(app: Client):
                 sess["mode"] = "bbc_add"
                 sess["bot_id"] = bot_id
                 sess["bbc_target"] = target
+                sess["bbc_group"] = None  # (v1.1.44) stale pick never leaks
                 label = BBC_TARGET_LABELS[target]
                 # (v1.1.27) Groups get "groups" here, users "users".
                 unit = "groups" if target == "groups" else "users"
                 await query.message.edit_text(
                     f"📣 **{bot_display_name(bot)}** — Broadcast ({label})\n\n"
                     f"{len(recipients)} {unit} ko jayega.\n"
+                    f"Jo message bhejna hai, wo likho "
+                    f"(max {MAX_BOT_BROADCAST_LEN} chars):\n\n"
+                    f"{bot_broadcast_history_text(bot)}",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            # -- v1.1.44: broadcast to ONE group ---------------------
+            if data.startswith("bbc_grouppick:"):
+                bot_id = data[len("bbc_grouppick:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                text, kb = bbc_group_pick_screen(bot)
+                await query.message.edit_text(text, reply_markup=kb)
+                return
+            if data.startswith("bbc_group:"):
+                rest = data[len("bbc_group:"):]
+                bot_id, _, gid = rest.rpartition(":")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                try:
+                    gid = int(gid)
+                except (TypeError, ValueError):
+                    return
+                if gid not in bot_group_ids(bot):
+                    await query.message.edit_text(
+                        "📣 Ye group ab is bot me nahi hai 🙂",
+                        reply_markup=manage_kb(bot),
+                    )
+                    return
+                sess["mode"] = "bbc_add"
+                sess["bot_id"] = bot_id
+                sess["bbc_target"] = "one_group"
+                sess["bbc_group"] = gid
+                await query.message.edit_text(
+                    f"📣 **{bot_display_name(bot)}** — Broadcast "
+                    f"(Sirf ek group)\n\n"
+                    f"1 group (`{gid}`) ko jayega.\n"
                     f"Jo message bhejna hai, wo likho "
                     f"(max {MAX_BOT_BROADCAST_LEN} chars):\n\n"
                     f"{bot_broadcast_history_text(bot)}",
@@ -15026,35 +15510,42 @@ def register_master_handlers(app: Client):
                 # v1.1.17: send only to the chosen target set.
                 # (v1.1.27) The history entry records the target
                 # label too, so the owner can see what went where.
+                # (v1.1.44) one_group sends only to the picked
+                # group (sess["bbc_group"]) — re-checked here, so
+                # a group that vanished mid-flow sends nothing.
                 target = sess.get("bbc_target") or "all"
-                recipients = bot_broadcast_recipients(bot, target)
+                recipients = bot_broadcast_recipients(
+                    bot, target, group_id=sess.get("bbc_group"))
                 sent = await send_bot_broadcast(
                     _c, bot, body, recipients=recipients)
                 # v1.1.16: record it in this bot's broadcast history.
-                record_bot_broadcast(
-                    bot, sent,
-                    target=BBC_TARGET_LABELS.get(target, "All users"))
+                label = BBC_TARGET_LABELS.get(target, "All users")
+                if target == "one_group" and sess.get("bbc_group"):
+                    label = f"Sirf ek group ({sess['bbc_group']})"
+                record_bot_broadcast(bot, sent, target=label)
                 store.set_bot(bot)
                 sess["pending_bbc"] = None
                 sess["bbc_target"] = "all"
+                sess["bbc_group"] = None
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
+                unit = ("group" if target == "one_group"
+                        else "groups" if target == "groups" else "users")
                 log_event(
                     store, bot["id"],
                     f"broadcast: {sent}/{len(recipients)} "
-                    f"{'groups' if target == 'groups' else 'users'} "
-                    "ko bheja")
+                    f"{unit} ko bheja")
                 await query.message.edit_text(
                     f"📣 Broadcast ho gaya — "
                     f"{sent}/{len(recipients)} "
-                    f"{'groups' if target == 'groups' else 'users'} "
-                    "ko bheja.",
+                    f"{unit} ko bheja.",
                     reply_markup=manage_kb(bot),
                 )
                 return
             if data == "bbc_cancel":
                 sess["pending_bbc"] = None
                 sess["bbc_target"] = "all"
+                sess["bbc_group"] = None
                 sess["mode"] = "idle"
                 await show_screen(query, store, sess)
                 return
@@ -15336,7 +15827,8 @@ def register_master_handlers(app: Client):
             # v1.1.17: preview shows the chosen target + count; an
             # empty target set sends nothing.
             target = sess.get("bbc_target") or "all"
-            recipients = bot_broadcast_recipients(bot, target)
+            recipients = bot_broadcast_recipients(
+                bot, target, group_id=sess.get("bbc_group"))
             if not recipients:
                 await msg.reply_text(
                     "📣 Koi user nahi hai 🙂",
@@ -15345,12 +15837,17 @@ def register_master_handlers(app: Client):
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
                 sess["bbc_target"] = "all"
+                sess["bbc_group"] = None
                 return
             label = BBC_TARGET_LABELS.get(target, "All users")
+            if target == "one_group" and sess.get("bbc_group"):
+                label = f"Sirf ek group ({sess['bbc_group']})"
             sess["pending_bbc"] = text
             sess["mode"] = "idle"
             # (v1.1.27) Groups get "groups" here, users "users".
-            unit = "groups" if target == "groups" else "users"
+            # (v1.1.44) One group gets "group" (singular).
+            unit = ("group" if target == "one_group"
+                    else "groups" if target == "groups" else "users")
             await msg.reply_text(
                 f"📣 **Broadcast preview** "
                 f"({label} — {len(recipients)} {unit} ko jayega):\n\n"
@@ -15968,6 +16465,31 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}\n\nNaya group welcome:\n"
                 f"{group_welcome_text(bot)}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "gbyetext":
+            # v1.1.44: group goodbye text for one bot (same shape
+            # as the gwtext mode above).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_group_goodbye_text(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "group goodbye text badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaya group goodbye:\n"
+                f"{group_goodbye_text(bot)}",
                 reply_markup=manage_kb(bot),
             )
             return
