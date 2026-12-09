@@ -4072,5 +4072,644 @@ class TestV119Flows(unittest.IsolatedAsyncioTestCase):
                           q2.message.edited[-1][0])
 
 
+# --------------------------------------------------------------------------
+# v1.1.10 — custom /help text, per-bot restart, per-bot block/unblock,
+# child-bot /feedback, messages-today stats.
+# --------------------------------------------------------------------------
+
+class TestV1110Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1110_defaults(self):
+        self.assertIsNone(self.bot.get("help_text"))
+        self.assertEqual(self.bot.get("blocked_ids"), [])
+        self.assertEqual(self.bot.get("feedback_count"), 0)
+        daily = self.bot.get("daily_msgs")
+        self.assertEqual(daily["date"],
+                         datetime.now(bm.IST).strftime("%Y-%m-%d"))
+        self.assertEqual(daily["count"], 0)
+
+    def test_set_help_text_and_custom_help_wins(self):
+        ok, info = bm.set_bot_help_text(
+            self.store, self.bot, "Meri madad: /start dabao, bas 🙂")
+        self.assertTrue(ok, info)
+        self.assertIn("set ho gaya", info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["help_text"], "Meri madad: /start dabao, bas 🙂")
+        self.assertEqual(bm.help_text(got),
+                         "Meri madad: /start dabao, bas 🙂")
+        # Routing uses the custom text too.
+        r = bm.route_child_message(got, "/help", 999)
+        self.assertEqual(r["text"], "Meri madad: /start dabao, bas 🙂")
+
+    def test_set_help_text_too_long_rejected(self):
+        ok, info = bm.set_bot_help_text(self.store, self.bot, "x" * 501)
+        self.assertFalse(ok)
+        self.assertIn("500", info)
+        self.assertIsNone(self.store.get_bot(self.bot["id"])["help_text"])
+        # Exactly 500 chars is fine.
+        ok2, _ = bm.set_bot_help_text(self.store, self.bot, "y" * 500)
+        self.assertTrue(ok2)
+
+    def test_set_help_text_empty_resets_to_default(self):
+        bm.set_bot_help_text(self.store, self.bot, "Custom help 🙂")
+        ok, info = bm.set_bot_help_text(self.store, self.bot, "   ")
+        self.assertTrue(ok, info)
+        self.assertIn("reset", info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertIsNone(got["help_text"])
+        self.assertIn("/start", bm.help_text(got))
+        self.assertIn("/feedback", bm.help_text(got))
+
+    def test_auto_help_lists_feedback(self):
+        text = bm.help_text(self.bot)
+        self.assertIn("/start", text)
+        self.assertIn("/feedback", text)
+
+    def test_daily_msgs_roll_forward(self):
+        day1 = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        day2 = datetime(2026, 12, 10, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=day1)
+        bm.record_bot_message(self.bot, "hello", now=day1)
+        self.assertEqual(self.bot["daily_msgs"],
+                         {"date": "2026-12-09", "count": 2})
+        self.assertEqual(bm.daily_msgs_today(self.bot, now=day1), 2)
+        # Next IST day: count resets to 1, not 3.
+        bm.record_bot_message(self.bot, "morning", now=day2)
+        self.assertEqual(self.bot["daily_msgs"],
+                         {"date": "2026-12-10", "count": 1})
+        self.assertEqual(bm.daily_msgs_today(self.bot, now=day2), 1)
+        # A stale date reads as 0.
+        self.assertEqual(bm.daily_msgs_today(self.bot, now=day1), 0)
+
+    def test_stats_text_shows_today_and_feedback(self):
+        day = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=day)
+        bm.record_bot_message(self.bot, "/start", now=day)
+        self.bot["feedback_count"] = 3
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Aaj: 2 msgs", text)
+        self.assertIn("Feedback: 3", text)
+        self.assertIn("Messages served: 2", text)
+
+    def test_block_helpers_and_owner_never_blockable(self):
+        self.assertFalse(bm.is_bot_user_blocked(self.bot, 555))
+        self.assertTrue(
+            bm.set_bot_user_blocked(self.store, self.bot, 555, True))
+        self.assertTrue(bm.is_bot_user_blocked(
+            self.store.get_bot(self.bot["id"]), 555))
+        # The bot's own owner can never be blocked.
+        self.assertFalse(
+            bm.set_bot_user_blocked(self.store, self.bot, 111, True))
+        self.assertFalse(bm.is_bot_user_blocked(self.bot, 111))
+        # Unblock restores normal handling.
+        self.assertTrue(
+            bm.set_bot_user_blocked(self.store, self.bot, 555, False))
+        self.assertFalse(bm.is_bot_user_blocked(
+            self.store.get_bot(self.bot["id"]), 555))
+        # Blocking twice does not duplicate the id.
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["blocked_ids"], [555])
+
+    def test_users_text_shows_blocked_mark(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Neha")
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        text = bm.bot_users_text(self.store.get_bot(self.bot["id"]))
+        self.assertIn("🚫 Rahul", text)
+        self.assertNotIn("🚫 Neha", text)
+
+    def test_parse_feedback_text(self):
+        ok, body = bm.parse_feedback_text("/feedback Bot bahut achha hai 🙂")
+        self.assertTrue(ok)
+        self.assertEqual(body, "Bot bahut achha hai 🙂")
+        # @botname mention never leaks into the feedback.
+        ok2, body2 = bm.parse_feedback_text("/feedback@testbot shabaash")
+        self.assertTrue(ok2)
+        self.assertEqual(body2, "shabaash")
+        # Empty: usage hint, not a crash.
+        ok3, err3 = bm.parse_feedback_text("/feedback")
+        self.assertFalse(ok3)
+        self.assertIn("/feedback", err3)
+        ok4, err4 = bm.parse_feedback_text("/feedback   ")
+        self.assertFalse(ok4)
+        # Too long: rejected with the limit.
+        ok5, err5 = bm.parse_feedback_text("/feedback " + "z" * 301)
+        self.assertFalse(ok5)
+        self.assertIn("300", err5)
+        ok6, _ = bm.parse_feedback_text("/feedback " + "z" * 300)
+        self.assertTrue(ok6)
+
+    def test_normalize_backfills_v1110_fields(self):
+        old = {"id": "old1", "name": "Old", "token": "T",
+               "blocked_ids": "broken", "feedback_count": "nope",
+               "daily_msgs": {"date": "not-a-date", "count": "x"}}
+        bm._normalize_bot_fields(old)
+        self.assertIsNone(old["help_text"])
+        self.assertEqual(old["blocked_ids"], [])
+        self.assertEqual(old["feedback_count"], 0)
+        self.assertEqual(old["daily_msgs"]["count"], 0)
+        self.assertRegex(old["daily_msgs"]["date"], r"^\d{4}-\d{2}-\d{2}$")
+        # Damaged blocked_ids entries (non-int) are dropped, ints kept.
+        old2 = {"id": "old2", "name": "Old2", "token": "T",
+                "blocked_ids": [555, "x", None], "feedback_count": 4,
+                "daily_msgs": {"date": "2026-12-09", "count": 7}}
+        bm._normalize_bot_fields(old2)
+        self.assertEqual(old2["blocked_ids"], [555])
+        self.assertEqual(old2["feedback_count"], 4)
+        self.assertEqual(old2["daily_msgs"],
+                         {"date": "2026-12-09", "count": 7})
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.set_bot_help_text(self.store, self.bot, "Meri madad 🙂")
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        self.bot["feedback_count"] = 5
+        self.bot["daily_msgs"] = {"date": "2026-12-09", "count": 11}
+        self.store.set_bot(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        store2, _ = _make_store()
+        ok, _info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["help_text"], "Meri madad 🙂")
+        self.assertEqual(got["blocked_ids"], [555])
+        self.assertEqual(got["feedback_count"], 5)
+        self.assertEqual(got["daily_msgs"],
+                         {"date": "2026-12-09", "count": 11})
+
+    def test_old_bot_backfilled_on_load(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        for field in ("help_text", "blocked_ids", "feedback_count",
+                      "daily_msgs"):
+            data["bots"][bot["id"]].pop(field, None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        reloaded = bm.Store(path)
+        got = reloaded.get_bot(bot["id"])
+        self.assertIsNone(got["help_text"])
+        self.assertEqual(got["blocked_ids"], [])
+        self.assertEqual(got["feedback_count"], 0)
+        self.assertEqual(got["daily_msgs"]["count"], 0)
+        self.assertEqual(got["daily_msgs"]["date"],
+                         datetime.now(bm.IST).strftime("%Y-%m-%d"))
+
+
+class TestV1110Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_feedback_routes_with_thanks_and_payload(self):
+        r = bm.route_child_message(
+            self.bot, "/feedback Bot bahut achha hai 🙂", 999)
+        self.assertFalse(r["ai"])
+        self.assertEqual(r["text"], bm.FEEDBACK_THANKS)
+        self.assertEqual(r["feedback"], "Bot bahut achha hai 🙂")
+
+    def test_feedback_empty_gives_usage_hint(self):
+        r = bm.route_child_message(self.bot, "/feedback", 999)
+        self.assertFalse(r["ai"])
+        self.assertNotIn("feedback", r)
+        self.assertIn("/feedback", r["text"])
+
+    def test_feedback_too_long_rejected(self):
+        r = bm.route_child_message(self.bot, "/feedback " + "z" * 301, 999)
+        self.assertFalse(r["ai"])
+        self.assertNotIn("feedback", r)
+        self.assertIn("300", r["text"])
+
+    def test_feedback_works_when_ai_off_and_on(self):
+        self.bot["ai_chat"] = False
+        r = bm.route_child_message(self.bot, "/feedback accha bot", 999)
+        self.assertEqual(r.get("feedback"), "accha bot")
+        self.bot["ai_chat"] = True
+        r2 = bm.route_child_message(self.bot, "/feedback accha bot", 999)
+        self.assertEqual(r2.get("feedback"), "accha bot")
+        self.assertFalse(r2["ai"])
+
+    def test_feedback_with_bot_mention(self):
+        r = bm.route_child_message(
+            self.bot, "/feedback@testbot shabaash", 999)
+        self.assertEqual(r.get("feedback"), "shabaash")
+
+    def test_feedback_not_counted_as_command(self):
+        bm.record_bot_message(self.bot, "/feedback accha bot")
+        bm.record_bot_message(self.bot, "/start")
+        self.assertEqual(self.bot["msg_count"], 2)
+        self.assertEqual(self.bot["cmd_count"], 1)
+        self.assertEqual(self.bot["cmd_counts"], {"/start": 1})
+        # ...but it IS counted in today's messages.
+        self.assertEqual(bm.daily_msgs_today(self.bot), 2)
+
+    def test_help_uses_custom_text_when_set(self):
+        bm.set_bot_help_text(self.store, self.bot, "Custom help 🙂")
+        r = bm.route_child_message(
+            self.store.get_bot(self.bot["id"]), "/help", 999)
+        self.assertEqual(r["text"], "Custom help 🙂")
+
+
+class TestV1110Feedback(unittest.IsolatedAsyncioTestCase):
+    """Child-bot /feedback: owner DM + count, best-effort send."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def test_maybe_send_feedback_dms_owner_and_counts(self):
+        client = _FakeMasterClient()
+        sent = await bm.maybe_send_feedback(
+            client, self.store, self.bot, 555, "Rahul", "Bot bahut achha hai")
+        self.assertTrue(sent)
+        self.assertEqual(len(client.sent), 1)
+        uid, text = client.sent[0]
+        self.assertEqual(uid, 111)  # the bot's owner, not the master OWNER
+        self.assertIn("Rahul", text)
+        self.assertIn("555", text)
+        self.assertIn("Bot bahut achha hai", text)
+        self.assertIn("Test Bot", text)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["feedback_count"], 1)
+
+    async def test_feedback_count_rises_even_when_send_fails(self):
+        client = _FakeMasterClient(fail_uids={111})
+        sent = await bm.maybe_send_feedback(
+            client, self.store, self.bot, 555, "Rahul", "hello")
+        self.assertFalse(sent)
+        self.assertEqual(client.sent, [])
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["feedback_count"], 1)
+        sent_none = await bm.maybe_send_feedback(
+            None, self.store, self.bot, 555, "Rahul", "hello")
+        self.assertFalse(sent_none)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["feedback_count"], 2)
+
+
+class TestV1110ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: /feedback and
+    the per-bot block."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _route(self):
+        app = Client("t-child-v1110", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text):
+            self.from_user = TestV1110ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_feedback_flow_end_to_end(self):
+        route = await self._route()
+        # AI OFF: /feedback must still work.
+        self.bot["ai_chat"] = False
+        self.store.set_bot(self.bot)
+        await route(None, self._FakeChildMsg(
+            555, "Rahul", "/feedback Bot bahut achha hai 🙂"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["feedback_count"], 1)
+        self.assertEqual(got["msg_count"], 1)
+        # Not counted as a command...
+        self.assertEqual(got["cmd_count"], 0)
+        self.assertEqual(got["cmd_counts"], {})
+        # ...but counted in today's messages.
+        self.assertEqual(got["daily_msgs"]["count"], 1)
+        # Owner got the feedback DM (from the master client), user got
+        # thanks. Note: the first message also fires the v1.1.9
+        # new-user alert to the master OWNER — filter by recipient.
+        feedback_dms = [s for s in self.client.sent if s[0] == 111]
+        self.assertEqual(len(feedback_dms), 1)
+        self.assertIn("Rahul", feedback_dms[0][1])
+        self.assertIn("555", feedback_dms[0][1])
+        self.assertIn("Bot bahut achha hai", feedback_dms[0][1])
+        alerts = [s for s in self.client.sent
+                  if s[0] == TestV1110ChildRoute.OWNER]
+        self.assertEqual(len(alerts), 1)
+        # Second feedback: count 2, still no cmd_counts entry.
+        await route(None, self._FakeChildMsg(555, "Rahul", "/feedback ek aur"))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["feedback_count"], 2)
+        self.assertEqual(got["cmd_counts"], {})
+        feedback_dms = [s for s in self.client.sent if s[0] == 111]
+        self.assertEqual(len(feedback_dms), 2)
+
+    async def test_blocked_user_gets_only_notice(self):
+        route = await self._route()
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        msg = self._FakeChildMsg(555, "Rahul", "/start")
+        await route(None, msg)
+        # Exactly one polite notice, nothing else.
+        self.assertEqual(msg.replied, [bm.BOT_BLOCKED_MSG])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["users"], [])
+        self.assertEqual(got["msg_count"], 0)
+        self.assertEqual(got["cmd_counts"], {})
+        self.assertEqual(got["daily_msgs"]["count"], 0)
+        self.assertEqual(self.client.sent, [])  # no new-user alert
+        # Unblock: the same message is handled normally again.
+        bm.set_bot_user_blocked(self.store, self.bot, 555, False)
+        msg2 = self._FakeChildMsg(555, "Rahul", "/start")
+        await route(None, msg2)
+        self.assertNotEqual(msg2.replied, [bm.BOT_BLOCKED_MSG])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 1)
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+
+    async def test_blocked_owner_message_still_works(self):
+        # The bot's owner can never be blocked, so their messages
+        # always go through — even if someone tried to block them.
+        route = await self._route()
+        self.assertFalse(
+            bm.set_bot_user_blocked(self.store, self.bot, 111, True))
+        msg = self._FakeChildMsg(111, "Owner", "/start")
+        await route(None, msg)
+        self.assertNotEqual(msg.replied, [bm.BOT_BLOCKED_MSG])
+        self.assertEqual(self.store.get_bot(self.bot["id"])["msg_count"], 1)
+
+
+class TestV1110Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> Help text editor, Restart, Users block/unblock,
+    driven through the master harness."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_manage_keyboard_has_v1110_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"helptext:{self.bot['id']}", cbs)
+        self.assertIn(f"restart:{self.bot['id']}", cbs)
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"bstats:{self.bot['id']}", cbs)
+        self.assertIn(f"busers:{self.bot['id']}", cbs)
+        self.assertIn(f"del:{self.bot['id']}", cbs)
+
+    def test_manage_screen_shows_help_state(self):
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Help text: Default", text)
+        bm.set_bot_help_text(self.store, self.bot, "Custom 🙂")
+        text2, _kb2 = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Help text: Set ✅", text2)
+
+    async def test_help_text_editor_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"helptext:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "helptext")
+            self.assertIn("default", q.message.edited[-1][0])
+            self.assertIn("/start", q.message.edited[-1][0])
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"helptext_reset:{self.bot['id']}", cbs)
+            msg = await h.text("Meri madad: /start dabao 🙂")
+            self.assertIn("Help text set ho gaya",
+                          [t for t, _ in msg.replied][0])
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["help_text"],
+                "Meri madad: /start dabao 🙂")
+            # The manage screen now shows Set.
+            q2 = await h.callback(f"helptext:{self.bot['id']}")
+            self.assertIn("custom", q2.message.edited[-1][0])
+            self.assertIn("Meri madad", q2.message.edited[-1][0])
+            # Reset restores the default.
+            q3 = await h.callback(f"helptext_reset:{self.bot['id']}")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["help_text"])
+            self.assertIn("Help text: Default", q3.message.edited[-1][0])
+
+    async def test_help_text_too_long_rejected_in_flow(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"helptext:{self.bot['id']}")
+            msg = await h.text("x" * 501)
+            self.assertTrue(any("500" in t for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "helptext")  # retry allowed
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["help_text"])
+
+    async def test_help_text_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"helptext:{self.bot['id']}")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertIsNone(
+                self.store.get_bot(self.bot["id"])["help_text"])
+
+    async def test_restart_confirm_and_success(self):
+        self.bot["msg_count"] = 9
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        calls = {"stop": [], "start": []}
+
+        async def fake_stop(bot_id):
+            calls["stop"].append(bot_id)
+            return True
+
+        async def fake_start(bot):
+            calls["start"].append(bot["id"])
+            return True
+
+        old_stop, old_start = bm.stop_child, bm.start_child
+        bm.stop_child, bm.start_child = fake_stop, fake_start
+        try:
+            async with _MasterHarness(self.store) as h:
+                h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+                q = await h.callback(f"restart:{self.bot['id']}")
+                self.assertIn("Restart kar dun", q.message.edited[-1][0])
+                cbs = _kb_callbacks(q.message.edited[-1][1])
+                self.assertIn(f"restart_yes:{self.bot['id']}", cbs)
+                q2 = await h.callback(f"restart_yes:{self.bot['id']}")
+                self.assertIn("Bot restart ho gaya ✅",
+                              q2.message.edited[-1][0])
+        finally:
+            bm.stop_child, bm.start_child = old_stop, old_start
+        # Only this bot was touched, stats/users kept.
+        self.assertEqual(calls["stop"], [self.bot["id"]])
+        self.assertEqual(calls["start"], [self.bot["id"]])
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["msg_count"], 9)
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul"}])
+        self.assertTrue(any(e["event"] == "restart kiya"
+                            for e in got["log"]))
+
+    async def test_restart_cancel_leaves_bot_alone(self):
+        calls = {"stop": [], "start": []}
+
+        async def fake_stop(bot_id):
+            calls["stop"].append(bot_id)
+            return True
+
+        async def fake_start(bot):
+            calls["start"].append(bot["id"])
+            return True
+
+        old_stop, old_start = bm.stop_child, bm.start_child
+        bm.stop_child, bm.start_child = fake_stop, fake_start
+        try:
+            async with _MasterHarness(self.store) as h:
+                h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+                await h.callback(f"restart:{self.bot['id']}")
+                q = await h.callback("back")
+                self.assertIn("Test Bot", q.message.edited[-1][0])
+        finally:
+            bm.stop_child, bm.start_child = old_stop, old_start
+        self.assertEqual(calls["stop"], [])
+        self.assertEqual(calls["start"], [])
+
+    async def test_restart_failure_reports_real_error(self):
+        async def fake_stop(bot_id):
+            return True
+
+        async def fake_start(bot):
+            bm.log_event(self.store, bot["id"],
+                         "start error: FakeConnectError")
+            return False
+
+        old_stop, old_start = bm.stop_child, bm.start_child
+        bm.stop_child, bm.start_child = fake_stop, fake_start
+        try:
+            async with _MasterHarness(self.store) as h:
+                h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+                await h.callback(f"restart:{self.bot['id']}")
+                q = await h.callback(f"restart_yes:{self.bot['id']}")
+                self.assertIn("Restart nahi ho paya",
+                              q.message.edited[-1][0])
+                self.assertIn("FakeConnectError",
+                              q.message.edited[-1][0])
+        finally:
+            bm.stop_child, bm.start_child = old_stop, old_start
+
+    async def test_restart_off_bot_reports_off(self):
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"restart:{self.bot['id']}")
+            q = await h.callback(f"restart_yes:{self.bot['id']}")
+            self.assertIn("OFF hai", q.message.edited[-1][0])
+
+    async def test_restart_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"restart_yes:{self.bot['id']}")
+            # No restart happened — the bot log has no restart entry.
+            self.assertFalse(any(
+                e["event"] == "restart kiya"
+                for e in self.store.get_bot(self.bot["id"])["log"]))
+
+    async def test_users_block_flow(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 777, "Neha")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"busers:{self.bot['id']}")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Rahul", text)
+            cbs = _kb_callbacks(kb)
+            self.assertIn(f"buser:{self.bot['id']}:555", cbs)
+            self.assertIn(f"buser:{self.bot['id']}:777", cbs)
+            # Tap Rahul: block/unblock screen, Allowed state.
+            q2 = await h.callback(f"buser:{self.bot['id']}:555")
+            self.assertIn("Rahul", q2.message.edited[-1][0])
+            self.assertIn("Allowed", q2.message.edited[-1][0])
+            cbs2 = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertIn(f"buserblock:{self.bot['id']}:555", cbs2)
+            # Block him.
+            q3 = await h.callback(f"buserblock:{self.bot['id']}:555")
+            self.assertIn("Blocked", q3.message.edited[-1][0])
+            self.assertTrue(bm.is_bot_user_blocked(
+                self.store.get_bot(self.bot["id"]), 555))
+            cbs3 = _kb_callbacks(q3.message.edited[-1][1])
+            self.assertIn(f"buserblock:{self.bot['id']}:555", cbs3)
+            # The Users list now shows 🚫 on his row.
+            q4 = await h.callback("back")
+            self.assertIn("🚫 Rahul", q4.message.edited[-1][0])
+            self.assertNotIn("🚫 Neha", q4.message.edited[-1][0])
+            # Unblock: back to Allowed.
+            await h.callback(f"buser:{self.bot['id']}:555")
+            q5 = await h.callback(f"buserblock:{self.bot['id']}:555")
+            self.assertIn("Allowed", q5.message.edited[-1][0])
+            self.assertFalse(bm.is_bot_user_blocked(
+                self.store.get_bot(self.bot["id"]), 555))
+
+    async def test_users_block_owner_has_no_button(self):
+        bm.record_bot_user(self.bot, 111, "Owner")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"busers:{self.bot['id']}")
+            q2 = await h.callback(f"buser:{self.bot['id']}:111")
+            self.assertIn("owner hai", q2.message.edited[-1][0])
+            cbs = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertNotIn(f"buserblock:{self.bot['id']}:111", cbs)
+            self.assertEqual(cbs, ["back"])
+
+    async def test_users_block_other_user_cannot(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"buserblock:{self.bot['id']}:555")
+            self.assertFalse(bm.is_bot_user_blocked(
+                self.store.get_bot(self.bot["id"]), 555))
+
+    async def test_stats_screen_shows_today_line(self):
+        day = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=day)
+        bm.record_bot_message(self.bot, "/start", now=day)
+        self.bot["feedback_count"] = 2
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"bstats:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("Aaj: 2 msgs", text)
+            self.assertIn("Feedback: 2", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

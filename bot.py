@@ -1,4 +1,4 @@
-"""Bot Creater v1.1.9 — Telegram master bot that lets users create their own
+"""Bot Creater v1.1.10 — Telegram master bot that lets users create their own
 bots by chatting with AI. No code, no hosting needed from the user.
 
 Architecture (single process, one Railway service later):
@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.9"
+VERSION = "1.1.10"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -60,6 +60,14 @@ MAX_ABOUT_LEN = 300
 # v1.1.9 limits: owner broadcast history entries kept.
 MAX_BROADCAST_HISTORY = 5
 MAX_TOP_COMMANDS_SHOWN = 5
+# v1.1.10 limits: custom /help text, /feedback text per child bot.
+MAX_HELP_LEN = 500
+MAX_FEEDBACK_LEN = 300
+# v1.1.10: reply a user gets after /feedback is accepted.
+FEEDBACK_THANKS = "Shukriya! Feedback bhej diya ✅"
+# v1.1.10: polite notice a user blocked on ONE child bot gets instead
+# of any reply from that bot (master-level BLOCKED_MSG se alag hai).
+BOT_BLOCKED_MSG = "Is bot par aapko rok diya gaya hai 🙂"
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
 COOLDOWN_OPTIONS = (0, 10, 30, 60)
@@ -319,6 +327,23 @@ class Store:
             # group welcome) use the built-in default greeting instead
             # of the owner's custom welcome text.
             "welcome_enabled": True,
+            # Custom /help text (v1.1.10): None = the auto-built
+            # command list. Set from My Bots -> Help text (max 500).
+            "help_text": None,
+            # Per-bot blocked users (v1.1.10): [user_id, ...] — a
+            # blocked user gets one polite notice per message and no
+            # other handling. The bot's owner can never be blocked.
+            "blocked_ids": [],
+            # /feedback count (v1.1.10): how many feedbacks users
+            # sent to this bot (shown on the Stats screen).
+            "feedback_count": 0,
+            # Messages today (v1.1.10): {"date": YYYY-MM-DD (IST),
+            # "count": N} — rolls forward on the next message after
+            # the IST date changes.
+            "daily_msgs": {
+                "date": datetime.now(IST).strftime("%Y-%m-%d"),
+                "count": 0,
+            },
             # Scheduled messages (v1.1.6): [{"id", "time" HH:MM IST,
             # "text", "last_sent" YYYY-MM-DD}].
             "schedules": [],
@@ -496,6 +521,28 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot.setdefault("cmd_counts", {})
     bot.setdefault("new_user_alert", True)
     bot.setdefault("welcome_enabled", True)
+    # (v1.1.10): custom /help text, per-bot blocked users, feedback
+    # count and messages-today. A damaged blocked_ids (not a list of
+    # ints) or feedback_count (not an int) is reset, never trusted;
+    # a daily_msgs without a valid date/count is backfilled to today
+    # with count 0, so pre-v1.1.10 bots behave like new ones.
+    bot.setdefault("help_text", None)
+    blocked = bot.get("blocked_ids")
+    if not isinstance(blocked, list):
+        bot["blocked_ids"] = []
+    else:
+        bot["blocked_ids"] = [u for u in blocked if isinstance(u, int)]
+    if not isinstance(bot.get("feedback_count"), int):
+        bot["feedback_count"] = 0
+    daily = bot.get("daily_msgs")
+    if (not isinstance(daily, dict)
+            or not isinstance(daily.get("date"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$", daily["date"])
+            or not isinstance(daily.get("count"), int)):
+        bot["daily_msgs"] = {
+            "date": datetime.now(IST).strftime("%Y-%m-%d"),
+            "count": 0,
+        }
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1552,10 +1599,18 @@ def markup_from_buttons(buttons):
 
 
 def help_text(bot: dict) -> str:
+    # v1.1.10: the owner's custom /help text wins when set — the
+    # auto-built list is only the default.
+    custom = (bot.get("help_text") or "").strip()
+    if custom:
+        return custom
     # v1.1.8: custom commands are listed too, and /about appears when
     # the owner set a custom about text (or the template has /about).
+    # v1.1.10: /feedback is a built-in child command for every bot,
+    # so it is listed too.
     cmds = set((bot.get("commands") or {}).keys())
     cmds |= set((bot.get("custom_commands") or {}).keys())
+    cmds.add("/feedback")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     lines = [f"{bot.get('name', 'Bot')} — commands:"]
@@ -1684,18 +1739,24 @@ async def send_bot_broadcast(client, bot: dict, body: str) -> int:
     return sent
 
 
-def record_bot_message(bot: dict, text: str) -> None:
+def record_bot_message(bot: dict, text: str, now=None) -> None:
     """Count one incoming message for a child bot: every message bumps
     msg_count; a message starting with '/' also bumps cmd_count
     (commands served). (v1.1.9) The exact command is also counted in
     bot["cmd_counts"] ({"command": n}) — /start, /help, /about and
     custom commands all count, with any @botname mention stripped.
+    (v1.1.10) /feedback is a message, not a counted command — it bumps
+    msg_count only, never cmd_count/cmd_counts. Every message also
+    rolls bot["daily_msgs"] forward (count for today, IST).
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
+    record_daily_msg(bot, now=now)
     stripped = (text or "").strip()
     if stripped.startswith("/"):
-        bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         cmd = stripped.split()[0].split("@")[0].lower()
+        if cmd == "/feedback":
+            return
+        bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
         if isinstance(counts, dict):
             counts[cmd] = counts.get(cmd, 0) + 1
@@ -1733,7 +1794,9 @@ def bot_detail_stats_text(bot: dict) -> str:
     text = (
         f"📊 **{bot.get('name')} — Stats**\n\n"
         f"Messages served: {bot.get('msg_count', 0)}\n"
+        f"Aaj: {daily_msgs_today(bot)} msgs\n"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
+        f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
         f"Users: {len(bot.get('users', []))}\n"
         f"Started: {started}\n"
         f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
@@ -1840,11 +1903,14 @@ def bot_users_text(bot: dict, limit: int = 10) -> str:
         f"Total users: {len(users)}\n",
     ]
     for u in users[:limit]:
+        # v1.1.10: a blocked user shows 🚫 on their row.
+        uid = u.get("id") if isinstance(u, dict) else u
+        mark = "🚫 " if is_bot_user_blocked(bot, uid) else ""
         if isinstance(u, dict):
             name = (u.get("name") or "—").strip() or "—"
-            lines.append(f"• {name} — `{u.get('id')}`")
+            lines.append(f"• {mark}{name} — `{u.get('id')}`")
         else:
-            lines.append(f"• `{u}`")
+            lines.append(f"• {mark}`{u}`")
     if len(users) > limit:
         lines.append(f"\n...aur {len(users) - limit} users")
     return "\n".join(lines)
@@ -2283,6 +2349,168 @@ def broadcast_history_text(store: Store) -> str:
     return "\n".join(lines)
 
 
+# --------------------------------------------------------------------------
+# v1.1.10 — custom /help text, per-bot restart, per-bot block/unblock,
+# child-bot /feedback, messages-today stats. Pure helpers (no network)
+# except the two async senders, which are best-effort like the v1.1.9
+# new-user alert. None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def today_ist_str(now=None) -> str:
+    """Today's date as "YYYY-MM-DD" in IST. `now` may be a datetime
+    (naive = UTC, like record_broadcast_history) for tests."""
+    if now is None:
+        now = datetime.now(IST)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    return now.astimezone(IST).strftime("%Y-%m-%d")
+
+
+def daily_msgs_today(bot: dict, now=None) -> int:
+    """Messages this bot got TODAY (IST). A stored count from another
+    date reads as 0 — it rolls forward on the next message."""
+    daily = bot.get("daily_msgs")
+    if not isinstance(daily, dict):
+        return 0
+    if daily.get("date") != today_ist_str(now):
+        return 0
+    count = daily.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_daily_msg(bot: dict, now=None) -> None:
+    """Count one message for today (IST): same date bumps the count,
+    a new date resets it to 1. Pure — the caller saves the bot."""
+    today = today_ist_str(now)
+    daily = bot.get("daily_msgs")
+    if not isinstance(daily, dict) or daily.get("date") != today:
+        bot["daily_msgs"] = {"date": today, "count": 1}
+        return
+    count = daily.get("count")
+    bot["daily_msgs"] = {
+        "date": today,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def set_bot_help_text(store: Store, bot: dict, text: str) -> tuple:
+    """Set a bot's custom /help text (max MAX_HELP_LEN chars). Empty
+    text resets to the built-in auto-built help. Returns (ok, message)."""
+    text = (text or "").strip()
+    if not text:
+        bot["help_text"] = None
+        store.set_bot(bot)
+        return True, "Help text reset ho gaya ✅ (default /help wapas)"
+    if len(text) > MAX_HELP_LEN:
+        return False, (
+            f"Help text bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_HELP_LEN} chars."
+        )
+    bot["help_text"] = text
+    store.set_bot(bot)
+    return True, "Help text set ho gaya ✅"
+
+
+def is_bot_user_blocked(bot: dict, user_id: int) -> bool:
+    """True when this user is blocked on THIS child bot (v1.1.10).
+    The bot's owner is never blocked. Bots created before v1.1.10
+    have no blocked_ids — they read as unblocked."""
+    try:
+        return int(user_id) in (bot.get("blocked_ids") or [])
+    except (TypeError, ValueError):
+        return False
+
+
+def set_bot_user_blocked(store: Store, bot: dict, user_id: int,
+                         blocked: bool) -> bool:
+    """Block/unblock a user on one child bot (v1.1.10). Returns False
+    when the user is the bot's owner (owner can never be blocked)."""
+    user_id = int(user_id)
+    if user_id == bot.get("owner_id"):
+        return False
+    ids = bot.setdefault("blocked_ids", [])
+    if not isinstance(ids, list):
+        ids = bot["blocked_ids"] = []
+    ids = [u for u in ids if isinstance(u, int)]
+    bot["blocked_ids"] = ids
+    if blocked:
+        if user_id not in ids:
+            ids.append(user_id)
+    elif user_id in ids:
+        ids.remove(user_id)
+    store.set_bot(bot)
+    return True
+
+
+def parse_feedback_text(text: str) -> tuple:
+    """Parse "/feedback <text>" (v1.1.10): text required, max
+    MAX_FEEDBACK_LEN chars. The @botname mention (if any) is part of
+    the first token, so it never leaks into the feedback. Returns
+    (ok, feedback_or_error)."""
+    parts = (text or "").strip().split(None, 1)
+    body = parts[1].strip() if len(parts) > 1 else ""
+    if not body:
+        return False, (
+            "Feedback likho — /feedback <apni baat>\n"
+            "Jaise: /feedback Bot bahut achha hai 🙂"
+        )
+    if len(body) > MAX_FEEDBACK_LEN:
+        return False, (
+            f"Feedback bahut lamba hai ({len(body)} chars) — "
+            f"max {MAX_FEEDBACK_LEN} chars."
+        )
+    return True, body
+
+
+async def maybe_send_feedback(client, store: Store, bot: dict,
+                              user_id: int, name: str = "",
+                              text: str = "") -> bool:
+    """Forward one /feedback to the bot's OWNER as a DM (v1.1.10) and
+    count it in bot["feedback_count"] (shown on the Stats screen).
+    Best-effort like the new-user alert: a failed send is swallowed
+    and the count still goes up. Returns True when the DM was sent.
+    Never raises."""
+    count = bot.get("feedback_count")
+    bot["feedback_count"] = (count + 1) if isinstance(count, int) else 1
+    store.set_bot(bot)
+    owner_id = bot.get("owner_id")
+    if client is None or not owner_id:
+        return False
+    dm = (
+        f"⭐ Feedback — {bot.get('name')} (@{bot.get('username')})\n"
+        f"{(name or '—').strip() or '—'} (`{user_id}`):\n{text}"
+    )
+    try:
+        await client.send_message(owner_id, dm)
+        return True
+    except Exception:
+        return False
+
+
+async def restart_child_bot(store: Store, bot: dict) -> tuple:
+    """Stop then start ONE child bot (v1.1.10). Other child bots and
+    the master bot are untouched, and stats/users are kept — a
+    restart never resets anything. Returns (ok, message): the real
+    start error (from the bot log, as start_child records it) when
+    the start fails."""
+    if not bot.get("on"):
+        return False, "Bot abhi OFF hai — pehle On karo, phir restart."
+    await stop_child(bot["id"])
+    ok = await start_child(bot)
+    if ok:
+        log_event(store, bot["id"], "restart kiya")
+        return True, "Bot restart ho gaya ✅"
+    err = ""
+    for entry in reversed(bot.get("log", []) or []):
+        event = str(entry.get("event", ""))
+        if event.startswith("start error:"):
+            err = event[len("start error:"):].strip()
+            break
+    if err:
+        return False, f"Restart nahi ho paya — {err}"
+    return False, "Restart nahi ho paya — dobara try karo."
+
+
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None) -> dict:
     """Route one incoming message for a child bot.
@@ -2301,6 +2529,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # set, else the default line) — not just File Store bots.
             return {"text": bot_about_text(bot),
                     "buttons": None, "ai": False}
+        if cmd == "/feedback":
+            # v1.1.10: /feedback <text> — any user, works even when
+            # the bot's AI is OFF (this branch runs before AI chat).
+            # The "feedback" key carries the text for the child
+            # handler, which DMs it to the owner; "text" is the
+            # thanks reply the user sees.
+            ok, res = parse_feedback_text(text)
+            if not ok:
+                return {"text": res, "buttons": None, "ai": False}
+            return {"text": FEEDBACK_THANKS, "buttons": None,
+                    "ai": False, "feedback": res}
         if cmd == "/start":
             # v1.1.9: welcome OFF means the built-in default greeting,
             # not the owner's custom welcome text. Buttons (if any)
@@ -2431,11 +2670,45 @@ def manage_kb(bot):
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
         [_btn("📝 Commands", f"cmds:{bot['id']}"), _btn("💬 Fallback", f"fallback:{bot['id']}")],
         [_btn("⏱️ Cooldown", f"cooldown:{bot['id']}"), _btn("ℹ️ About", f"about:{bot['id']}")],
+        [_btn("📝 Help text", f"helptext:{bot['id']}"), _btn("🔄 Restart", f"restart:{bot['id']}")],
         [_btn("🔑 API Key badlo", f"key:{bot['id']}")],
         [_btn(f"🔑 AI Key ({bot_ai_key_status(bot)})", f"aikey:{bot['id']}")],
         [_btn("🗑️ Delete", f"del:{bot['id']}")],
         [_back_btn()],
     ])
+
+
+def bot_users_kb(bot):
+    """Users screen keyboard (v1.1.10): one button per listed user
+    (same first 10 as the text list), tap to open that user's
+    block/unblock screen. Blocked users show 🚫."""
+    rows = []
+    users = bot.get("users", []) or []
+    for u in users[:10]:
+        if isinstance(u, dict):
+            uid = u.get("id")
+            name = (u.get("name") or "—").strip() or "—"
+        else:
+            uid = u
+            name = "—"
+        mark = "🚫 " if is_bot_user_blocked(bot, uid) else ""
+        rows.append([_btn(f"{mark}{name[:25]} ({uid})",
+                          f"buser:{bot['id']}:{uid}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def botuser_kb(bot, user_id):
+    """One user's block/unblock screen keyboard (v1.1.10): a single
+    Block/Unblock toggle (never shown for the bot's owner — the
+    owner can never be blocked), plus Back."""
+    rows = []
+    if int(user_id) != bot.get("owner_id"):
+        label = ("✅ Unblock karo" if is_bot_user_blocked(bot, user_id)
+                 else "🚫 Block karo")
+        rows.append([_btn(label, f"buserblock:{bot['id']}:{user_id}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def ailang_kb(bot):
@@ -2654,10 +2927,11 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "3. **Finish** dabao — tab AI banana start karegi (commands batches me).\n"
             "4. BotFather token bhejo → check → **Confirm** → bot live ✅\n\n"
             "**My Bots** me apne bots On/Off, Edit, ✏️ Welcome, 📊 Stats, "
-            "🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users, "
+            "🔑 Keywords, 🤖 AI Model, ⏰ Schedule, 👥 Users (block/unblock), "
             "🤖 AI ON/OFF, 🌐 AI Language, 📣 Broadcast, 🏷️ Rename, "
             "🔔 Welcome ON/OFF, 🔔 New user alert, 🧹 Reset stats, "
             "📝 Commands, 💬 Fallback, ⏱️ Cooldown, ℹ️ About, "
+            "📝 Help text, 🔄 Restart, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -2677,12 +2951,16 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
         lang = AI_LANGS.get((bot.get("ai_lang") or "hinglish").strip().lower(),
                             "Hinglish")
+        # v1.1.10: the /help text state (Set = custom, Default = auto).
+        help_state = ("Set ✅" if (bot.get("help_text") or "").strip()
+                      else "Default")
         return (f"🤖 **{bot_display_name(bot)}** (@{bot['username']})\n"
                 f"Status: {'🟢 ON' if bot.get('on') else '🔴 OFF'}\n"
                 f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
                 f"AI replies: {'ON ✅' if is_bot_ai_enabled(bot) else 'OFF ⛔'}"
                 f" | Language: {lang}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
+                f"Help text: {help_state}\n"
                 f"Custom commands: {len(bot.get('custom_commands') or {})}/"
                 f"{MAX_CUSTOM_COMMANDS_PER_BOT} | "
                 f"Cooldown: {cooldown_label(bot)}\n"
@@ -2773,7 +3051,54 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
-        return bot_users_text(bot), InlineKeyboardMarkup([[_back_btn()]])
+        # v1.1.10: tap a user to open their block/unblock screen.
+        return bot_users_text(bot), bot_users_kb(bot)
+    if screen == "botuser":
+        # v1.1.10: one user's block/unblock screen — name, id, state.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        uid = kw.get("user_id")
+        try:
+            uid = int(uid)
+        except (TypeError, ValueError):
+            return "User nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        name = "—"
+        for u in bot.get("users", []) or []:
+            if isinstance(u, dict) and u.get("id") == uid:
+                name = (u.get("name") or "—").strip() or "—"
+                break
+            if u == uid:
+                break
+        blocked = is_bot_user_blocked(bot, uid)
+        text = (f"👤 **{name}** (`{uid}`)\n\n"
+                f"Bot: {bot.get('name')}\n"
+                f"Status: {'🚫 Blocked' if blocked else '✅ Allowed'}\n")
+        if uid == bot.get("owner_id"):
+            text += ("\nYe bot ka owner hai — owner ko block nahi kar "
+                     "sakte 🙂")
+        elif blocked:
+            text += ("\nBlocked user ko is bot pe sirf ek polite notice "
+                     "milega — koi command, keyword ya AI reply nahi.")
+        else:
+            text += ("\nBlock karne pe user ko is bot pe sirf ek polite "
+                     "notice milega — koi command, keyword ya AI reply "
+                     "nahi. Unblock karne pe sab wapas normal.")
+        return text, botuser_kb(bot, uid)
+    if screen == "restart_confirm":
+        # v1.1.10: confirm before restarting one child bot.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"🔄 **{bot['name']}** — Restart kar dun?\n\n"
+                "Bot band hoke dobara start hoga. Stats aur users "
+                "waise hi rahenge, dusre bots aur master bot ko kuch "
+                "nahi hoga.",
+                InlineKeyboardMarkup([
+                    [_btn("🔄 Haan, restart karo",
+                          f"restart_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
     if screen == "customcmds":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -3109,6 +3434,15 @@ def _register_child_handlers(client: Client, bot_id: str):
         user = msg.from_user
         if not user or user.is_bot:
             return
+        # v1.1.10: a user blocked on THIS bot gets one polite notice
+        # and nothing else — no user record, no counting, no alert,
+        # no keyword/command/AI handling.
+        if is_bot_user_blocked(bot, user.id):
+            try:
+                await msg.reply_text(BOT_BLOCKED_MSG)
+            except Exception:
+                pass
+            return
         # v1.1.9: is this the user's FIRST message to this bot? Check
         # BEFORE the upsert below — the new-user alert only fires once.
         is_new = user.id not in bot_user_ids(bot)
@@ -3146,6 +3480,15 @@ def _register_child_handlers(client: Client, bot_id: str):
             return
 
         routed = route_child_message(bot, text, user.id)
+        # v1.1.10: /feedback — forward it to the bot's owner (the
+        # master bot's client sends it when available, else this
+        # child bot's client) and count it. The thanks reply comes
+        # from the routed text below, as usual.
+        if routed.get("feedback") is not None:
+            sender = MASTER_CLIENT if MASTER_CLIENT is not None else _c
+            await maybe_send_feedback(
+                sender, store, bot, user.id,
+                user.first_name or "", routed["feedback"])
         if routed.get("ai"):
             if not bot_ai_key(bot):
                 # Bug B: AI needs the OWNER's own key — never fall back
@@ -4110,6 +4453,32 @@ def register_master_handlers(app: Client):
                 nav.push("botusers", bot_id=data[len("busers:"):])
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.10: per-bot user block/unblock -----------------
+            if data.startswith("buser:"):
+                parts = data[len("buser:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        nav.push("botuser", bot_id=parts[0],
+                                 user_id=int(parts[1]))
+                        await show_screen(query, store, sess)
+                return
+            if data.startswith("buserblock:"):
+                parts = data[len("buserblock:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    if bot and bot["owner_id"] == user_id:
+                        blocked = is_bot_user_blocked(bot, uid)
+                        if set_bot_user_blocked(store, bot, uid,
+                                                not blocked):
+                            log_event(
+                                store, bot["id"],
+                                "user "
+                                + ("block" if not blocked else "unblock")
+                                + f": {uid}")
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.8: custom commands / fallback / cooldown / about --
             if data.startswith("cmds:"):
                 nav.push("customcmds", bot_id=data[len("cmds:"):])
@@ -4230,6 +4599,57 @@ def register_master_handlers(app: Client):
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
                 await show_screen(query, store, sess)
+                return
+            # -- v1.1.10: custom /help text editor ------------------
+            if data.startswith("helptext:"):
+                bot_id = data[len("helptext:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                sess["mode"] = "helptext"
+                sess["bot_id"] = bot_id
+                custom = (bot.get("help_text") or "").strip()
+                current = custom if custom else help_text(bot)
+                await query.message.edit_text(
+                    f"📝 **{bot['name']}** — Help text\n\n"
+                    f"Abhi ka /help ({'custom' if custom else 'default'}):\n"
+                    f"{current}\n\n"
+                    f"Naya /help text bhejo (max {MAX_HELP_LEN} chars). "
+                    "Reset dabao to default wapas aa jayega.",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("↩️ Default wapas lao",
+                              f"helptext_reset:{bot['id']}")],
+                        [_back_btn()],
+                    ]),
+                )
+                return
+            if data.startswith("helptext_reset:"):
+                bot_id = data[len("helptext_reset:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_bot_help_text(store, bot, "")
+                    log_event(store, bot["id"], "help text reset (default)")
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.10: per-bot restart ---------------------------
+            if data.startswith("restart:"):
+                nav.push("restart_confirm",
+                         bot_id=data[len("restart:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("restart_yes:"):
+                bot_id = data[len("restart_yes:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    ok, info = await restart_child_bot(store, bot)
+                    await query.message.edit_text(
+                        f"{'✅ ' if ok else '❌ '}{info}",
+                        reply_markup=manage_kb(bot),
+                    )
+                else:
+                    await show_screen(query, store, sess)
                 return
             if data == "panel_bots_overview":
                 nav.push("panel_bots_overview")
@@ -4658,6 +5078,31 @@ def register_master_handlers(app: Client):
             sess["bot_id"] = None
             await msg.reply_text(
                 f"✅ {info}\n\nNaya /about:\n{bot_about_text(bot)}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "helptext":
+            # v1.1.10: custom /help text for one bot (empty resets,
+            # but _texts never delivers an empty message — the Reset
+            # button covers that path).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = set_bot_help_text(store, bot, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"], "help text badla")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            await msg.reply_text(
+                f"✅ {info}\n\nNaya /help:\n{help_text(bot)}",
                 reply_markup=manage_kb(bot),
             )
             return

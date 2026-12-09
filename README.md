@@ -1,7 +1,41 @@
-# Bot Creater v1.1.9 🤖
+# Bot Creater v1.1.10 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.10 — Custom /help text, per-bot restart, per-bot block/unblock, child-bot /feedback, messages today (2026-12-09)
+
+Cycle 6 of the 30-min improvement loop.
+
+- **📝 Custom /help text editor** — My Bots → bot → Help text. Owner
+  apna /help text set kar sakta hai (max 500 chars); child bot ka /help
+  phir wahi custom text deta hai, warna pehle jaisi auto-built command
+  list. Khaali bhejdo ya Reset dabao to default wapas. Manage screen pe
+  "Help text: Set ✅ / Default" dikhta hai.
+- **🔄 Per-bot restart** — My Bots → bot → Restart → Confirm screen
+  ("Haan, restart karo" / Back). Confirm pe sirf wahi child bot band
+  hoke dobara start hota hai — dusre bots aur master bot ko kuch nahi
+  hota, stats/users waise hi rehte hain. Success pe "Bot restart ho
+  gaya ✅", start fail ho to asli error dikhta hai. OFF bot pe restart
+  batata hai pehle On karo.
+- **🔇 Per-bot block/unblock user** — My Bots → bot → Users → kisi user
+  pe tap karo → Block/Unblock button. Blocked user ko us bot pe har
+  message pe sirf ek polite notice milta hai ("Is bot par aapko rok
+  diya gaya hai 🙂") — koi command, keyword ya AI reply nahi, aur na
+  user record hota hai na counts badhte hain. User row pe 🚫 dikhta hai.
+  Bot ka owner kabhi block nahi ho sakta. Unblock pe sab normal.
+- **⭐ Child-bot /feedback command** — koi bhi user child bot me
+  `/feedback <text>` bhej sakta hai (text zaroori, max 300 chars;
+  khaali pe usage hint). Bot feedback owner ko DM karta hai (naam + id
+  + bot naam), user ko "Shukriya! Feedback bhej diya ✅" milta hai, aur
+  `feedback_count` badhta hai (Stats screen pe dikhta hai). AI OFF ho
+  tab bhi chalta hai, aur /feedback `cmd_counts` me nahi gina jata.
+- **📅 Stats — messages today** — har bot ke liye `daily_msgs`
+  (IST date + count): har message pe count badhta hai, IST date badalte
+  hi agle message pe count 1 se restart hota hai. Stats screen pe
+  "Aaj: N msgs" dikhta hai. Purane bots ke liye aaj ki date + count 0
+  backfill hota hai. Export/import me `help_text`, `blocked_ids`,
+  `feedback_count` aur `daily_msgs` round-trip karte hain.
 
 ## v1.1.9 — Top-commands analytics, new-user alert, reset stats, welcome on/off, broadcast history (2026-12-09)
 
@@ -376,7 +410,7 @@ Env vars (secrets **sirf env vars** me — code/data me kabhi nahi):
 ./venv/bin/python test_bot_maker.py
 ```
 
-**255 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
+**294 tests, sab pass** (do baar run karke verify kiya). Cover karte hain:
 JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + 8-step cap, token verification (mocked getMe),
 Back-button navigation, templates, log cap (20), draft cleanup,
@@ -438,7 +472,20 @@ editor screen me status dikhta hai; broadcast history: owner broadcast
 record hota hai (IST time + target + sent), max 5, newest pehle, khaali
 pe "Koi broadcast abhi tak nahi hua", owner-only + sirf Back; export/
 import: cmd_counts, new_user_alert, welcome_enabled round-trip + purane
-bots ke liye backfill defaults).
+bots ke liye backfill defaults),
+**v1.1.10** (custom /help text: set/reset/max-500, custom text /help pe
+jeetta hai, auto-help me /feedback list hota hai; per-bot restart:
+Confirm/Cancel screen, sirf wahi bot restart hota hai, stats/users
+bache rehte hain, start fail pe asli error, OFF bot pe OFF message,
+dusra user restart nahi kar sakta; per-bot block/unblock: Users screen
+se user tap → Block/Unblock toggle, blocked user ko sirf ek polite
+notice milta hai — na user record, na counts, na alert — owner kabhi
+block nahi hota, user row pe 🚫; child-bot /feedback: routing + owner
+DM (naam + id + text) + feedback_count, send fail pe bhi count badhta
+hai, AI OFF pe bhi chalta hai, cmd_counts me nahi gina jata; messages
+today: IST date roll-forward, Stats screen pe "Aaj: N msgs" + Feedback
+count, purane bots ke liye backfill; export/import: chaaro naye fields
+round-trip + purane bots ke liye backfill defaults).
 
 ## Notes / limits (v1)
 
