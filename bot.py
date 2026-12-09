@@ -36,7 +36,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.10"
+VERSION = "1.1.11"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -63,6 +63,11 @@ MAX_TOP_COMMANDS_SHOWN = 5
 # v1.1.10 limits: custom /help text, /feedback text per child bot.
 MAX_HELP_LEN = 500
 MAX_FEEDBACK_LEN = 300
+# v1.1.11 limits: per-bot DM to one user (My Bots -> Users -> user).
+MAX_USER_MESSAGE_LEN = 300
+# v1.1.11: per-bot AI reply length (max_tokens). Medium = default.
+AI_LENGTH_OPTIONS = {"short": 150, "medium": 400, "long": 800}
+AI_LENGTH_LABELS = {"short": "Short", "medium": "Medium", "long": "Long"}
 # v1.1.10: reply a user gets after /feedback is accepted.
 FEEDBACK_THANKS = "Shukriya! Feedback bhej diya ✅"
 # v1.1.10: polite notice a user blocked on ONE child bot gets instead
@@ -334,6 +339,14 @@ class Store:
             # blocked user gets one polite notice per message and no
             # other handling. The bot's owner can never be blocked.
             "blocked_ids": [],
+            # Per-bot AI reply length (v1.1.11): max_tokens for the
+            # child AI call — 150 (Short), 400 (Medium, default),
+            # 800 (Long). Picked in My Bots -> AI Length.
+            "ai_max_tokens": 400,
+            # Per-bot AI in groups (v1.1.11): False = group-chat
+            # messages get NO AI chat reply (keywords/commands still
+            # work; DM AI chat is unaffected). Default True.
+            "ai_in_groups": True,
             # /feedback count (v1.1.10): how many feedbacks users
             # sent to this bot (shown on the Stats screen).
             "feedback_count": 0,
@@ -527,6 +540,12 @@ def _normalize_bot_fields(bot: dict) -> None:
     # a daily_msgs without a valid date/count is backfilled to today
     # with count 0, so pre-v1.1.10 bots behave like new ones.
     bot.setdefault("help_text", None)
+    # (v1.1.11): per-bot AI reply length + AI in groups. A damaged
+    # ai_max_tokens (not one of 150/400/800) is reset to the Medium
+    # default 400, so pre-v1.1.11 bots behave like new ones.
+    tokens = bot.get("ai_max_tokens")
+    bot["ai_max_tokens"] = (tokens if tokens in (150, 400, 800) else 400)
+    bot.setdefault("ai_in_groups", True)
     blocked = bot.get("blocked_ids")
     if not isinstance(blocked, list):
         bot["blocked_ids"] = []
@@ -880,6 +899,25 @@ TEMPLATES = {
             },
         },
     },
+    "motivation": {
+        "label": "💪 Motivation Bot",
+        "desc": "Motivation aur positivity wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 💪 Main tumhara motivation bot hoon — jab bhi low feel karo, /motivate likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 💪 Main tumhara motivation bot hoon — jab bhi low feel karo, /motivate likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/motivate — aaj ki motivation\n/about — bot ke baare me", "buttons": []},
+                "/motivate": {"text": "💪 Yaad rakho: chhote kadam bhi aage badhte hain.\nAaj ek chhota sa kaam poora karo — kal khud pe garv hoga! 🙂", "buttons": []},
+            },
+            "keywords": {
+                "motivate": "💪 Chalo, ek chhota kadam aaj hi lete hain — tum kar sakte ho!",
+                "inspire": "✨ Sapne wo nahi jo neend me aaye — sapne wo hain jo neend uda de. Aage badho!",
+                "sad": "💛 Sad feel hona normal hai, dost. Ek gehri saans lo — kal naya din hai, aur tum strong ho 🙂",
+                "tired": "😴 Thak gaye ho? Thoda rest lo, paani piyo — phir dobara shuru karo. Haar mat maano 💪",
+            },
+        },
+    },
 }
 
 
@@ -982,7 +1020,8 @@ def ai_model_order(provider: str, store: Store) -> list:
     return models
 
 
-def _ai_post_with_key(provider: str, model: str, messages: list, key: str):
+def _ai_post_with_key(provider: str, model: str, messages: list, key: str,
+                      max_tokens: int = 800):
     """One synchronous chat-completions call with an EXPLICIT key.
     Returns reply text or None. Sets _AI_LAST_POST_ERROR. The key is
     never logged. The caller decides whose key this is — the master's
@@ -998,7 +1037,7 @@ def _ai_post_with_key(provider: str, model: str, messages: list, key: str):
     body = json.dumps({
         "model": model,
         "messages": messages,
-        "max_tokens": 800,
+        "max_tokens": max_tokens,
         "temperature": 0.7,
     }).encode("utf-8")
     headers = {
@@ -1278,7 +1317,8 @@ async def child_ai_chain_reply(bot: dict, messages, user_text: str = "",
                 continue
             try:
                 out = await asyncio.to_thread(
-                    _ai_post_with_key, provider, model, messages, key)
+                    _ai_post_with_key, provider, model, messages, key,
+                    max_tokens=bot_ai_max_tokens(bot))
             except Exception:
                 failed[provider] = "thread fail"
                 out = None
@@ -1715,6 +1755,116 @@ def ai_lang_instruction(bot: dict) -> str:
     already says Hinglish."""
     lang = (bot.get("ai_lang") or "hinglish").strip().lower()
     return AI_LANG_INSTRUCTION.get(lang, "")
+
+
+# --------------------------------------------------------------------------
+# v1.1.11 — per-bot AI reply length, AI in groups, usage summary,
+# per-bot DM to one user. Pure helpers (no network) except the one
+# async sender, which is best-effort like the v1.1.9 new-user alert.
+# None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def bot_ai_max_tokens(bot: dict) -> int:
+    """max_tokens for this bot's child AI calls (v1.1.11): 150/400/800.
+    Anything else (incl. a pre-v1.1.11 bot with no field) reads as the
+    Medium default 400 — never trusted blindly."""
+    tokens = bot.get("ai_max_tokens")
+    return tokens if tokens in (150, 400, 800) else 400
+
+
+def ai_length_label(bot: dict) -> str:
+    """The current AI Length choice label (Short/Medium/Long)."""
+    tokens = bot_ai_max_tokens(bot)
+    for key, value in AI_LENGTH_OPTIONS.items():
+        if value == tokens:
+            return AI_LENGTH_LABELS[key]
+    return "Medium"
+
+
+def set_bot_ai_length(store: Store, bot: dict, key: str) -> tuple:
+    """Set a child bot's AI reply length (short/medium/long).
+    Returns (ok, message)."""
+    key = (key or "").strip().lower()
+    if key not in AI_LENGTH_OPTIONS:
+        return False, "Ye length nahi hai — Short, Medium ya Long chuno."
+    bot["ai_max_tokens"] = AI_LENGTH_OPTIONS[key]
+    store.set_bot(bot)
+    return True, (
+        f"AI length set ho gayi ✅ ({AI_LENGTH_LABELS[key]})"
+    )
+
+
+def is_ai_in_groups_enabled(bot: dict) -> bool:
+    """True unless the owner switched AI in groups OFF for this bot.
+    Bots created before v1.1.11 have no field — they read as ON
+    (existing behaviour: groups got AI replies)."""
+    return bot.get("ai_in_groups", True) is not False
+
+
+def set_ai_in_groups(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's AI chat in groups on/off and save. OFF
+    only skips AI chat in group chats — keywords, commands and DM
+    AI chat keep working (route_child_message)."""
+    bot["ai_in_groups"] = bool(on)
+    store.set_bot(bot)
+
+
+def _msg_is_group(msg) -> bool:
+    """True when a child-bot message came from a group/supergroup
+    (v1.1.11). Works with a real Pyrogram ChatType enum and with a
+    plain "group"/"supergroup" string; a message with no chat info
+    (tests, old fakes) reads as a DM, never a group."""
+    ctype = getattr(getattr(msg, "chat", None), "type", None)
+    if ctype is None:
+        return False
+    name = getattr(ctype, "name", None) or str(ctype)
+    return name.strip().lower() in ("group", "supergroup")
+
+
+def usage_summary_text(store: Store) -> str:
+    """Owner Panel usage summary (v1.1.11): totals across ALL child
+    bots — bots, users (sum of per-bot user lists), messages,
+    feedbacks, and owner broadcasts recorded (broadcast_history)."""
+    bots = list(store.data.get("bots", {}).values())
+    total_users = sum(len(b.get("users", []) or []) for b in bots)
+    total_msgs = sum(b.get("msg_count", 0) or 0 for b in bots)
+    total_fb = sum(
+        b.get("feedback_count", 0)
+        if isinstance(b.get("feedback_count"), int) else 0
+        for b in bots)
+    total_bc = len(store.data.get("broadcast_history", []) or [])
+    return (
+        "📊 **Usage summary**\n\n"
+        f"Total bots: {len(bots)}\n"
+        f"Total users: {total_users}\n"
+        f"Total messages: {total_msgs}\n"
+        f"Total feedbacks: {total_fb}\n"
+        f"Broadcasts sent: {total_bc}"
+    )
+
+
+async def maybe_send_user_message(client, bot: dict, user_id: int,
+                                  text: str) -> tuple:
+    """Send ONE DM from a child bot to one of its users (v1.1.11) —
+    the dedicated send for My Bots -> Users -> user -> Message bhejo,
+    NOT the broadcast path. Returns (True, "") on success or
+    (False, reason) — the real send error, trimmed. Refuses the
+    bot's own owner and blocked users, and never raises."""
+    try:
+        user_id = int(user_id)
+    except (TypeError, ValueError):
+        return False, "user id galat hai"
+    if user_id == bot.get("owner_id"):
+        return False, "owner ko is tarah message nahi bhej sakte 🙂"
+    if is_bot_user_blocked(bot, user_id):
+        return False, "ye user blocked hai"
+    if client is None:
+        return False, "bot abhi start nahi hai — pehle bot On karo"
+    try:
+        await client.send_message(user_id, text)
+        return True, ""
+    except Exception as exc:
+        return False, (str(exc) or type(exc).__name__)[:100]
 
 
 def child_ai_system_prompt(bot: dict) -> str:
@@ -2512,10 +2662,14 @@ async def restart_child_bot(store: Store, bot: dict) -> tuple:
 
 
 def route_child_message(bot: dict, text: str, user_id: int,
-                        now: float = None) -> dict:
+                        now: float = None, is_group: bool = False) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
-    ai=True means: no fixed reply — answer with the bot's AI chat."""
+    ai=True means: no fixed reply — answer with the bot's AI chat.
+    (v1.1.11) is_group=True when the message came from a group chat:
+    with AI in groups OFF, group AI chat is simply ignored (text None,
+    ai False) — keywords and commands still work, DM AI chat is
+    unaffected."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -2574,6 +2728,11 @@ def route_child_message(bot: dict, text: str, user_id: int,
         if not is_bot_ai_enabled(bot):
             return {"text": bot_ai_fallback_text(bot),
                     "buttons": None, "ai": False}
+        # v1.1.11: AI in groups OFF — a group AI-chat message is
+        # simply ignored (no reply at all, no AI call, no cooldown
+        # notice). Keywords/commands above already answered.
+        if is_group and not is_ai_in_groups_enabled(bot):
+            return {"text": None, "buttons": None, "ai": False}
         # v1.1.8: per-user cooldown for AI chat only — too-fast
         # messages get one short notice and no AI call.
         if cooldown_blocked(bot, user_id, now=now):
@@ -2659,12 +2818,18 @@ def manage_kb(bot):
     alert_toggle = ("🔔 New user alert: ON ✅"
                     if is_new_user_alert_enabled(bot)
                     else "🔔 New user alert: OFF ⛔")
+    # v1.1.11: AI reply length + AI in groups toggle.
+    aigroups_toggle = ("👥 AI in Groups: ON ✅"
+                       if is_ai_in_groups_enabled(bot)
+                       else "👥 AI in Groups: OFF ⛔")
     return InlineKeyboardMarkup([
         [_btn(toggle, f"toggle:{bot['id']}"), _btn("✏️ Edit", f"edit:{bot['id']}")],
         [_btn("✏️ Welcome", f"welcome:{bot['id']}"), _btn("📊 Stats", f"bstats:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
         [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
+        [_btn(f"✂️ AI Length: {ai_length_label(bot)}", f"ailen:{bot['id']}"),
+         _btn(aigroups_toggle, f"aigroups:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
@@ -2701,14 +2866,40 @@ def bot_users_kb(bot):
 def botuser_kb(bot, user_id):
     """One user's block/unblock screen keyboard (v1.1.10): a single
     Block/Unblock toggle (never shown for the bot's owner — the
-    owner can never be blocked), plus Back."""
+    owner can never be blocked), plus Back. (v1.1.11) Message bhejo:
+    the owner can DM this user from the child bot (blocked users and
+    the owner get a polite refusal instead)."""
     rows = []
     if int(user_id) != bot.get("owner_id"):
         label = ("✅ Unblock karo" if is_bot_user_blocked(bot, user_id)
                  else "🚫 Block karo")
         rows.append([_btn(label, f"buserblock:{bot['id']}:{user_id}")])
+        rows.append([_btn("✉️ Message bhejo",
+                          f"busermsg:{bot['id']}:{user_id}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
+
+
+def ailen_kb(bot):
+    """AI Length picker keyboard (v1.1.11): Short / Medium / Long,
+    current value marked."""
+    cur = bot_ai_max_tokens(bot)
+    rows = []
+    for key, tokens in AI_LENGTH_OPTIONS.items():
+        mark = "✅ " if tokens == cur else ""
+        rows.append([_btn(f"{mark}{AI_LENGTH_LABELS[key]} ({tokens} tokens)",
+                          f"ailen_set:{key}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
+
+
+def busermsg_confirm_kb():
+    """Per-user DM confirm (v1.1.11) — mirrors the per-bot broadcast
+    confirm, with its own callbacks."""
+    return InlineKeyboardMarkup([
+        [_btn("✅ Haan, bhejo", "busermsg_send")],
+        [_btn("❌ Cancel", "busermsg_cancel")],
+    ])
 
 
 def ailang_kb(bot):
@@ -2853,6 +3044,7 @@ def panel_kb():
         [_btn("🤖 All Bots", "panel_bots"), _btn("🧠 AI Settings", "panel_ai")],
         [_btn("📣 Broadcast", "panel_broadcast"), _btn("📜 Logs", "panel_logs")],
         [_btn("📜 Broadcast history", "panel_bcast_history")],
+        [_btn("📊 Usage", "panel_usage")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_back_btn()],
     ])
@@ -2931,7 +3123,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "🤖 AI ON/OFF, 🌐 AI Language, 📣 Broadcast, 🏷️ Rename, "
             "🔔 Welcome ON/OFF, 🔔 New user alert, 🧹 Reset stats, "
             "📝 Commands, 💬 Fallback, ⏱️ Cooldown, ℹ️ About, "
-            "📝 Help text, 🔄 Restart, "
+            "📝 Help text, 🔄 Restart, ✂️ AI Length, "
+            "👥 AI in Groups, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -2959,6 +3152,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
                 f"AI replies: {'ON ✅' if is_bot_ai_enabled(bot) else 'OFF ⛔'}"
                 f" | Language: {lang}\n"
+                f"AI length: {ai_length_label(bot)} | "
+                f"AI in groups: {'ON ✅' if is_ai_in_groups_enabled(bot) else 'OFF ⛔'}\n"
                 f"AI key: {bot_ai_key_status(bot)}\n"
                 f"Help text: {help_state}\n"
                 f"Custom commands: {len(bot.get('custom_commands') or {})}/"
@@ -3031,6 +3226,17 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 "Bot ki AI is language me jawab degi. "
                 "Hinglish = pehle jaisa (default).",
                 ailang_kb(bot))
+    if screen == "ailength":
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        return (f"✂️ **{bot_display_name(bot)} — AI Length**\n\n"
+                f"Abhi ki length: {ai_length_label(bot)} "
+                f"({bot_ai_max_tokens(bot)} tokens)\n\n"
+                "Short = chhote jawab (150 tokens), Medium = normal "
+                "(400 tokens, default), Long = lambe jawab (800 tokens). "
+                "Ye sirf is bot ki AI chat pe lagega.",
+                ailen_kb(bot))
     if screen == "schedules":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -3222,6 +3428,10 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
         return (broadcast_history_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_usage":
+        # v1.1.11: read-only totals across ALL child bots. Back only.
+        return (usage_summary_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bot":
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
@@ -3321,6 +3531,8 @@ def get_session(user_id: int) -> dict:
             "pending_username": None,
             "pending_broadcast": None,
             "pending_bbc": None,  # v1.1.7: per-bot broadcast text
+            "pending_busermsg": None,  # v1.1.11: DM text for one user
+            "busermsg_uid": None,  # v1.1.11: target user id for the DM
             "bc_target": "all",  # v1.1.5: broadcast target (all/owners/no_bots)
             "desc": "",
         }
@@ -3479,7 +3691,8 @@ def _register_child_handlers(client: Client, bot_id: str):
             await msg.reply_text(f"📣 Broadcast ho gaya — {sent} users ko bheja.")
             return
 
-        routed = route_child_message(bot, text, user.id)
+        routed = route_child_message(bot, text, user.id,
+                                     is_group=_msg_is_group(msg))
         # v1.1.10: /feedback — forward it to the bot's owner (the
         # master bot's client sends it when available, else this
         # child bot's client) and count it. The thanks reply comes
@@ -4479,6 +4692,83 @@ def register_master_handlers(app: Client):
                                 + f": {uid}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.11: DM one user from the child bot ------------
+            if data.startswith("busermsg:"):
+                parts = data[len("busermsg:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    uid = int(parts[1])
+                    if bot and bot["owner_id"] == user_id:
+                        if uid == bot.get("owner_id"):
+                            await query.message.edit_text(
+                                "Owner ko is tarah message nahi bhej "
+                                "sakte 🙂",
+                                reply_markup=botuser_kb(bot, uid),
+                            )
+                            return
+                        if is_bot_user_blocked(bot, uid):
+                            await query.message.edit_text(
+                                "🚫 Ye user blocked hai — pehle unblock "
+                                "karo, phir message bhejo.",
+                                reply_markup=botuser_kb(bot, uid),
+                            )
+                            return
+                        name = "—"
+                        for u in bot.get("users", []) or []:
+                            if isinstance(u, dict) and u.get("id") == uid:
+                                name = (u.get("name") or "—").strip() or "—"
+                                break
+                        sess["mode"] = "busermsg"
+                        sess["bot_id"] = bot["id"]
+                        sess["busermsg_uid"] = uid
+                        await query.message.edit_text(
+                            f"✉️ **{name}** (`{uid}`) ko message bhejo\n\n"
+                            f"Bot: {bot.get('name')}\n\n"
+                            f"Message likho (max {MAX_USER_MESSAGE_LEN} "
+                            "chars). Ye is bot se user ko DM jayega.",
+                            reply_markup=InlineKeyboardMarkup(
+                                [[_back_btn()]]),
+                        )
+                return
+            if data == "busermsg_send":
+                body = (sess.get("pending_busermsg") or "").strip()
+                bot_id = sess.get("bot_id")
+                uid = sess.get("busermsg_uid")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not body or not bot or uid is None:
+                    await query.message.edit_text(
+                        "Message nahi mila — dobara try karo.",
+                        reply_markup=main_menu_kb(user_id),
+                    )
+                    return
+                if bot["owner_id"] != user_id:
+                    return
+                client = CHILD_CLIENTS.get(bot["id"])
+                ok, err = await maybe_send_user_message(
+                    client, bot, uid, body)
+                sess["pending_busermsg"] = None
+                sess["busermsg_uid"] = None
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                if ok:
+                    log_event(store, bot["id"],
+                              f"user ko DM bheja: {uid}")
+                    await query.message.edit_text(
+                        f"✅ Message bhej diya — `{uid}` ko.",
+                        reply_markup=manage_kb(bot),
+                    )
+                else:
+                    await query.message.edit_text(
+                        f"❌ Message nahi bheja ja saka — {err}",
+                        reply_markup=manage_kb(bot),
+                    )
+                return
+            if data == "busermsg_cancel":
+                sess["pending_busermsg"] = None
+                sess["busermsg_uid"] = None
+                sess["mode"] = "idle"
+                await show_screen(query, store, sess)
+                return
             # -- v1.1.8: custom commands / fallback / cooldown / about --
             if data.startswith("cmds:"):
                 nav.push("customcmds", bot_id=data[len("cmds:"):])
@@ -4566,6 +4856,36 @@ def register_master_handlers(app: Client):
                     if ok:
                         log_event(store, bot["id"],
                                   f"cooldown: {COOLDOWN_LABELS[int(secs)]}")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.11: AI reply length picker + AI in groups -----
+            if data.startswith("ailen:"):
+                nav.push("ailength", bot_id=data[len("ailen:"):])
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("ailen_set:"):
+                key = data[len("ailen_set:"):]
+                bot_id = (nav.current()[1].get("bot_id")
+                          or sess.get("bot_id") or "")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if bot and bot["owner_id"] == user_id:
+                    ok, _info = set_bot_ai_length(store, bot, key)
+                    if ok:
+                        log_event(store, bot["id"],
+                                  f"AI length: {AI_LENGTH_LABELS[key]}")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("aigroups:"):
+                bot_id = data[len("aigroups:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_ai_in_groups(store, bot,
+                                     not is_ai_in_groups_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "AI in groups "
+                        + ("ON" if is_ai_in_groups_enabled(bot) else "OFF")
+                        + " kiya")
                 await show_screen(query, store, sess)
                 return
             if data.startswith("about:"):
@@ -4657,6 +4977,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_bcast_history":
                 nav.push("panel_bcast_history")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_usage":
+                nav.push("panel_usage")
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
@@ -4923,6 +5247,49 @@ def register_master_handlers(app: Client):
                 f"({len(recipients)} users ko jayega):\n\n"
                 f"{text}\n\nBhejun?",
                 reply_markup=bbc_confirm_kb(),
+            )
+            return
+        if mode == "busermsg":
+            # v1.1.11: DM text for one user -> preview + confirm.
+            bot_id = sess.get("bot_id")
+            uid = sess.get("busermsg_uid")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot or uid is None:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if uid == bot.get("owner_id"):
+                await msg.reply_text(
+                    "Owner ko is tarah message nahi bhej sakte 🙂")
+                sess["mode"] = "idle"
+                return
+            if is_bot_user_blocked(bot, uid):
+                await msg.reply_text(
+                    "🚫 Ye user blocked hai — pehle unblock karo.",
+                    reply_markup=manage_kb(bot),
+                )
+                sess["mode"] = "idle"
+                sess["bot_id"] = None
+                return
+            if len(text) > MAX_USER_MESSAGE_LEN:
+                await msg.reply_text(
+                    f"❌ Message bahut lamba hai ({len(text)} chars) — "
+                    f"max {MAX_USER_MESSAGE_LEN} chars.\n"
+                    "Dobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            name = "—"
+            for u in bot.get("users", []) or []:
+                if isinstance(u, dict) and u.get("id") == uid:
+                    name = (u.get("name") or "—").strip() or "—"
+                    break
+            sess["pending_busermsg"] = text
+            sess["mode"] = "idle"
+            await msg.reply_text(
+                f"✉️ **Message preview** — {name} (`{uid}`) ko jayega:\n\n"
+                f"{text}\n\nBhejun?",
+                reply_markup=busermsg_confirm_kb(),
             )
             return
         if mode == "kw_add":

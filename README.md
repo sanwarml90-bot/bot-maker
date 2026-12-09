@@ -1,7 +1,41 @@
-# Bot Creater v1.1.10 🤖
+# Bot Creater v1.1.11 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.11 — Usage summary, Motivation Bot template, AI reply length, AI in groups, DM to one user (2026-12-09)
+
+Cycle 7 of the 30-min improvement loop.
+
+- **📊 Owner Panel → Usage summary** — Owner Panel me naya button:
+  sab child bots ke totals ek screen pe — total bots, total users
+  (per-bot user lists ka sum), total messages, total feedbacks aur
+  broadcasts sent (owner broadcast history). Read-only screen hai,
+  sirf Back button.
+- **💪 New template: Motivation Bot** — New Bot picker me chhatha
+  template. Motivational welcome, keywords (`motivate`, `inspire`,
+  `sad`, `tired` — har ek pe chhota encouraging Hinglish reply) aur
+  `/motivate` command (fixed motivational reply). AI chat OFF rehta
+  hai — ye template fixed replies se chalta hai.
+- **✂️ Per-bot AI reply length** — My Bots → bot → AI Length: Short
+  (150 tokens) / Medium (400, default) / Long (800). Child bot ki AI
+  call me ye `max_tokens` use hota hai — Short = chhote jawab, Long =
+  lambe jawab. Manage screen pe abhi ki choice dikhti hai. Purane
+  bots ke liye Medium (400) backfill hota hai; export/import me
+  `ai_max_tokens` round-trip karta hai.
+- **👥 Per-bot AI in groups** — My Bots → bot → "AI in Groups: ON/OFF"
+  toggle (default ON — pehle jaisa behaviour). OFF ho to group-chat
+  messages pe child bot koi AI chat reply nahi deta (message simply
+  ignore hota hai — na reply, na AI call, na cooldown notice);
+  keywords aur commands group me phir bhi chalte hain, aur DM AI chat
+  bilkul unaffected rehta hai. Purane bots ke liye ON backfill hota hai.
+- **📩 Per-bot DM to one user** — My Bots → bot → Users → kisi user pe
+  tap karo → "✉️ Message bhejo". Owner message likhta hai (max 300
+  chars), preview me target user ka naam dikhta hai, Confirm pe child
+  bot user ko DM bhejta hai (dedicated send — broadcast path nahi).
+  Success pe "Message bhej diya ✅", fail ho to asli send error
+  dikhta hai. Blocked user ko message nahi bheja ja sakta ("blocked
+  hai"), aur bot ke apne owner ko is tarah message nahi bheja ja sakta.
 
 ## v1.1.10 — Custom /help text, per-bot restart, per-bot block/unblock, child-bot /feedback, messages today (2026-12-09)
 

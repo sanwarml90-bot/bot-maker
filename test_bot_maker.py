@@ -1,4 +1,4 @@
-"""Tests for Bot Creater v1.1.8. Run: python test_bot_maker.py (exit code 0 = pass).
+"""Tests for Bot Creater v1.1.11. Run: python test_bot_maker.py (exit code 0 = pass).
 
 Covers: JSON store save/load, max-3-bots enforcement, child command routing,
 agent-loop completion marker + step cap, token verification (mocked getMe),
@@ -1355,7 +1355,7 @@ class TestV114ChildAIChain(unittest.IsolatedAsyncioTestCase):
         os.environ["OPENROUTER_API_KEY"] = "sk-or-masterkey123"
         os.environ["GROQ_API_KEY"] = "gsk_masterkey123"
         calls = []
-        bm._ai_post_with_key = lambda p, m, msgs, k: \
+        bm._ai_post_with_key = lambda p, m, msgs, k, max_tokens=800: \
             calls.append((p, m, k)) or "x"
         bm._ai_post = lambda p, m, msgs: \
             calls.append(("MASTER", p, m)) or "x"
@@ -1371,7 +1371,8 @@ class TestV114ChildAIChain(unittest.IsolatedAsyncioTestCase):
                           "sk-or-ownerkey456")
         calls = []
 
-        def fake_post_with_key(provider, model, messages, key):
+        def fake_post_with_key(provider, model, messages, key,
+                               max_tokens=800):
             calls.append((provider, model, key))
             return "hello dost, kya haal hai?"
 
@@ -2200,7 +2201,7 @@ class TestV116ChildAIModelChain(unittest.IsolatedAsyncioTestCase):
         bm.set_bot_ai_model(self.store, self.bot, "qwen/qwen3.8-27b")
         calls = []
 
-        def fake_post(provider, model, messages, key):
+        def fake_post(provider, model, messages, key, max_tokens=800):
             calls.append((provider, model, key))
             return "hello dost, kya haal hai?"
 
@@ -2217,7 +2218,7 @@ class TestV116ChildAIModelChain(unittest.IsolatedAsyncioTestCase):
                           "sk-or-ownerkey456")
         self.assertTrue(self.store.set_ai_model(bm.AI_MODELS[1]["id"]))
         calls = []
-        bm._ai_post_with_key = lambda p, m, msgs, k: \
+        bm._ai_post_with_key = lambda p, m, msgs, k, max_tokens=800: \
             calls.append((p, m, k)) or "hi dost!"
         content, err = await bm.child_ai_chain_reply(
             self.bot, self._msgs(), user_text="hi", store=self.store)
@@ -4709,6 +4710,587 @@ class TestV1110Flows(unittest.IsolatedAsyncioTestCase):
             text = q.message.edited[-1][0]
             self.assertIn("Aaj: 2 msgs", text)
             self.assertIn("Feedback: 2", text)
+
+
+# --------------------------------------------------------------------------
+# v1.1.11 — Owner Panel Usage summary, Motivation Bot template, per-bot
+# AI reply length, per-bot AI in groups, per-bot DM to one user.
+# --------------------------------------------------------------------------
+
+class TestV1111Helpers(unittest.TestCase):
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+
+    def test_new_bot_has_v1111_defaults(self):
+        self.assertEqual(self.bot.get("ai_max_tokens"), 400)
+        self.assertTrue(self.bot.get("ai_in_groups"))
+
+    def test_usage_summary_totals_across_bots(self):
+        bot2, err = self.store.create_bot(
+            111, "TOKEN-y", "Second Bot", "secondbot")
+        self.assertIsNone(err)
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.record_bot_user(self.bot, 556, "Meena")
+        bm.record_bot_user(bot2, 777, "Amit")
+        self.bot["msg_count"] = 10
+        bot2["msg_count"] = 5
+        self.bot["feedback_count"] = 2
+        bot2["feedback_count"] = 1
+        self.store.set_bot(self.bot)
+        self.store.set_bot(bot2)
+        bm.record_broadcast_history(self.store, "👥 All users", 3)
+        text = bm.usage_summary_text(self.store)
+        self.assertIn("Total bots: 2", text)
+        self.assertIn("Total users: 3", text)
+        self.assertIn("Total messages: 15", text)
+        self.assertIn("Total feedbacks: 3", text)
+        self.assertIn("Broadcasts sent: 1", text)
+
+    def test_usage_summary_empty_store(self):
+        store, _ = _make_store()
+        text = bm.usage_summary_text(store)
+        self.assertIn("Total bots: 0", text)
+        self.assertIn("Total users: 0", text)
+        self.assertIn("Total messages: 0", text)
+        self.assertIn("Total feedbacks: 0", text)
+        self.assertIn("Broadcasts sent: 0", text)
+
+    def test_motivation_template_in_picker_and_builds(self):
+        self.assertIn("motivation", bm.TEMPLATES)
+        self.assertIn("💪", bm.TEMPLATES["motivation"]["label"])
+        ok = bm.apply_template(self.bot, "motivation")
+        self.assertTrue(ok)
+        self.assertIn("motivation", self.bot["welcome"].lower())
+        self.assertIn("/motivate", self.bot["commands"])
+        self.assertIn("kadam",
+                      self.bot["commands"]["/motivate"]["text"].lower())
+        self.assertEqual(
+            set(self.bot["keywords"]),
+            {"motivate", "inspire", "sad", "tired"})
+        # Unknown template still rejected.
+        self.assertFalse(bm.apply_template(self.bot, "nope"))
+
+    def test_set_ai_length_valid_invalid_and_label(self):
+        for key, tokens, label in (("short", 150, "Short"),
+                                   ("medium", 400, "Medium"),
+                                   ("long", 800, "Long")):
+            ok, msg = bm.set_bot_ai_length(self.store, self.bot, key)
+            self.assertTrue(ok, msg)
+            self.assertIn(label, msg)
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["ai_max_tokens"], tokens)
+            self.assertEqual(bm.bot_ai_max_tokens(got), tokens)
+            self.assertEqual(bm.ai_length_label(got), label)
+        ok, msg = bm.set_bot_ai_length(self.store, self.bot, "huge")
+        self.assertFalse(ok)
+        self.assertIn("length", msg)
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["ai_max_tokens"], 800)
+
+    def test_bot_ai_max_tokens_falls_back_for_bad_values(self):
+        for bad in (None, 0, 999, "400"):
+            self.bot["ai_max_tokens"] = bad
+            self.assertEqual(bm.bot_ai_max_tokens(self.bot), 400)
+            self.assertEqual(bm.ai_length_label(self.bot), "Medium")
+
+    def test_ai_in_groups_toggle_helpers(self):
+        self.assertTrue(bm.is_ai_in_groups_enabled(self.bot))
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        self.assertFalse(bm.is_ai_in_groups_enabled(
+            self.store.get_bot(self.bot["id"])))
+        bm.set_ai_in_groups(self.store, self.bot, True)
+        self.assertTrue(bm.is_ai_in_groups_enabled(
+            self.store.get_bot(self.bot["id"])))
+
+    def test_normalize_backfills_v1111_fields(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("ai_max_tokens", None)
+        b.pop("ai_in_groups", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["ai_max_tokens"], 400)
+        self.assertTrue(got["ai_in_groups"])
+        # A damaged ai_max_tokens is reset to Medium, not trusted.
+        self.bot["ai_max_tokens"] = 9999
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["ai_max_tokens"], 400)
+
+    def test_export_import_roundtrip_new_fields(self):
+        bm.set_bot_ai_length(self.store, self.bot, "long")
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        raw = bm.export_data_bytes(self.store)
+        exported = json.loads(raw.decode("utf-8"))
+        exp_bot = exported["bots"][self.bot["id"]]
+        self.assertEqual(exp_bot["ai_max_tokens"], 800)
+        self.assertFalse(exp_bot["ai_in_groups"])
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertEqual(got["ai_max_tokens"], 800)
+        self.assertFalse(got["ai_in_groups"])
+
+    def test_old_bot_backfilled_on_load(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("ai_max_tokens", None)
+        b.pop("ai_in_groups", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertEqual(got["ai_max_tokens"], 400)
+        self.assertTrue(got["ai_in_groups"])
+
+
+class TestV1111Routing(unittest.TestCase):
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+
+    def test_group_ai_chat_ignored_when_toggle_off(self):
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999,
+                                   is_group=True)
+        self.assertFalse(r["ai"])
+        self.assertIsNone(r["text"])
+
+    def test_dm_ai_chat_still_works_when_toggle_off(self):
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999,
+                                   is_group=False)
+        self.assertTrue(r["ai"])
+        self.assertIsNone(r["text"])
+
+    def test_group_ai_chat_works_when_toggle_on(self):
+        r = bm.route_child_message(self.bot, "kuch bhi bolo", 999,
+                                   is_group=True)
+        self.assertTrue(r["ai"])
+
+    def test_group_keywords_and_commands_still_work_when_off(self):
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        r = bm.route_child_message(self.bot, "hi dost", 999,
+                                   is_group=True)
+        self.assertFalse(r["ai"])
+        self.assertEqual(r["text"], "Hiee! 🙂")
+        r = bm.route_child_message(self.bot, "/help", 999, is_group=True)
+        self.assertFalse(r["ai"])
+        self.assertIn("/start", r["text"])
+
+    def test_msg_is_group_handles_enum_string_and_missing(self):
+        class _Chat:
+            def __init__(self, ctype):
+                self.type = ctype
+
+        class _Msg:
+            def __init__(self, chat):
+                self.chat = chat
+
+        class _FakeEnum:
+            def __init__(self, name):
+                self.name = name
+
+        self.assertTrue(bm._msg_is_group(_Msg(_Chat("group"))))
+        self.assertTrue(bm._msg_is_group(_Msg(_Chat("supergroup"))))
+        self.assertTrue(bm._msg_is_group(_Msg(_Chat(_FakeEnum("GROUP")))))
+        self.assertTrue(
+            bm._msg_is_group(_Msg(_Chat(_FakeEnum("SUPERGROUP")))))
+        self.assertFalse(bm._msg_is_group(_Msg(_Chat("private"))))
+        self.assertFalse(bm._msg_is_group(_Msg(None)))
+        self.assertFalse(bm._msg_is_group(_Msg(_Chat(None))))
+        self.assertFalse(bm._msg_is_group(object()))
+
+
+class TestV1111ChildAIChain(unittest.IsolatedAsyncioTestCase):
+    """The child AI call receives the bot's picked max_tokens."""
+
+    _KEY_ENV = ("OPENROUTER_API_KEY", "GROQ_API_KEY", "GEMINI_API_KEY")
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self._old_env = {k: os.environ.get(k) for k in self._KEY_ENV}
+        self._old_post_with_key = bm._ai_post_with_key
+        bm._AI_LAST_429.clear()
+        os.environ["OPENROUTER_API_KEY"] = "<redacted>"
+
+    def tearDown(self):
+        bm._ai_post_with_key = self._old_post_with_key
+        bm._AI_LAST_429.clear()
+        for k, v in self._old_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    async def test_child_ai_call_uses_picked_max_tokens(self):
+        bm.set_bot_ai_key(self.store, self.bot, "openrouter",
+                          "sk-or-testownerkey1")
+        bm.set_bot_ai_length(self.store, self.bot, "short")
+        seen = []
+
+        def fake_post(provider, model, messages, key, max_tokens=800):
+            seen.append(max_tokens)
+            return "short jawab 🙂"
+
+        bm._ai_post_with_key = fake_post
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, [{"role": "user", "content": "hi"}],
+            user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(content, "short jawab 🙂")
+        self.assertEqual(seen, [150])
+        # Long pick reaches the call too.
+        bm.set_bot_ai_length(self.store, self.bot, "long")
+        seen.clear()
+        content, err = await bm.child_ai_chain_reply(
+            self.bot, [{"role": "user", "content": "hi"}],
+            user_text="hi", store=self.store)
+        self.assertIsNone(err)
+        self.assertEqual(seen, [800])
+
+
+class TestV1111ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: group AI chat
+    is ignored when the toggle is OFF, DM AI chat is not."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _route(self):
+        app = Client("t-child-v1111", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                if hh.callback.__name__ == "_route":
+                    return hh.callback
+        self.fail("child _route handler not found")
+
+    class _FakeChildChat:
+        def __init__(self, ctype):
+            self.type = ctype
+
+    class _FakeChildUser:
+        def __init__(self, uid, name):
+            self.id = uid
+            self.first_name = name
+            self.is_bot = False
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, chat_type="private"):
+            self.from_user = TestV1111ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = None
+            self.chat = TestV1111ChildRoute._FakeChildChat(chat_type)
+            self.replied = []
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    async def test_group_ai_message_ignored_when_off(self):
+        route = await self._route()
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        # The bot has no AI key, so a DM would get the "not available"
+        # notice — a group message must get NOTHING at all.
+        msg = self._FakeChildMsg(555, "Rahul", "kuch bhi bolo",
+                                 chat_type="group")
+        await route(None, msg)
+        self.assertEqual(msg.replied, [])
+        # The message was still counted/recorded — only the AI reply
+        # is skipped.
+        self.assertEqual(self.store.get_bot(self.bot["id"])["msg_count"], 1)
+
+    async def test_dm_ai_message_not_ignored_when_off(self):
+        route = await self._route()
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        msg = self._FakeChildMsg(555, "Rahul", "kuch bhi bolo",
+                                 chat_type="private")
+        await route(None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        self.assertIn("AI", msg.replied[0])
+
+    async def test_group_ai_message_works_when_on(self):
+        route = await self._route()
+        msg = self._FakeChildMsg(555, "Rahul", "kuch bhi bolo",
+                                 chat_type="supergroup")
+        await route(None, msg)
+        self.assertEqual(len(msg.replied), 1)
+        self.assertIn("AI", msg.replied[0])
+
+    async def test_group_keyword_still_replies_when_off(self):
+        route = await self._route()
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        msg = self._FakeChildMsg(555, "Rahul", "hi dost",
+                                 chat_type="group")
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+
+
+class TestV1111Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots -> AI Length, AI in Groups, Users -> Message bhejo, and
+    Owner Panel -> Usage, driven through the master harness."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def _callback_with_client(self, h, client, data):
+        q = _FakeQuery(h.user_id, data)
+        await h.cbs["_callbacks"](client, q)
+        return q
+
+    def test_manage_keyboard_has_v1111_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"ailen:{self.bot['id']}", cbs)
+        self.assertIn(f"aigroups:{self.bot['id']}", cbs)
+        self.assertTrue(any("AI Length: Medium" in t for t in labels))
+        self.assertTrue(any("AI in Groups: ON" in t for t in labels))
+        # Nothing old was lost.
+        self.assertIn(f"toggle:{self.bot['id']}", cbs)
+        self.assertIn(f"bstats:{self.bot['id']}", cbs)
+        self.assertIn(f"del:{self.bot['id']}", cbs)
+        # Owner Panel has the Usage button.
+        panel_cbs = [b.callback_data for row in bm.panel_kb().inline_keyboard
+                     for b in row]
+        self.assertIn("panel_usage", panel_cbs)
+        # New template is in the picker.
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:motivation", tpl_cbs)
+
+    def test_manage_screen_shows_ai_length_and_groups(self):
+        bm.set_bot_ai_length(self.store, self.bot, "long")
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        nav = bm.NavStack()
+        nav.push("manage", bot_id=self.bot["id"])
+        text, _kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("AI length: Long", text)
+        self.assertIn("AI in groups: OFF", text)
+
+    async def test_ai_length_picker_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"ailen:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("AI Length", text)
+            self.assertIn("Medium", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("ailen_set:short", cbs)
+            self.assertIn("ailen_set:medium", cbs)
+            self.assertIn("ailen_set:long", cbs)
+            q2 = await h.callback("ailen_set:short")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_max_tokens"], 150)
+            labels = [b.text for row in q2.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("Short" in t for t in labels))
+            # Back on the manage screen the new length shows.
+            q3 = await h.callback("back")
+            self.assertIn("AI length: Short", q3.message.edited[-1][0])
+
+    async def test_ai_length_picker_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback("ailen_set:long")
+            self.assertEqual(
+                self.store.get_bot(self.bot["id"])["ai_max_tokens"], 400)
+
+    async def test_ai_groups_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"aigroups:{self.bot['id']}")
+            self.assertFalse(bm.is_ai_in_groups_enabled(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in q.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("AI in Groups: OFF" in t for t in labels))
+            q2 = await h.callback(f"aigroups:{self.bot['id']}")
+            self.assertTrue(bm.is_ai_in_groups_enabled(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in q2.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertTrue(any("AI in Groups: ON" in t for t in labels))
+
+    async def test_ai_groups_toggle_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"aigroups:{self.bot['id']}")
+            self.assertTrue(bm.is_ai_in_groups_enabled(
+                self.store.get_bot(self.bot["id"])))
+
+    async def test_panel_usage_flow(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.bot["msg_count"] = 7
+        self.bot["feedback_count"] = 2
+        self.store.set_bot(self.bot)
+        bm.record_broadcast_history(self.store, "👥 All users", 3)
+        async with _MasterHarness(self.store, user_id=self.OWNER) as h:
+            q = await h.callback("panel_usage")
+            text = q.message.edited[-1][0]
+            self.assertIn("Usage summary", text)
+            self.assertIn("Total bots: 1", text)
+            self.assertIn("Total users: 1", text)
+            self.assertIn("Total messages: 7", text)
+            self.assertIn("Total feedbacks: 2", text)
+            self.assertIn("Broadcasts sent: 1", text)
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertEqual(cbs, ["back"])  # read-only: Back only
+
+    async def test_panel_usage_non_owner_blocked(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback("panel_usage")
+            self.assertEqual(q.message.edited, [])
+            self.assertTrue(any("sirf owner" in (t or "")
+                                for t, _ in q.answered))
+
+    async def test_busermsg_flow_sends_dm(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        child = _FakeMasterClient()
+        old_children = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS[self.bot["id"]] = child
+        try:
+            async with _MasterHarness(self.store) as h:
+                h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+                await h.callback(f"busers:{self.bot['id']}")
+                q = await h.callback(
+                    f"buser:{self.bot['id']}:555")
+                cbs = _kb_callbacks(q.message.edited[-1][1])
+                self.assertIn(f"busermsg:{self.bot['id']}:555", cbs)
+                q2 = await h.callback(f"busermsg:{self.bot['id']}:555")
+                self.assertEqual(h.sess()["mode"], "busermsg")
+                self.assertIn("Rahul", q2.message.edited[-1][0])
+                msg = await h.text("Hello Rahul, kaisa hai? 🙂")
+                self.assertTrue(any("Message preview" in t
+                                    for t, _ in msg.replied))
+                self.assertTrue(any("Rahul" in t
+                                    for t, _ in msg.replied))
+                self.assertIn("busermsg_send", _kb_callbacks(
+                    msg.replied[-1][1]))
+                q3 = await h.callback("busermsg_send")
+                self.assertIn("Message bhej diya",
+                              q3.message.edited[-1][0])
+                self.assertEqual(child.sent, [
+                    (555, "Hello Rahul, kaisa hai? 🙂")])
+                # The bot's own event log recorded the DM.
+                got = self.store.get_bot(self.bot["id"])
+                self.assertTrue(any("DM bheja" in e["event"]
+                                    for e in got["log"]))
+        finally:
+            bm.CHILD_CLIENTS.clear()
+            bm.CHILD_CLIENTS.update(old_children)
+
+    async def test_busermsg_too_long_rejected_stays_in_mode(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"busermsg:{self.bot['id']}:555")
+            self.assertEqual(h.sess()["mode"], "busermsg")
+            msg = await h.text("x" * (bm.MAX_USER_MESSAGE_LEN + 1))
+            self.assertTrue(any("bahut lamba" in t
+                                for t, _ in msg.replied))
+            self.assertEqual(h.sess()["mode"], "busermsg")
+
+    async def test_busermsg_cancel_clears(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            h.sess()["nav"].push("botuser", bot_id=self.bot["id"],
+                                 user_id=555)
+            await h.callback(f"busermsg:{self.bot['id']}:555")
+            await h.text("Hi Rahul!")
+            q = await h.callback("busermsg_cancel")
+            self.assertEqual(h.sess()["mode"], "idle")
+            self.assertIsNone(h.sess()["pending_busermsg"])
+            self.assertIn("Rahul", q.message.edited[-1][0])
+
+    async def test_busermsg_blocked_user_shows_blocked(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        bm.set_bot_user_blocked(self.store, self.bot, 555, True)
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"busermsg:{self.bot['id']}:555")
+            self.assertIn("blocked hai", q.message.edited[-1][0])
+            self.assertEqual(h.sess()["mode"], "idle")
+
+    async def test_busermsg_owner_has_no_button(self):
+        bm.record_bot_user(self.bot, 111, "Owner")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            q = await h.callback(f"buser:{self.bot['id']}:111")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertNotIn(f"busermsg:{self.bot['id']}:111", cbs)
+
+    async def test_busermsg_other_user_cannot(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        child = _FakeMasterClient()
+        old_children = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS[self.bot["id"]] = child
+        try:
+            async with _MasterHarness(self.store, user_id=999) as h:
+                await h.callback(f"busermsg:{self.bot['id']}:555")
+                self.assertEqual(h.sess()["mode"], "idle")
+                msg = await h.text("Hi Rahul!")
+                self.assertFalse(any("Message preview" in t
+                                     for t, _ in msg.replied))
+                self.assertEqual(child.sent, [])
+        finally:
+            bm.CHILD_CLIENTS.clear()
+            bm.CHILD_CLIENTS.update(old_children)
+
+    async def test_busermsg_send_failure_reports_real_error(self):
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
+        child = _FakeMasterClient(fail_uids={555})
+        old_children = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS[self.bot["id"]] = child
+        try:
+            async with _MasterHarness(self.store) as h:
+                await h.callback(f"busermsg:{self.bot['id']}:555")
+                await h.text("Hi Rahul!")
+                q = await h.callback("busermsg_send")
+                self.assertIn("nahi bheja ja saka",
+                              q.message.edited[-1][0])
+                self.assertIn("send fail", q.message.edited[-1][0])
+                self.assertEqual(child.sent, [])
+        finally:
+            bm.CHILD_CLIENTS.clear()
+            bm.CHILD_CLIENTS.update(old_children)
 
 
 if __name__ == "__main__":
