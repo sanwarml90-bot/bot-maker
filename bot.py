@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.28"
+VERSION = "1.1.29"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -285,6 +285,16 @@ TRAVEL_TIPS = [
     "✈️ Travel tip: Safar me hamesha ek power bank, paani ki bottle aur thoda cash saath rakho — network ya ATM na mile to bhi kaam chal jaye! 🙂",
     "✈️ Travel tip: Subah jaldi nikalna — bheed kam milti hai, photos achhe aate hain, aur din bhar ghumne ka time zyada milta hai! 🌞",
     "✈️ Travel tip: Trip ka budget pehle se tay kar lo — khana, rehne aur ghumne ke liye alag-alag kharcha likh lo, to trip ke end me surprise nahi hoga! 🙂",
+]
+# v1.1.29: fixed cricket facts/tips for the Cricket Bot
+# template — /cricket rotates through these (by message count),
+# like /trip rotates through TRAVEL_TIPS.
+CRICKET_FACTS = [
+    "🏏 Cricket fact: Cricket ki shuruaat 16th century me England me hui thi — pehle ye sirf bachchon ka khel tha, aaj duniya ka doosra sabse popular khel hai! 🏏",
+    "🏏 Cricket tip: Batting me footwork sabse zaroori hai — ball ko dekh kar pair aage-peeche karo, to shot timing apne aap behtar ho jayegi! 💪",
+    "🏏 Cricket fact: Ek ODI match me sabse zyada run 400+ bhi ban chuke hain — aur T20 me to 200+ run aam baat hai! Sixer maarna bhi ek kala hai! 😎",
+    "🏏 Cricket tip: Fielding me catch pakadne ke liye haath naram rakho — ball ko haath me aane do, phir dheere se band karo. Dropped catch match badal deta hai! 🙂",
+    "🏏 Cricket fact: Sachin Tendulkar ne international cricket me 100 centuries banayi hain — ye record aaj tak koi nahi tod paya! 🏆",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1261,6 +1271,16 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["travel_tips"] = [t for t in tips
                               if isinstance(t, str) and t.strip()]
+    # (v1.1.29): fixed cricket-fact list for the Cricket Bot
+    # template. A damaged cricket_facts is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.29 bots behave
+    # like new ones.
+    facts = bot.get("cricket_facts")
+    if not isinstance(facts, list):
+        bot["cricket_facts"] = []
+    else:
+        bot["cricket_facts"] = [f for f in facts
+                                if isinstance(f, str) and f.strip()]
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -1595,6 +1615,25 @@ def set_bot_ai_key(store: Store, bot: dict, provider: str,
     bot.setdefault("ai_keys", {})[provider] = key
     store.set_bot(bot)
     return True, "AI key save ho gayi ✅"
+
+
+def remove_bot_ai_key(store: Store, bot: dict,
+                      provider: str = "openrouter") -> tuple:
+    """Remove one per-bot AI key (v1.1.29): the stored key for this
+    provider is dropped and the bot's AI chat is switched OFF —
+    without a key the AI has no meaning, and the master's key is
+    NEVER used for a child bot. Returns (ok, message): when no
+    usable key is set, nothing is changed. The key value is never
+    returned, logged or displayed — only the masked status line
+    (bot_ai_key_masked / bot_ai_key_status) shows the change."""
+    if provider not in AI_PROVIDERS:
+        return False, "Unknown provider."
+    if not bot_ai_key(bot, provider):
+        return False, "Pehle se koi key nahi hai 🙂"
+    (bot.get("ai_keys") or {}).pop(provider, None)
+    bot["ai_chat"] = False
+    store.set_bot(bot)
+    return True, "AI key hata di gayi ✅ AI chat OFF ho gaya."
 
 
 def ensure_ai_key_or_disable(store: Store, bot: dict) -> bool:
@@ -2029,6 +2068,26 @@ TEMPLATES = {
             "travel_tips": TRAVEL_TIPS,
         },
     },
+    "cricket": {
+        "label": "🏏 Cricket Bot",
+        "desc": "Cricket facts aur tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🏏 Main tumhara cricket bot hoon — cricket ka fact ya tip chahiye to /cricket likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🏏 Main tumhara cricket bot hoon — cricket ka fact ya tip chahiye to /cricket likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/cricket — aaj ka cricket fact\n\nKeywords: cricket, score, match, khel", "buttons": []},
+                "/cricket": {"text": CRICKET_FACTS[0], "buttons": []},
+            },
+            "keywords": {
+                "cricket": "🏏 Cricket ka fact chahiye? /cricket likho — aaj ka fact milega!",
+                "score": "🏏 Score ki baat hai? /cricket likho — ek cricket fact milega!",
+                "match": "🏏 Match dekh rahe ho? /cricket likho — cricket ki ek baat jaan lo!",
+                "khel": "🏏 Khel ki baat hai? /cricket likho — ek cricket fact milega!",
+            },
+            "cricket_facts": CRICKET_FACTS,
+        },
+    },
 }
 
 
@@ -2083,6 +2142,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /trip never answers on a bot
     # that was re-templated away from Travel Bot.
     bot["travel_tips"] = list(patch.get("travel_tips", []))
+    # v1.1.29: same for the Cricket template's fixed fact list —
+    # any other template clears it, so /cricket never answers on
+    # a bot that was re-templated away from Cricket Bot.
+    bot["cricket_facts"] = list(patch.get("cricket_facts", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3126,6 +3189,10 @@ def build_stats_export_text(bot: dict) -> str:
         f"Total commands: {bot.get('cmd_count', 0)}",
         f"AI replies: {ai_replies_total(bot)}",
         f"AI errors: {ai_errors_total(bot)}",
+        # (v1.1.29) AI success rate + most active user — same
+        # values as the Stats screen.
+        f"AI success: {ai_success_rate_text(bot)}",
+        f"Sabse active user: {most_active_user_text(bot)}",
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
         # (v1.1.24) Messages this month + last month (IST), and the
@@ -3572,6 +3639,46 @@ def record_ai_error_count(bot: dict) -> None:
     the bot — this only ticks the counter, like record_ai_reply_count
     ticks ai_replies. A damaged stored value restarts at 1."""
     bot["ai_errors"] = ai_errors_total(bot) + 1
+
+
+def ai_success_rate_text(bot: dict) -> str:
+    """The AI success rate (v1.1.29): ai_replies /
+    (ai_replies + ai_errors) as a rounded percent. "—" when no AI
+    call has been counted yet (both are 0). Pure — computed, no
+    new stored field, so export/import round-trip is untouched."""
+    replies = ai_replies_total(bot)
+    errors = ai_errors_total(bot)
+    total = replies + errors
+    if total == 0:
+        return "—"
+    return f"{round(replies / total * 100)}%"
+
+
+def most_active_user_text(bot: dict) -> str:
+    """The bot's single most active user (v1.1.29): the top entry
+    of bot["user_msgs"] by count; ties go to the earliest-added
+    user (dict order — a strict > keeps the first max). The name
+    comes from bot["users"] when known, else the user id. "—"
+    when nobody has messaged yet. Pure — computed, no new stored
+    field. (The Top users list below still sorts by count, then
+    name — this one-line "sabse active" is the tie-by-first-seen
+    winner instead.)"""
+    msgs = bot.get("user_msgs") or {}
+    if not isinstance(msgs, dict):
+        return "—"
+    best_uid = None
+    best_n = 0
+    for uid, n in msgs.items():
+        if isinstance(uid, str) and isinstance(n, int) and n > best_n:
+            best_uid, best_n = uid, n
+    if best_uid is None:
+        return "—"
+    name = best_uid
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and str(u.get("id")) == best_uid:
+            name = (u.get("name") or "").strip() or best_uid
+            break
+    return f"{name} ({best_n} msgs)"
 
 
 def ai_daily_limit_reached(bot: dict, user_id: int, now=None) -> bool:
@@ -4108,6 +4215,10 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
         f"AI errors: {ai_errors_total(bot)}\n"
+        # (v1.1.29) AI success rate + most active user — computed,
+        # "—" when there is nothing to count yet.
+        f"AI success: {ai_success_rate_text(bot)}\n"
+        f"Sabse active user: {most_active_user_text(bot)}\n"
         # (v1.1.24) Most-hit keyword, "—" when nothing fired yet.
         f"Top keyword: {top_keyword_text(bot)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -4806,6 +4917,32 @@ def delete_bot_custom_command(store: Store, bot: dict, name: str) -> bool:
     return False
 
 
+def edit_bot_custom_command_reply(store: Store, bot: dict, name: str,
+                                  reply: str) -> tuple:
+    """Change one custom command's reply (v1.1.29): the command name
+    and its reserved status stay exactly as stored — only the reply
+    text changes, so the child bot serves the new reply and the
+    command still shows in /help. Same shape as
+    edit_bot_keyword_reply (v1.1.21): reply ≤
+    MAX_CUSTOM_COMMAND_REPLY_LEN chars (300), empty rejected.
+    Returns (ok, message)."""
+    reply = (reply or "").strip()
+    if not reply:
+        return False, "Reply khaali hai."
+    if len(reply) > MAX_CUSTOM_COMMAND_REPLY_LEN:
+        return False, (
+            f"Reply bahut lambi hai ({len(reply)} chars) — "
+            f"max {MAX_CUSTOM_COMMAND_REPLY_LEN} chars."
+        )
+    cmds = bot.get("custom_commands") or {}
+    name = (name or "").strip()
+    if name not in cmds:
+        return False, "Command nahi mila."
+    cmds[name] = reply
+    store.set_bot(bot)
+    return True, f"Command '{name}' ki reply badal gayi ✅"
+
+
 def set_bot_ai_fallback(store: Store, bot: dict, text: str) -> tuple:
     """Set a bot's custom AI fallback reply (max MAX_AI_FALLBACK_LEN
     chars). Empty text resets to the default polite fallback.
@@ -4914,6 +5051,39 @@ def all_bots_overview_text(store: Store) -> str:
         lines.append(f"\n...aur {len(bots) - 50} bots")
     if not bots:
         lines.append("Abhi koi bot nahi hai.")
+    return "\n".join(lines)
+
+
+def all_schedules_text(store: Store) -> str:
+    """Owner Panel all-schedules overview (v1.1.29): read-only list
+    of every child bot's schedules — bot display name, time
+    (HH:MM), repeat label, ▶️ active / ⏸️ paused, message
+    truncated to 40 chars. Capped at 30 rows with an "…aur N
+    schedules" line. Stored state only — no network calls, no
+    editing from this screen (editing stays in My Bots →
+    Schedule). Empty when no schedule exists anywhere."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for sched in b.get("schedules", []) or []:
+            if isinstance(sched, dict):
+                rows.append((b, sched))
+    lines = [f"⏰ **Saare schedules**\n",
+             f"Total schedules: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi schedule nahi hai 🙂")
+        return "\n".join(lines)
+    for b, sched in rows[:30]:
+        enabled = sched.get("enabled", True) is not False
+        state = "▶️ Active" if enabled else "⏸️ Paused"
+        msg = (sched.get("text") or "")[:40]
+        lines.append(
+            f"• {bot_display_name(b)} — {sched.get('time', '?')} "
+            f"({schedule_repeat_label(sched)}) {state}\n"
+            f"  {msg}")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} schedules")
     return "\n".join(lines)
 
 
@@ -5759,6 +5929,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(tips)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/cricket":
+            # v1.1.29: Cricket Bot's /cricket rotates through the
+            # bot's fixed cricket-fact list (by message count —
+            # every /cricket is a message, so consecutive
+            # /crickets differ). A bot with no fact list falls
+            # through to its /cricket command text.
+            facts = [f for f in (bot.get("cricket_facts") or [])
+                     if isinstance(f, str) and f.strip()]
+            if facts:
+                idx = bot.get("msg_count", 0) % len(facts)
+                return {"text": facts[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -6147,7 +6329,9 @@ def aikey_kb(bot):
     one tiny AI call, remove it, or go back."""
     return InlineKeyboardMarkup([
         [_btn("🔑 Key test karo", f"aikey_test:{bot['id']}")],
-        [_btn("❌ AI Key hatao", f"aikey_rm:{bot['id']}")],
+        # v1.1.29: "🗑️ Key hatao" opens a Confirm/Cancel screen
+        # (aikey_rm) instead of deleting at once.
+        [_btn("🗑️ Key hatao", f"aikey_rm:{bot['id']}")],
         [_back_btn()],
     ])
 
@@ -6695,10 +6879,13 @@ def bbc_confirm_kb():
 def customcmds_kb(bot):
     """Custom commands screen keyboard (v1.1.8): one delete button per
     command (index-based, so long replies stay under the 64-byte
-    callback limit), plus Add."""
+    callback limit), plus Add. (v1.1.29) Each command also gets an
+    ✏️ edit button — tap it to change just that command's reply
+    (the name and reserved status stay untouched)."""
     rows = []
     for i, name in enumerate(sorted((bot.get("custom_commands") or {}).keys())):
-        rows.append([_btn(f"❌ {name[:30]}", f"cmddel:{bot['id']}:{i}")])
+        rows.append([_btn(f"✏️ {name[:25]}", f"cmdedit:{bot['id']}:{i}"),
+                     _btn("❌", f"cmddel:{bot['id']}:{i}")])
     rows.append([_btn("➕ Add command", f"cmdadd:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
@@ -6918,6 +7105,8 @@ def panel_kb(store=None):
         [_btn("⚠️ Recent AI errors", "panel_ai_errors")],
         # v1.1.28: read-only health check for every child bot.
         [_btn("🏥 Bots health check", "panel_health")],
+        # v1.1.29: read-only overview of every child bot's schedules.
+        [_btn("⏰ Saare schedules", "panel_schedules")],
         [_btn("💾 Backup now", "panel_backup_now"), _btn("🛠️ Maintenance", "panel_maint")],
         [_btn(f"⏰ Auto-backup: {ab_label}", "panel_autobackup")],
         [_back_btn()],
@@ -7537,6 +7726,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # v1.1.28: read-only health line per child bot — ON/OFF,
         # users, messages, last message time. Back only.
         return (bots_health_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_schedules":
+        # v1.1.29: read-only overview of every child bot's
+        # schedules — name, time, repeat, active/paused, message.
+        # Back only; editing stays in My Bots → Schedule.
+        return (all_schedules_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_bcast_history":
         # v1.1.9: last 5 owner broadcasts, newest first. Back only.
@@ -9033,20 +9228,68 @@ def register_master_handlers(app: Client):
                 )
                 return
             if data.startswith("aikey_rm:"):
+                # v1.1.29: deleting a key needs a Confirm step —
+                # the key is gone for good and AI chat goes OFF.
+                # No key set: say so and do nothing.
                 bot_id = data[len("aikey_rm:"):]
                 bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                if not bot_ai_key(bot):
+                    await query.message.edit_text(
+                        f"🔑 **{bot['name']}** — AI Key\n\n"
+                        f"{bot_ai_key_masked(bot)}\n\n"
+                        "Pehle se koi key nahi hai 🙂",
+                        reply_markup=aikey_kb(bot),
+                    )
+                    return
+                await query.message.edit_text(
+                    f"🗑️ **{bot['name']}** — AI Key hatao?\n\n"
+                    f"{bot_ai_key_masked(bot)}\n\n"
+                    "Key hatate hi is bot ki **AI chat OFF** ho "
+                    "jayegi — key dobara add karne par hi AI "
+                    "wapas chalegi.\n\n"
+                    "Pakka hata dun?",
+                    reply_markup=InlineKeyboardMarkup([
+                        [_btn("✅ Haan, key hatao",
+                              f"aikey_rm_yes:{bot['id']}")],
+                        [_btn("❌ Cancel",
+                              f"aikey_rm_no:{bot['id']}")],
+                    ]),
+                )
+                return
+            if data.startswith("aikey_rm_yes:"):
+                bot_id = data[len("aikey_rm_yes:"):]
+                bot = store.get_bot(bot_id)
                 if bot and bot["owner_id"] == user_id:
-                    (bot.get("ai_keys") or {}).pop("openrouter", None)
-                    # Key gayi to AI chat bhi OFF — bina key ke AI ka
-                    # koi matlab nahi, aur master key kabhi nahi lagegi.
-                    bot["ai_chat"] = False
-                    store.set_bot(bot)
-                    await maybe_auto_backup(
-                        _c, store, f"AI key hatayi @{bot['username']}")
-                    log_event(store, bot["id"], "AI key hatayi")
+                    ok, info = remove_bot_ai_key(store, bot)
+                    if ok:
+                        await maybe_auto_backup(
+                            _c, store,
+                            f"AI key hatayi @{bot['username']}")
+                        log_event(store, bot["id"], "AI key hatayi")
                 sess["mode"] = "idle"
                 sess["bot_id"] = None
                 await show_screen(query, store, sess)
+                return
+            if data.startswith("aikey_rm_no:"):
+                # Cancel — back to the AI Key screen (mode stays
+                # "aikey", nothing was deleted).
+                bot_id = data[len("aikey_rm_no:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                await query.message.edit_text(
+                    f"🔑 **{bot['name']}** — AI Key\n\n"
+                    f"{bot_ai_key_masked(bot)}\n\n"
+                    "Apni **OpenRouter API key** bhejo (free key: "
+                    "openrouter.ai/keys).\n"
+                    "Ye key SIRF is bot ki AI ke liye use hogi — "
+                    "master ki key kabhi is bot me nahi lagti.\n"
+                    "Key save hogi, kabhi poori dikhayi nahi jayegi — "
+                    "sirf aakhri 4 characters dikhte hain.",
+                    reply_markup=aikey_kb(bot),
+                )
                 return
             # -- v1.1.22: clone settings from another of my bots ------
             if data.startswith("cloneset:"):
@@ -9765,6 +10008,33 @@ def register_master_handlers(app: Client):
                                       f"custom command delete: {names[idx]}")
                 await show_screen(query, store, sess)
                 return
+            # -- v1.1.29: custom command reply edit ("Reply badlo")
+            if data.startswith("cmdedit:"):
+                parts = data[len("cmdedit:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        names = sorted(
+                            (bot.get("custom_commands") or {}).keys())
+                        idx = int(parts[1])
+                        if 0 <= idx < len(names):
+                            name = names[idx]
+                            sess["mode"] = "cmd_edit_reply"
+                            sess["bot_id"] = bot["id"]
+                            sess["cmd_name"] = name
+                            await query.message.edit_text(
+                                f"✏️ **Command `{name}` — Reply badlo**\n\n"
+                                f"Abhi ki reply:\n"
+                                f"{(bot.get('custom_commands') or {}).get(name, '')}\n\n"
+                                f"Nayi reply bhejo (max "
+                                f"{MAX_CUSTOM_COMMAND_REPLY_LEN} chars). "
+                                "Command ka naam waise hi rahega.",
+                                reply_markup=InlineKeyboardMarkup(
+                                    [[_back_btn()]]),
+                            )
+                            return
+                await show_screen(query, store, sess)
+                return
             if data.startswith("fallback:"):
                 bot_id = data[len("fallback:"):]
                 bot = store.get_bot(bot_id)
@@ -10159,6 +10429,10 @@ def register_master_handlers(app: Client):
                 return
             if data == "panel_health":
                 nav.push("panel_health")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_schedules":
+                nav.push("panel_schedules")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_bcast_history":
@@ -10871,6 +11145,41 @@ def register_master_handlers(app: Client):
             await msg.reply_text(
                 f"✅ {info}\n\n🔑 **{bot['name']} — Keywords** "
                 f"({len(kws)}/{MAX_KEYWORDS_PER_BOT}):\n{listing}",
+                reply_markup=manage_kb(bot),
+            )
+            return
+        if mode == "cmd_edit_reply":
+            # v1.1.29: change ONE custom command's reply ("Reply
+            # badlo"). The command name stays untouched — only the
+            # reply changes, so /help still lists the command and
+            # the child bot serves the new reply.
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            name = sess.get("cmd_name")
+            if not bot or not name:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            ok, info = edit_bot_custom_command_reply(
+                store, bot, name, text)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"custom command reply badli: {name}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["cmd_name"] = None
+            cmds = bot.get("custom_commands") or {}
+            listing = "\n".join(
+                f"• `{n}` → {cmds[n][:80]}" for n in sorted(cmds)
+            ) or "Koi custom command nahi hai."
+            await msg.reply_text(
+                f"✅ {info}\n\n📝 **{bot['name']} — Custom commands** "
+                f"({len(cmds)}/{MAX_CUSTOM_COMMANDS_PER_BOT}):\n{listing}",
                 reply_markup=manage_kb(bot),
             )
             return

@@ -1,7 +1,55 @@
-# Bot Creater v1.1.28 🤖
+# Bot Creater v1.1.29 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.29 — Cricket Bot template, AI key delete (Confirm), custom command reply edit, Stats AI success + most active user, Owner Panel all-schedules overview (2026-12-09)
+
+Cycle 25 of the 30-min improvement loop.
+
+- **🏏 New template: Cricket Bot** — New Bot picker me teeesvaan
+  template. Cricket facts/tips wala welcome, keywords (`cricket`,
+  `score`, `match`, `khel` — har ek pe chhoti Hinglish reply) aur
+  `/cricket` command jo 5 fixed cricket facts/tips me se ek dikhata
+  hai — har /cricket pe agla fact (message count se rotate, Travel
+  Bot ke /trip ki tarah). AI chat OFF rehta hai — ye template
+  Travel/Birthday/Health/Riddle/Story/Recipe/Fact/Quote/Joke/
+  Shayari/Study/Music/Game/News/Dice/Poll template ki tarah fixed
+  replies se chalta hai. Doosra template lagane pe cricket facts
+  clear ho jate hain, to /cricket galat bot pe kabhi nahi chalta.
+  Purane bots ke liye backfill `[]` hota hai; export/import me
+  round-trip karta hai.
+- **🗑️ Per-bot AI key delete (Confirm ke saath)** — My Bots → bot
+  detail → AI Key screen me "🗑️ Key hatao" button: pehle Confirm/
+  Cancel screen dikhta hai, Haan dabane par hi key hat-ti hai —
+  Cancel par key aur AI chat dono waise hi rehte hain. Key hat-te
+  hi bot ki AI chat OFF ho jati hai (bina key ke AI ka koi matlab
+  nahi, aur master ki key kabhi child bot me nahi lagti); manage
+  screen ki status line "Not set" dikhane lagti hai. Koi key set
+  nahi hai to button "Pehle se koi key nahi hai 🙂" dikhata hai aur
+  kuch nahi karta. Poori key kabhi dikhayi ya log nahi hoti —
+  sirf aakhri 4 characters, jaise pehle.
+- **✏️ Custom command reply edit** — My Bots → Commands me har
+  custom command ke paas ab ✏️ button hai: "Reply badlo" flow me
+  nayi reply (≤300 chars, khaali reject) bhejo — sirf reply
+  badalti hai, command ka naam aur reserved status waise hi rehte
+  hain, to child bot nayi reply serve karta hai aur command /help
+  me dikhta hi rehta hai. Keyword reply edit (v1.1.21) wahi
+  pattern hai.
+- **📊 Stats — AI success rate + sabse active user** — Stats
+  screen aur stats export file me do nayi computed lines, koi naya
+  stored field nahi: "AI success: N%" (`ai_replies / (ai_replies +
+  ai_errors)`, round; dono 0 hon to "—") aur "Sabse active user:
+  <naam> (N msgs)" (`user_msgs` ka top entry; tie me pehle add
+  hua user; khaali ho to "—"). Export/import round-trip bilkul
+  waise hi hai.
+- **⏰ Owner Panel → Saare schedules** — Owner Panel me naya
+  button: read-only screen jo har child bot ke schedules dikhati
+  hai — bot ka display name, time (HH:MM), repeat label, ▶️
+  Active / ⏸️ Paused, message 40 chars tak. Cap 30 rows + "…aur N
+  schedules" line; kahin koi schedule nahi ho to empty state.
+  Back only — is screen se edit nahi hota (editing My Bots →
+  Schedule me hi rehti hai).
 
 ## v1.1.28 — Travel Bot template, hour-bucket merge, schedule time edit, per-bot groups list, Owner Panel Bots health check (2026-12-09)
 
