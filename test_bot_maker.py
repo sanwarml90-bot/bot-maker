@@ -5051,6 +5051,10 @@ class TestV1111ChildRoute(unittest.IsolatedAsyncioTestCase):
     async def test_dm_ai_message_not_ignored_when_off(self):
         route = await self._route()
         bm.set_ai_in_groups(self.store, self.bot, False)
+        # (v1.1.19) Pre-register the user, so the first-DM greeting
+        # does not fire — this test is about DM AI, not the greeting.
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
         msg = self._FakeChildMsg(555, "Rahul", "kuch bhi bolo",
                                  chat_type="private")
         await route(None, msg)
@@ -5633,6 +5637,11 @@ class TestV1112ChildRoute(unittest.IsolatedAsyncioTestCase):
     async def test_not_quiet_message_counted_normally(self):
         route = await self._route()
         bm.is_quiet_hours_active = lambda bot, now=None: False
+        # (v1.1.19) Pre-register the user, so the first-DM greeting
+        # does not fire — this test is about counting, not the
+        # greeting.
+        bm.record_bot_user(self.bot, 555, "Rahul")
+        self.store.set_bot(self.bot)
         msg = self._FakeChildMsg(555, "Rahul", "hi dost")
         await route(None, msg)
         self.assertEqual(msg.replied, ["Hiee! 🙂"])
@@ -6099,8 +6108,14 @@ class TestV1113ChildRoute(unittest.IsolatedAsyncioTestCase):
         await route(None, self._FakeChildMsg(555, "Rahul", "bad word here"))
         msg = self._FakeChildMsg(555, "Rahul", "hi there")
         await route(None, msg)
-        # Keyword reply (no AI key needed), user now recorded + counted.
-        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+        # Keyword reply (no AI key needed), user now recorded +
+        # counted. (v1.1.19) The banned first message did NOT
+        # consume the first sighting, so this first counted message
+        # also gets the first-DM greeting, before the keyword reply.
+        self.assertEqual(len(msg.replied), 2)
+        self.assertIn("Namaste! Main Test Bot hoon", msg.replied[0])
+        self.assertIn("/help se commands dekho", msg.replied[0])
+        self.assertEqual(msg.replied[1], "Hiee! 🙂")
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
         self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
@@ -8380,7 +8395,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 13)
+        self.assertEqual(len(bm.TEMPLATES), 14)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8674,6 +8689,493 @@ class TestV1118ActivityPanelFlow(unittest.IsolatedAsyncioTestCase):
         panel_cbs = [b.callback_data for row in bm.panel_kb().inline_keyboard
                      for b in row]
         self.assertIn("panel_activity", panel_cbs)
+
+
+class TestV1119(unittest.TestCase):
+    """v1.1.19: Poll Bot template, last-message timestamp, first-DM
+    greeting, AI only-when-mentioned in groups, clear user list."""
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Poll Bot template --------------------------------------
+    def test_poll_template_in_picker_and_builds(self):
+        self.assertIn("poll", bm.TEMPLATES)
+        self.assertEqual(len(bm.TEMPLATES), 14)
+        self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
+        ok = bm.apply_template(self.bot, "poll")
+        self.assertTrue(ok)
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertIn("poll bot", self.bot["welcome"])
+        self.assertEqual(set(self.bot["keywords"]),
+                         {"poll", "vote", "chunav"})
+        self.assertIn("/poll", self.bot["commands"])
+        # The picker lists it (14th template).
+        tpl_cbs = [b.callback_data for row in bm.newbot_kb().inline_keyboard
+                   for b in row]
+        self.assertIn("tpl:poll", tpl_cbs)
+
+    def test_poll_keywords_and_command(self):
+        bm.apply_template(self.bot, "poll")
+        for word in ("poll", "vote", "chunav"):
+            routed = bm.route_child_message(self.bot, word, 555)
+            self.assertFalse(routed["ai"])
+            self.assertIn("/poll", routed["text"])
+        routed = bm.route_child_message(self.bot, "/poll", 555)
+        self.assertFalse(routed["ai"])
+        self.assertIn("Chai ya Coffee", routed["text"])
+
+    # -- (b) Last-message timestamp ----------------------------------
+    def test_last_msg_stamped_on_counted_message(self):
+        now = datetime(2026, 12, 9, 10, 30, tzinfo=timezone.utc)
+        self.assertIsNone(self.bot.get("last_msg_at"))
+        self.assertEqual(bm.last_msg_text(self.bot), "—")
+        bm.record_bot_message(self.bot, "hi", now=now)
+        # 10:30 UTC = 16:00 IST.
+        self.assertEqual(self.bot["last_msg_at"],
+                         "2026-12-09T16:00:00+05:30")
+        self.assertEqual(bm.last_msg_text(self.bot), "16:00, 09 Dec")
+        # A second message moves the stamp.
+        later = datetime(2026, 12, 9, 11, 5, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hello", now=later)
+        self.assertEqual(bm.last_msg_text(self.bot), "16:35, 09 Dec")
+
+    def test_last_msg_text_damaged_value(self):
+        self.bot["last_msg_at"] = "not-a-date"
+        self.assertEqual(bm.last_msg_text(self.bot), "—")
+        self.bot["last_msg_at"] = 12345
+        self.assertEqual(bm.last_msg_text(self.bot), "—")
+
+    def test_stats_text_shows_last_msg_line(self):
+        now = datetime.now(bm.IST)
+        bm.record_bot_message(self.bot, "hi", now=now)
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Aakhri message: "
+                      + now.strftime("%H:%M, %d %b"), text)
+        # A fresh bot shows "—".
+        fresh = _make_bot(self.store, owner=222)
+        self.assertIn("Aakhri message: —",
+                      bm.bot_detail_stats_text(fresh))
+
+    def test_stats_export_includes_last_msg(self):
+        now = datetime.now(bm.IST)
+        bm.record_bot_message(self.bot, "hi", now=now)
+        body = bm.build_stats_export_text(self.bot)
+        self.assertIn("Aakhri message: "
+                      + now.strftime("%H:%M, %d %b"), body)
+        fresh = _make_bot(self.store, owner=222)
+        self.assertIn("Aakhri message: —",
+                      bm.build_stats_export_text(fresh))
+
+    def test_old_bot_backfilled_last_msg_at(self):
+        store, path = _make_store()
+        bot = _make_bot(store)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        b = data["bots"][bot["id"]]
+        b.pop("last_msg_at", None)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertIsNone(got["last_msg_at"])
+        # A damaged value is reset, never trusted.
+        b["last_msg_at"] = "kal"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        got = bm.Store(path).get_bot(bot["id"])
+        self.assertIsNone(got["last_msg_at"])
+
+    def test_export_import_roundtrips_v1119_fields(self):
+        self.bot["first_greeting"] = False
+        self.bot["ai_mention_only"] = True
+        now = datetime(2026, 12, 9, 10, 30, tzinfo=timezone.utc)
+        bm.record_bot_message(self.bot, "hi", now=now)
+        self.store.set_bot(self.bot)
+        raw = bm.export_data_bytes(self.store)
+        ok, info = bm.import_data_bytes(self.store, raw)
+        self.assertTrue(ok, info)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertFalse(got["first_greeting"])
+        self.assertTrue(got["ai_mention_only"])
+        self.assertEqual(got["last_msg_at"],
+                         "2026-12-09T16:00:00+05:30")
+
+    # -- (c) First-DM greeting helpers -------------------------------
+    def test_first_greeting_defaults_on(self):
+        self.assertTrue(bm.is_first_greeting_enabled(self.bot))
+        self.bot.pop("first_greeting", None)
+        self.assertTrue(bm.is_first_greeting_enabled(self.bot))
+
+    def test_first_greeting_toggle(self):
+        bm.set_first_greeting(self.store, self.bot, False)
+        self.assertFalse(bm.is_first_greeting_enabled(self.bot))
+        self.assertFalse(
+            self.store.get_bot(self.bot["id"])["first_greeting"])
+        bm.set_first_greeting(self.store, self.bot, True)
+        self.assertTrue(bm.is_first_greeting_enabled(self.bot))
+
+    def test_first_greeting_text_uses_welcome_and_hint(self):
+        text = bm.first_greeting_text(self.bot)
+        self.assertIn("Namaste! Main Test Bot hoon", text)
+        self.assertIn("/help se commands dekho", text)
+        # Welcome OFF → the built-in default, same as /start.
+        bm.set_welcome_enabled(self.store, self.bot, False)
+        self.bot["welcome"] = "CUSTOM WELCOME"
+        text = bm.first_greeting_text(self.bot)
+        self.assertIn("Namaste! Main Test Bot hoon", text)
+        self.assertNotIn("CUSTOM WELCOME", text)
+
+    # -- (d) AI only when mentioned in groups ------------------------
+    def test_mention_only_defaults_off(self):
+        self.assertFalse(bm.is_ai_mention_only(self.bot))
+        self.bot.pop("ai_mention_only", None)
+        self.assertFalse(bm.is_ai_mention_only(self.bot))
+
+    def test_mention_only_toggle(self):
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        self.assertTrue(bm.is_ai_mention_only(self.bot))
+        self.assertTrue(
+            self.store.get_bot(self.bot["id"])["ai_mention_only"])
+        bm.set_ai_mention_only(self.store, self.bot, False)
+        self.assertFalse(bm.is_ai_mention_only(self.bot))
+
+    def test_mention_only_ignores_plain_group_chat(self):
+        self.bot["ai_chat"] = True
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        routed = bm.route_child_message(self.bot, "hello there", 555,
+                                        is_group=True)
+        self.assertFalse(routed["ai"])
+        self.assertIsNone(routed["text"])
+
+    def test_mention_only_answers_on_mention(self):
+        self.bot["ai_chat"] = True
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        routed = bm.route_child_message(self.bot, "@testbot hello", 555,
+                                        is_group=True)
+        self.assertTrue(routed["ai"])
+        # Case-insensitive mention, and a mention mid-sentence.
+        routed = bm.route_child_message(self.bot, "hi @TestBot, batao",
+                                        555, is_group=True)
+        self.assertTrue(routed["ai"])
+        # A different bot's mention does not count.
+        routed = bm.route_child_message(self.bot, "@otherbot hello", 555,
+                                        is_group=True)
+        self.assertFalse(routed["ai"])
+        self.assertIsNone(routed["text"])
+
+    def test_mention_only_answers_on_reply_to_bot(self):
+        self.bot["ai_chat"] = True
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        routed = bm.route_child_message(self.bot, "aur batao", 555,
+                                        is_group=True,
+                                        is_reply_to_bot=True)
+        self.assertTrue(routed["ai"])
+
+    def test_mention_only_dm_unaffected(self):
+        self.bot["ai_chat"] = True
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        routed = bm.route_child_message(self.bot, "hello", 555,
+                                        is_group=False)
+        self.assertTrue(routed["ai"])
+
+    def test_mention_only_ai_in_groups_off_still_wins(self):
+        self.bot["ai_chat"] = True
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        bm.set_ai_in_groups(self.store, self.bot, False)
+        routed = bm.route_child_message(self.bot, "@testbot hello", 555,
+                                        is_group=True)
+        self.assertFalse(routed["ai"])
+        self.assertIsNone(routed["text"])
+
+    def test_mention_only_keywords_and_commands_still_work_in_group(self):
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        routed = bm.route_child_message(self.bot, "hi", 555,
+                                        is_group=True)
+        self.assertEqual(routed["text"], "Hiee! 🙂")
+        routed = bm.route_child_message(self.bot, "/help", 555,
+                                        is_group=True)
+        self.assertFalse(routed["ai"])
+        self.assertIsNotNone(routed["text"])
+
+    # -- (e) Clear user list -----------------------------------------
+    def test_clear_bot_users(self):
+        for uid in (555, 777, 999):
+            bm.record_bot_user(self.bot, uid, f"User{uid}")
+            bm.record_user_msg(self.bot, uid)
+        bm.record_bot_message(self.bot, "hi")
+        bm.record_bot_message(self.bot, "/start")
+        bm.record_daily_new_user(self.bot)
+        n = bm.clear_bot_users(self.store, self.bot)
+        self.assertEqual(n, 3)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["users"], [])
+        self.assertEqual(got["user_msgs"], {})
+        self.assertEqual(got["daily_new_users"]["count"], 0)
+        self.assertEqual(got["daily_new_users"]["date"],
+                         bm.today_ist_str())
+        # Stats untouched.
+        self.assertEqual(got["msg_count"], 2)
+        self.assertEqual(got["cmd_count"], 1)
+
+    def test_clear_bot_users_empty(self):
+        n = bm.clear_bot_users(self.store, self.bot)
+        self.assertEqual(n, 0)
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["users"], [])
+        self.assertEqual(got["daily_new_users"]["count"], 0)
+
+    def test_manage_keyboard_has_v1119_buttons(self):
+        kb = bm.manage_kb(self.bot)
+        cbs = [b.callback_data for row in kb.inline_keyboard for b in row]
+        labels = [b.text for row in kb.inline_keyboard for b in row]
+        self.assertIn(f"aimention:{self.bot['id']}", cbs)
+        self.assertIn(f"firstgreet:{self.bot['id']}", cbs)
+        self.assertTrue(any("AI sirf mention pe: OFF" in t
+                            for t in labels))
+        self.assertTrue(any("First greeting: ON" in t for t in labels))
+        # Users screen has the clear-all button.
+        ucbs = [b.callback_data
+                for row in bm.bot_users_kb(self.bot).inline_keyboard
+                for b in row]
+        self.assertIn(f"bclearusers:{self.bot['id']}", ucbs)
+
+
+class TestV1119ChildRoute(unittest.IsolatedAsyncioTestCase):
+    """End-to-end through the real child _route handler: the
+    first-DM greeting fires exactly once (as ONE extra message
+    before the normal reply), in DMs only; mention-only AI replies
+    in groups only on @mention or reply-to-bot."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+        self.bot["ai_chat"] = True
+        self.bot["keywords"] = {"hi": "Hiee! 🙂"}
+        self.store.set_bot(self.bot)
+        self._old_store = bm.STORE
+        self._old_sessions = bm.SESSIONS
+        self._old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        self.client = _FakeMasterClient()
+        bm.MASTER_CLIENT = self.client
+
+    def tearDown(self):
+        bm.STORE = self._old_store
+        bm.SESSIONS = self._old_sessions
+        bm.MASTER_CLIENT = self._old_master
+
+    async def _handlers(self):
+        app = Client("t-child-v1119", api_id=123, api_hash="abc",
+                     bot_token="1:abc", in_memory=True)
+        bm._register_child_handlers(app, self.bot["id"])
+        await asyncio.sleep(0.1)
+        found = {}
+        for handlers in app.dispatcher.groups.values():
+            for hh in handlers:
+                found[hh.callback.__name__] = hh.callback
+        self.assertIn("_route", found)
+        return found
+
+    class _FakeChildUser:
+        def __init__(self, uid, name, username=None):
+            self.id = uid
+            self.first_name = name
+            self.username = username
+            self.is_bot = False
+
+    class _FakeChat:
+        def __init__(self, ctype):
+            self.type = ctype
+
+    class _FakeChildMsg:
+        def __init__(self, uid, name, text, ctype=None, reply_to=None):
+            self.from_user = TestV1119ChildRoute._FakeChildUser(uid, name)
+            self.text = text
+            self.caption = None
+            self.reply_to_message = reply_to
+            self.replied = []
+            if ctype is not None:
+                self.chat = TestV1119ChildRoute._FakeChat(ctype)
+
+        async def reply_text(self, text, **_kw):
+            self.replied.append(text)
+
+    class _FakeReplyMsg:
+        """A message being replied to — the bot's own message."""
+        def __init__(self, username):
+            self.from_user = TestV1119ChildRoute._FakeChildUser(
+                0, "Test Bot", username)
+            self.text = "bot ka reply"
+
+    # -- (c) First-DM greeting ---------------------------------------
+    async def test_first_dm_gets_greeting_then_normal_reply(self):
+        h = await self._handlers()
+        route = h["_route"]
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await route(None, msg)
+        # Exactly ONE extra message (the greeting) before the normal
+        # keyword reply — the chosen behaviour for v1.1.19.
+        self.assertEqual(len(msg.replied), 2)
+        self.assertIn("Namaste! Main Test Bot hoon", msg.replied[0])
+        self.assertIn("/help se commands dekho", msg.replied[0])
+        self.assertEqual(msg.replied[1], "Hiee! 🙂")
+
+    async def test_first_greeting_only_once(self):
+        h = await self._handlers()
+        route = h["_route"]
+        await route(None, self._FakeChildMsg(555, "Rahul", "hi there"))
+        msg2 = self._FakeChildMsg(555, "Rahul", "hi again")
+        await route(None, msg2)
+        self.assertEqual(msg2.replied, ["Hiee! 🙂"])
+
+    async def test_first_greeting_skips_group(self):
+        h = await self._handlers()
+        route = h["_route"]
+        msg = self._FakeChildMsg(555, "Rahul", "hi there", ctype="group")
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+
+    async def test_first_greeting_skips_owner(self):
+        h = await self._handlers()
+        route = h["_route"]
+        msg = self._FakeChildMsg(111, "Owner", "hi there")
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+
+    async def test_first_greeting_off_skips(self):
+        bm.set_first_greeting(self.store, self.bot, False)
+        h = await self._handlers()
+        route = h["_route"]
+        msg = self._FakeChildMsg(555, "Rahul", "hi there")
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["Hiee! 🙂"])
+
+    async def test_first_greeting_skips_during_quiet_hours(self):
+        old = bm.is_quiet_hours_active
+        bm.is_quiet_hours_active = lambda bot, now=None: True
+        try:
+            h = await self._handlers()
+            route = h["_route"]
+            # A command still routes during quiet hours — but the
+            # greeting must not fire.
+            msg = self._FakeChildMsg(555, "Rahul", "/start")
+            await route(None, msg)
+        finally:
+            bm.is_quiet_hours_active = old
+        self.assertEqual(len(msg.replied), 1)
+        self.assertNotIn("/help se commands dekho", msg.replied[0])
+
+    # -- (d) Mention-only via the real handler -----------------------
+    async def test_mention_only_group_plain_text_gets_no_reply(self):
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        h = await self._handlers()
+        route = h["_route"]
+        msg = self._FakeChildMsg(555, "Rahul", "hello dost",
+                                 ctype="group")
+        await route(None, msg)
+        self.assertEqual(msg.replied, [])
+
+    async def test_mention_only_group_mention_routes_to_ai(self):
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        h = await self._handlers()
+        route = h["_route"]
+        # No AI key on the bot → the polite "not available" reply,
+        # which still proves the message ROUTED to AI.
+        msg = self._FakeChildMsg(555, "Rahul", "@testbot hello dost",
+                                 ctype="group")
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["AI abhi available nahi hai 🙂"])
+
+    async def test_mention_only_group_reply_to_bot_routes_to_ai(self):
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        h = await self._handlers()
+        route = h["_route"]
+        reply_to = self._FakeReplyMsg("testbot")
+        msg = self._FakeChildMsg(555, "Rahul", "aur batao",
+                                 ctype="group", reply_to=reply_to)
+        await route(None, msg)
+        self.assertEqual(msg.replied, ["AI abhi available nahi hai 🙂"])
+
+    async def test_mention_only_group_reply_to_other_user_ignored(self):
+        bm.set_ai_mention_only(self.store, self.bot, True)
+        h = await self._handlers()
+        route = h["_route"]
+        reply_to = self._FakeReplyMsg("someotherbot")
+        msg = self._FakeChildMsg(555, "Rahul", "aur batao",
+                                 ctype="group", reply_to=reply_to)
+        await route(None, msg)
+        self.assertEqual(msg.replied, [])
+
+
+class TestV1119Flows(unittest.IsolatedAsyncioTestCase):
+    """My Bots → AI-mention toggle, first-greeting toggle, clear
+    users flow, driven through the master harness."""
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store)
+
+    async def test_mention_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"aimention:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("AI sirf mention pe: ON", text)
+            self.assertTrue(bm.is_ai_mention_only(
+                self.store.get_bot(self.bot["id"])))
+            q = await h.callback(f"aimention:{self.bot['id']}")
+            self.assertIn("AI sirf mention pe: OFF",
+                          q.message.edited[-1][0])
+
+    async def test_first_greeting_toggle_flow(self):
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"firstgreet:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("First greeting: OFF", text)
+            self.assertFalse(bm.is_first_greeting_enabled(
+                self.store.get_bot(self.bot["id"])))
+            q = await h.callback(f"firstgreet:{self.bot['id']}")
+            self.assertIn("First greeting: ON",
+                          q.message.edited[-1][0])
+
+    async def test_clear_users_flow(self):
+        for uid in (555, 777):
+            bm.record_bot_user(self.bot, uid, f"User{uid}")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store) as h:
+            await h.callback(f"bot:{self.bot['id']}")
+            q = await h.callback(f"busers:{self.bot['id']}")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn(f"bclearusers:{self.bot['id']}", cbs)
+            q = await h.callback(f"bclearusers:{self.bot['id']}")
+            text, kb = q.message.edited[-1]
+            self.assertIn("Saare users saaf kar dun?", text)
+            self.assertIn("2 users", text)
+            cbs = _kb_callbacks(kb)
+            self.assertIn(f"bclearusers_yes:{self.bot['id']}", cbs)
+            q = await h.callback(f"bclearusers_yes:{self.bot['id']}")
+            text = q.message.edited[-1][0]
+            self.assertIn("2 users saaf kar diye", text)
+            self.assertIn("Total users: 0", text)
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["users"], [])
+            self.assertEqual(got["daily_new_users"]["count"], 0)
+
+    async def test_clear_users_flow_non_owner_blocked(self):
+        for uid in (555,):
+            bm.record_bot_user(self.bot, uid, "Rahul")
+        self.store.set_bot(self.bot)
+        async with _MasterHarness(self.store, user_id=999) as h:
+            await h.callback(f"bclearusers_yes:{self.bot['id']}")
+            got = self.store.get_bot(self.bot["id"])
+            # Non-owner cannot clear — the list is untouched.
+            self.assertEqual(len(got["users"]), 1)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,45 @@
-# Bot Creater v1.1.18 🤖
+# Bot Creater v1.1.19 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.19 — Poll Bot template, Aakhri message stat, first-DM greeting, AI sirf mention pe, users saaf karo (2026-12-09)
+
+Cycle 15 of the 30-min improvement loop.
+
+- **🗳️ New template: Poll Bot** — New Bot picker me chaudahvaan
+  template. Vote karne wala welcome, keywords (`poll`, `vote`,
+  `chunav` — har ek pe chhoti Hinglish reply) aur `/poll` command
+  jo aaj ka poll dikhata hai (fixed reply, "Chai ya Coffee?").
+  AI chat OFF rehta hai — ye template Motivation/Shayari/Study/
+  Joke/Music/Game/News/Dice template ki tarah fixed replies se
+  chalta hai.
+- **🕐 Stats — Aakhri message: HH:MM, DD Mon** — Stats screen pe
+  nayi line: bot ko aakhri counted message kab (IST) mila. Har
+  counted incoming message apna IST time `last_msg_at` me stamp
+  karta hai (msg_count wale point pe — quiet-hours / banned-word /
+  blocked messages stamp nahi karte). Abhi tak koi message na aaya
+  ho to "—" dikhta hai. Stats export file me bhi ye line aati hai.
+  Purane bots ke liye backfill None hota hai; export/import me
+  round-trip karta hai.
+- **👋 New-user first-message greeting** — My Bots → bot → First
+  greeting (default ON): jab koi naya user pehli baar child bot ko
+  DM kare, bot normal reply se pehle ek extra message bhejta hai —
+  bot ka welcome text + "/help se commands dekho 🙂" hint. Sirf
+  pehli baar, sirf DM me — group me kabhi nahi, bot ke owner ko
+  kabhi nahi, quiet hours me kabhi nahi, aur dobara kabhi nahi.
+  Toggle OFF karne pe pehli baar bhi sirf normal reply milta hai.
+- **🎛️ Per-bot "AI only when mentioned" in groups** — My Bots →
+  bot → AI sirf mention pe (default OFF): ON karne pe group me AI
+  chat sirf tab jawab degi jab message me bot ka @username ho ya
+  message bot ke apne message ka reply ho. Keywords, commands aur
+  DM AI chat pehle jaise hi chalte rehte hain; AI in Groups OFF ho
+  to wahi jeetta hai (group AI bilkul band).
+- **🧹 Per-bot clear user list** — My Bots → bot → Users → "Saare
+  users saaf karo": Confirm/Cancel screen ke baad user list, Top
+  users count aur aaj ke naye users ka count (0) saaf ho jata hai —
+  "N users saaf kar diye" report milti hai. Stats (messages,
+  commands) waise hi rehte hain.
 
 ## v1.1.18 — Dice Bot template, Kal (yesterday) stat, child-bot /id, /start quick buttons, Owner Panel activity feed (2026-12-09)
 

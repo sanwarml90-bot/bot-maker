@@ -38,7 +38,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.18"
+VERSION = "1.1.19"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -890,6 +890,24 @@ def _normalize_bot_fields(bot: dict) -> None:
             if (not isinstance(seen, str)
                     or not re.match(r"^\d{4}-\d{2}-\d{2}$", seen)):
                 del u["last_seen"]
+    # (v1.1.19): last-message timestamp, first-DM greeting and AI
+    # mention-only. A damaged last_msg_at (not an ISO datetime
+    # string) is reset to None; a damaged first_greeting /
+    # ai_mention_only (not a bool) is reset to its default — so
+    # pre-v1.1.19 bots behave like new ones (greeting ON,
+    # mention-only OFF).
+    last = bot.get("last_msg_at")
+    if last is not None:
+        try:
+            datetime.fromisoformat(str(last))
+        except Exception:
+            bot["last_msg_at"] = None
+    else:
+        bot["last_msg_at"] = None
+    if not isinstance(bot.get("first_greeting"), bool):
+        bot["first_greeting"] = True
+    if not isinstance(bot.get("ai_mention_only"), bool):
+        bot["ai_mention_only"] = False
 
 
 def export_data_bytes(store: Store) -> bytes:
@@ -1421,6 +1439,24 @@ TEMPLATES = {
                 "pasha": "🎲 Pasha phenkna hai? /roll likho 🙂",
                 "number": "🔢 Apna lucky number dekhna hai? /roll likho — dice batayega!",
                 "luck": "🍀 Kismat aazmani hai? /roll likho, dice girao!",
+            },
+        },
+    },
+    "poll": {
+        "label": "🗳️ Poll Bot",
+        "desc": "Poll aur voting wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🗳️ Main tumhara poll bot hoon — vote karna ho to /poll likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🗳️ Main tumhara poll bot hoon — vote karna ho to /poll likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/poll — naya poll banao\n\nKeywords: poll, vote, chunav", "buttons": []},
+                "/poll": {"text": "🗳️ Aaj ka poll:\n\nQ: Chai ya Coffee?\n1️⃣ Chai ☕\n2️⃣ Coffee ☕\n\nApna vote likho: 'Chai' ya 'Coffee' 🙂", "buttons": []},
+            },
+            "keywords": {
+                "poll": "🗳️ Poll me vote karna hai? /poll likho — aaj ka sawal dekho!",
+                "vote": "🗳️ Vote dena hai? /poll likho 🙂",
+                "chunav": "🗳️ Chunav ka sawal hai? /poll likho — vote karo!",
             },
         },
     },
@@ -2477,6 +2513,7 @@ def build_stats_export_text(bot: dict) -> str:
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
         f"New users today: {daily_new_users_today(bot)}",
+        f"Aakhri message: {last_msg_text(bot)}",
     ]
     # (v1.1.17) Busiest hour, same as the Stats screen (only when
     # at least one message has been counted).
@@ -3138,11 +3175,15 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.17) Every message also ticks bot["hour_counts"] (its IST
     hour bucket) — the "Sabse active hour" stat. Same point, so
     quiet-hours / banned-word / blocked messages never count.
+    (v1.1.19) Every message also stamps bot["last_msg_at"] (IST) —
+    the "Aakhri message" stat. Same point, so quiet-hours /
+    banned-word / blocked messages never stamp it.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     record_daily_msg(bot, now=now)
     record_weekly_msg(bot, now=now)
     record_hour_msg(bot, now=now)
+    record_last_msg(bot, now=now)
     if user_id is not None:
         record_user_msg(bot, user_id)
     stripped = (text or "").strip()
@@ -3158,6 +3199,39 @@ def record_bot_message(bot: dict, text: str, now=None,
         counts = bot.setdefault("cmd_counts", {})
         if isinstance(counts, dict):
             counts[cmd] = counts.get(cmd, 0) + 1
+
+
+def record_last_msg(bot: dict, now=None) -> None:
+    """Stamp the IST time of this counted message (v1.1.19):
+    bot["last_msg_at"] is an ISO datetime string in IST. `now` may
+    be a datetime (naive = UTC), an epoch float, or None (= now,
+    IST) — the same conventions as record_hour_msg. Pure — the
+    caller saves the bot."""
+    if now is None:
+        dt = datetime.now(IST)
+    elif isinstance(now, datetime):
+        dt = now if now.tzinfo is not None \
+            else now.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(IST)
+    else:
+        dt = datetime.fromtimestamp(now, IST)
+    bot["last_msg_at"] = dt.isoformat()
+
+
+def last_msg_text(bot: dict) -> str:
+    """The bot's last counted message as "HH:MM, DD Mon" (IST), or
+    "—" when no message has been counted yet. A damaged stored
+    value reads as "—", never crashes."""
+    raw = bot.get("last_msg_at")
+    if not isinstance(raw, str) or not raw.strip():
+        return "—"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return "—"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(IST).strftime("%H:%M, %d %b")
 
 
 def top_commands(bot: dict, limit: int = MAX_TOP_COMMANDS_SHOWN) -> list:
@@ -3202,6 +3276,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Kal: {daily_msgs_yesterday(bot)} msgs\n"
         f"Is hafte: {weekly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
+        f"Aakhri message: {last_msg_text(bot)}\n"
         f"{busiest_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"Feedback: {bot.get('feedback_count', 0) if isinstance(bot.get('feedback_count'), int) else 0}\n"
@@ -4089,7 +4164,8 @@ async def restart_child_bot(store: Store, bot: dict) -> tuple:
 
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None, is_group: bool = False,
-                        user_name: str = "") -> dict:
+                        user_name: str = "",
+                        is_reply_to_bot: bool = False) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
     ai=True means: no fixed reply — answer with the bot's AI chat.
@@ -4115,7 +4191,12 @@ def route_child_message(bot: dict, text: str, user_id: int,
     never counted as a command; /roll replies with a random 1–6 dice
     result for every bot (the Dice Bot template's command); /start
     carries "start": True so the handler can add the About/Help/
-    Feedback quick buttons in a private chat."""
+    Feedback quick buttons in a private chat.
+    (v1.1.19) ai_mention_only: in a group, AI chat replies only
+    when the message @-mentions the bot's @username or is a reply
+    to one of the bot's own messages (the handler passes
+    is_reply_to_bot); keywords/commands still work, DM AI is
+    unaffected, and ai_in_groups OFF still wins."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     if text.startswith("/"):
@@ -4238,6 +4319,16 @@ def route_child_message(bot: dict, text: str, user_id: int,
         # notice). Keywords/commands above already answered.
         if is_group and not is_ai_in_groups_enabled(bot):
             return {"text": None, "buttons": None, "ai": False}
+        # (v1.1.19) AI only when mentioned — in a group, AI chat
+        # replies only when the message @-mentions the bot or is a
+        # reply to one of the bot's own messages. Keywords/commands
+        # above already answered; DM AI is unaffected; ai_in_groups
+        # OFF (above) still wins.
+        if is_group and is_ai_mention_only(bot):
+            username = (bot.get("username") or "").strip().lower()
+            mentioned = bool(username) and f"@{username}" in lowered
+            if not mentioned and not is_reply_to_bot:
+                return {"text": None, "buttons": None, "ai": False}
         # v1.1.8: per-user cooldown for AI chat only — too-fast
         # messages get one short notice and no AI call.
         if cooldown_blocked(bot, user_id, now=now):
@@ -4245,6 +4336,74 @@ def route_child_message(bot: dict, text: str, user_id: int,
         return {"text": None, "buttons": None, "ai": True}
     return {"text": "Samajh nahi aaya 🙂 /help likho",
             "buttons": None, "ai": False}
+
+
+# --------------------------------------------------------------------------
+# v1.1.19 — Poll Bot template, per-bot last-message timestamp,
+# new-user first-message greeting, per-bot "AI only when
+# mentioned" in groups, per-bot clear user list. Pure helpers (no
+# network). None of these touch AI keys.
+# --------------------------------------------------------------------------
+
+def is_first_greeting_enabled(bot: dict) -> bool:
+    """True unless the owner switched the first-DM greeting OFF for
+    this bot. Bots created before v1.1.19 have no field — they read
+    as ON (a new user gets the greeting)."""
+    return bot.get("first_greeting", True) is not False
+
+
+def set_first_greeting(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's first-DM greeting on/off and save. OFF
+    means a first-time DM user just gets the normal routed reply —
+    no extra greeting message."""
+    bot["first_greeting"] = bool(on)
+    store.set_bot(bot)
+
+
+def first_greeting_text(bot: dict) -> str:
+    """The greeting a first-time DM user gets (v1.1.19): the bot's
+    welcome text — the built-in default when the owner's custom
+    welcome is switched OFF, exactly like /start — plus a short
+    /help hint. Sent as ONE extra message before the normal reply."""
+    if is_welcome_enabled(bot):
+        welcome = (bot.get("welcome") or "").strip() \
+            or default_welcome_text(bot)
+    else:
+        welcome = default_welcome_text(bot)
+    return f"{welcome}\n\n/help se commands dekho 🙂"
+
+
+def is_ai_mention_only(bot: dict) -> bool:
+    """True only when the owner switched "AI only when mentioned"
+    ON for this bot. Bots created before v1.1.19 have no field —
+    they read as OFF (groups get AI replies as before)."""
+    return bot.get("ai_mention_only", False) is True
+
+
+def set_ai_mention_only(store: Store, bot: dict, on: bool) -> None:
+    """Switch a child bot's AI-mention-only mode on/off and save.
+    ON only gates AI chat in group chats — keywords, commands and
+    DM AI chat keep working (route_child_message)."""
+    bot["ai_mention_only"] = bool(on)
+    store.set_bot(bot)
+
+
+def clear_bot_users(store: Store, bot: dict) -> int:
+    """Clear a child bot's whole user list (v1.1.19): bot["users"],
+    the Top-users counts (bot["user_msgs"]) and today's new-user
+    count (bot["daily_new_users"] resets to 0 for today). Stats
+    totals (msg_count, cmd_count, cmd_counts) and everything else
+    are untouched. Returns how many users were cleared. Saves."""
+    users = bot.get("users", []) or []
+    n = len(users)
+    bot["users"] = []
+    bot["user_msgs"] = {}
+    bot["daily_new_users"] = {
+        "date": today_ist_str(),
+        "count": 0,
+    }
+    store.set_bot(bot)
+    return n
 
 
 # --------------------------------------------------------------------------
@@ -4327,6 +4486,13 @@ def manage_kb(bot):
     aigroups_toggle = ("👥 AI in Groups: ON ✅"
                        if is_ai_in_groups_enabled(bot)
                        else "👥 AI in Groups: OFF ⛔")
+    # v1.1.19: AI only-when-mentioned in groups + first-DM greeting.
+    mention_toggle = ("🎛️ AI sirf mention pe: ON ✅"
+                      if is_ai_mention_only(bot)
+                      else "🎛️ AI sirf mention pe: OFF ⛔")
+    greet_toggle = ("👋 First greeting: ON ✅"
+                    if is_first_greeting_enabled(bot)
+                    else "👋 First greeting: OFF ⛔")
     # v1.1.14: group welcome toggle shows its state.
     gwelcome_toggle = ("👋 Group Welcome: ON ✅"
                        if is_group_welcome_enabled(bot)
@@ -4339,6 +4505,8 @@ def manage_kb(bot):
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
         [_btn(f"✂️ AI Length: {ai_length_label(bot)}", f"ailen:{bot['id']}"),
          _btn(aigroups_toggle, f"aigroups:{bot['id']}")],
+        [_btn(mention_toggle, f"aimention:{bot['id']}"),
+         _btn(greet_toggle, f"firstgreet:{bot['id']}")],
         [_btn("📣 Broadcast", f"bbc:{bot['id']}"), _btn("🏷️ Rename", f"rename:{bot['id']}")],
         [_btn("👥 Users", f"busers:{bot['id']}"), _btn(alert_toggle, f"newalert:{bot['id']}")],
         [_btn(welcome_toggle, f"welcometoggle:{bot['id']}"), _btn("🧹 Reset stats", f"resetstats:{bot['id']}")],
@@ -4396,6 +4564,9 @@ def bot_users_kb(bot):
                           f"buser:{bot['id']}:{uid}")])
     # v1.1.13: export the bot's user list as a text file.
     rows.append([_btn("📤 Users export karo", f"buserexp:{bot['id']}")])
+    # v1.1.19: clear the whole user list (confirm screen first).
+    rows.append([_btn("🧹 Saare users saaf karo",
+                      f"bclearusers:{bot['id']}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -4775,7 +4946,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
             "🎭 AI Tone, 🚫 Banned words, 📤 Users export, "
             "🌡️ AI Creativity, ⏳ Daily AI limit, 🗑️ User hatao, "
             "📜 Rules, 👋 Group Welcome, 📊 Stats export, "
-            "🤖 Bot kholo, ✍️ AI Prompt, "
+            "🤖 Bot kholo, ✍️ AI Prompt, 🎛️ AI sirf mention pe, "
+            "👋 First greeting, 🧹 Users saaf karo, "
             "API Key, 🔑 AI Key, Logs aur Delete kar sakte ho.\n"
             "Har user max 3 bots bana sakta hai.",
             InlineKeyboardMarkup([[_back_btn()]]),
@@ -4807,6 +4979,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 f" | Language: {lang}\n"
                 f"AI length: {ai_length_label(bot)} | "
                 f"AI in groups: {'ON ✅' if is_ai_in_groups_enabled(bot) else 'OFF ⛔'}\n"
+                f"AI sirf mention pe: {'ON ✅' if is_ai_mention_only(bot) else 'OFF ⛔'} | "
+                f"First greeting: {'ON ✅' if is_first_greeting_enabled(bot) else 'OFF ⛔'}\n"
                 f"Quiet hours: {quiet_hours_label(bot)} (IST)\n"
                 f"AI tone: {ai_tone_label(bot)} | "
                 f"Banned words: {len(bot.get('banned_words') or [])}/"
@@ -5100,6 +5274,23 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 InlineKeyboardMarkup([
                     [_btn("🧹 Haan, reset karo",
                           f"resetstats_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
+    if screen == "clearusers_confirm":
+        # v1.1.19: confirm before clearing a bot's whole user list —
+        # users + Top-users counts go, today's new-user count resets
+        # to 0; stats (messages etc.) stay untouched.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        n = len(bot.get("users", []) or [])
+        return (f"🧹 **{bot['name']}** — Saare users saaf kar dun?\n\n"
+                f"{n} users hain — user list, Top users count aur aaj "
+                "ke naye users ka count (0 ho jayega) saaf ho jayega.\n"
+                "Stats (messages etc.) waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🧹 Haan, saaf karo",
+                          f"bclearusers_yes:{kw.get('bot_id', '')}")],
                     [_back_btn()],
                 ]))
     # -- Owner Panel screens --------------------------------------------
@@ -5538,9 +5729,36 @@ def _register_child_handlers(client: Client, bot_id: str):
             await msg.reply_text(f"📣 Broadcast ho gaya — {sent} users ko bheja.")
             return
 
+        # (v1.1.19) Is this message a reply to one of this bot's own
+        # messages? The @username match (case-insensitive) is how
+        # the handler knows — no bot id rides on the message.
+        reply_to = getattr(msg, "reply_to_message", None)
+        reply_user = getattr(reply_to, "from_user", None) \
+            if reply_to else None
+        bot_username = (bot.get("username") or "").strip().lower()
+        is_reply_to_bot = bool(
+            bot_username and reply_user
+            and (getattr(reply_user, "username", "") or "").lower()
+            == bot_username)
         routed = route_child_message(bot, text, user.id,
                                      is_group=_msg_is_group(msg),
-                                     user_name=user.first_name or "")
+                                     user_name=user.first_name or "",
+                                     is_reply_to_bot=is_reply_to_bot)
+        # (v1.1.19) First-time DM greeting: a brand-new user in a DM
+        # gets the bot's welcome text + a /help hint as ONE extra
+        # message before the normal reply — never in a group, never
+        # for the bot's owner, never during quiet hours, and only on
+        # the very first sighting (is_new was fixed before the
+        # upsert, so it can never fire twice). Best-effort: a failed
+        # send never blocks the normal reply below.
+        if (is_new and not _msg_is_group(msg)
+                and user.id != bot.get("owner_id")
+                and is_first_greeting_enabled(bot)
+                and not is_quiet_hours_active(bot)):
+            try:
+                await msg.reply_text(first_greeting_text(bot))
+            except Exception:
+                pass
         # v1.1.10: /feedback — forward it to the bot's owner (the
         # master bot's client sends it when available, else this
         # child bot's client) and count it. The thanks reply comes
@@ -6668,6 +6886,36 @@ def register_master_handlers(app: Client):
                             reply_markup=bot_users_kb(bot),
                         )
                 return
+            # -- v1.1.19: clear the whole user list (confirm screen)
+            if data.startswith("bclearusers:"):
+                bot_id = data[len("bclearusers:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    nav.push("clearusers_confirm", bot_id=bot_id)
+                    await show_screen(query, store, sess)
+                return
+            if data.startswith("bclearusers_yes:"):
+                bot_id = data[len("bclearusers_yes:"):]
+                bot = store.get_bot(bot_id)
+                info = ""
+                if bot and bot["owner_id"] == user_id:
+                    n = clear_bot_users(store, bot)
+                    info = f"🧹 {n} users saaf kar diye ✅"
+                    log_event(store, bot["id"],
+                              f"users saaf kiye ({n})")
+                # Back to the user list (pop past the confirm
+                # screen), with a confirmation line on top.
+                while len(nav.stack) > 1 \
+                        and nav.current()[0] != "botusers":
+                    nav.back()
+                bot = store.get_bot(bot_id)
+                if bot:
+                    await query.message.edit_text(
+                        f"{info}\n\n{bot_users_text(bot)}"
+                        if info else bot_users_text(bot),
+                        reply_markup=bot_users_kb(bot),
+                    )
+                return
             # -- v1.1.11: DM one user from the child bot ------------
             if data.startswith("busermsg:"):
                 parts = data[len("busermsg:"):].rsplit(":", 1)
@@ -6862,6 +7110,33 @@ def register_master_handlers(app: Client):
                         "AI in groups "
                         + ("ON" if is_ai_in_groups_enabled(bot) else "OFF")
                         + " kiya")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.19: AI only-when-mentioned + first-DM greeting
+            if data.startswith("aimention:"):
+                bot_id = data[len("aimention:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_ai_mention_only(store, bot,
+                                        not is_ai_mention_only(bot))
+                    log_event(
+                        store, bot["id"],
+                        "AI sirf mention pe "
+                        + ("ON" if is_ai_mention_only(bot) else "OFF")
+                        + " kiya")
+                await show_screen(query, store, sess)
+                return
+            if data.startswith("firstgreet:"):
+                bot_id = data[len("firstgreet:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_first_greeting(store, bot,
+                                       not is_first_greeting_enabled(bot))
+                    log_event(
+                        store, bot["id"],
+                        "First greeting "
+                        + ("ON" if is_first_greeting_enabled(bot)
+                           else "OFF") + " kiya")
                 await show_screen(query, store, sess)
                 return
             # -- v1.1.12: per-bot quiet hours + owner note -----------
