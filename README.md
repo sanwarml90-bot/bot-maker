@@ -1,7 +1,64 @@
-# Bot Creater v1.1.40 🤖
+# Bot Creater v1.1.41 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.41 — GK Bot template, Stats sabse shaant hour, ek group hatao, rozana report, Owner Panel Saare groups (2026-12-09)
+
+Cycle 37 of the 30-min improvement loop.
+
+- **🧠 GK Bot template (33rd)** — New Bot picker me 33rd
+  template: fixed-reply bot, AI chat OFF — English Bot (v1.1.40) ki
+  shape pe. Welcome text, `/gk` command jo 5 fixed GK sawal-jawab
+  lines me se rotate karta hai (msg_count se, `/word` ke pattern
+  pe — pehla sawal wahi hai jo welcome me likha hai: Bharat ki
+  rajdhani — New Delhi), `/about`, aur keywords gk / general
+  knowledge / sawal / jawab with short Hinglish replies. Kisi aur
+  template pe switch karne se gk_lines list clear ho jati hai
+  (baaki rotation lists ki tarah). Note: Fact Bot (v1.1.22) pehle
+  se facts cover karta hai (/fact + facts list) — ye uska rebuild
+  nahi hai: GK Bot sawal puchhta hai aur uska jawab deta hai,
+  /gk naya command hai.
+- **📊 Stats — Sabse shaant hour** — Wahi 24 IST hour buckets
+  (`hour_counts`, v1.1.17) jisse "Sabse active hour" / "Peak hour"
+  aate hain — ab unka ulta end bhi: sabse KAM messages wala hour
+  (zero wale hours count nahi hote — khaali hour "shaant" nahi,
+  khaali hai), tie hone par pehla hour. Stats screen + stats
+  export pe "Sabse shaant hour: HH:00–HH:59 (N msgs)", kuch count
+  na hua ho to "—" (line hamesha dikhti hai, "Sabse busy din" ki
+  tarah). Koi naya stored field nahi — pure helper hai.
+- **🗑️ Ek group hatao** — My Bots → Groups screen pe har tracked
+  group ke saath ab uska apna "Hatao" button hai → Confirm/Cancel
+  → sirf wahi group id list se hat jata hai, "Group hata diya 🙂"
+  report karta hai; baaki groups, doosre bots, users, stats aur
+  schedules untouched. Group agle counted group message pe phir
+  se track ho jata hai — ye sirf list bhulta hai, bot group se
+  nahi nikalta (clear-all, v1.1.40, waise hi kaam karta hai).
+  Khaali list pe koi Hatao button nahi dikhta.
+- **📬 Rozana report** — My Bots → bot detail → "Rozana report:
+  ON/OFF" (default OFF). ON hone par bot ON rehte hue 60s loop
+  roz 21:00 IST pe owner ko usi child bot ke DM se ek report
+  bhejta hai: "📬 Aaj ki report — <bot name> / Aaj messages: N /
+  Naye users: N / Top command: /x (N) ya —" — wahi counting
+  points jo Stats screen use karta hai (daily_msgs /
+  daily_new_users / cmd_counts). Ek din me ek hi report: guard
+  (`daily_report_last_sent`, YYYY-MM-DD IST) sirf successful send
+  pe stamp hota hai — send fail ho to agle tick pe dobara try
+  hota hai, aur 21:00 ke baad ON hua bot usi din report pa leta
+  hai. Bot OFF ho to chup-chaap skip; owner ne block kar rakha ho
+  to send fail hota hai aur loop kabhi crash nahi karta. Ye
+  `maybe_send_user_message` se nahi jata — wo helper owner ko
+  refuse karta hai by design — balki schedule loop ke direct
+  child-client DM send se jata hai (wahi path jo "Sirf owner"
+  schedule target use karta hai, v1.1.37). Backfill False/None +
+  export/import round-trip hai.
+- **👥 Owner Panel → Saare groups** — Read-only overview: har
+  child bot ki tracked groups — bot name + group id, bot name
+  phir group id ke hisab se sorted, 30 rows cap + "…aur N
+  groups" line, koi group na ho to "Abhi koi group nahi hai 🙂".
+  Back only — editing My Bots → Groups me hi rehti hai. "Saare
+  schedules" / "Saare keywords" wali overview pattern ka mirror
+  hai.
 
 ## v1.1.40 — English Bot template, Stats sabse busy mahina, schedule aakhiri tareekh, saare groups saaf karo, welcome preview (2026-12-09)
 

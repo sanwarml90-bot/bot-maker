@@ -8408,7 +8408,7 @@ class TestV1118(unittest.TestCase):
     # -- (a) Dice Bot template --------------------------------------
     def test_dice_template_in_picker_and_builds(self):
         self.assertIn("dicebot", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         self.assertIn("🎲", bm.TEMPLATES["dicebot"]["label"])
         ok = bm.apply_template(self.bot, "dicebot")
         self.assertTrue(ok)
@@ -8716,7 +8716,7 @@ class TestV1119(unittest.TestCase):
     # -- (a) Poll Bot template --------------------------------------
     def test_poll_template_in_picker_and_builds(self):
         self.assertIn("poll", bm.TEMPLATES)
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         self.assertIn("🗳️", bm.TEMPLATES["poll"]["label"])
         ok = bm.apply_template(self.bot, "poll")
         self.assertTrue(ok)
@@ -9874,7 +9874,7 @@ class TestV1121(unittest.TestCase):
 
     # -- (a) Quote Bot template ---------------------------------------
     def test_quote_template_is_15th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["quote"]
         self.assertEqual(tpl["label"], "📖 Quote Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10311,7 +10311,7 @@ class TestV1122(unittest.TestCase):
 
     # -- (a) Fact Bot template --------------------------------------
     def test_fact_template_is_16th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["fact"]
         self.assertEqual(tpl["label"], "🧠 Fact Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -10741,7 +10741,7 @@ class TestV1123(unittest.TestCase):
 
     # -- (a) Recipe Bot template --------------------------------------
     def test_recipe_template_is_17th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["recipe"]
         self.assertEqual(tpl["label"], "🍳 Recipe Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11350,7 +11350,7 @@ class TestV1124(unittest.TestCase):
 
     # -- (a) Story Bot template --------------------------------------
     def test_story_template_is_18th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["story"]
         self.assertEqual(tpl["label"], "📜 Story Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -11775,7 +11775,7 @@ class TestV1125(unittest.TestCase):
 
     # -- (a) Riddle Bot template -------------------------------------
     def test_riddle_template_is_19th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["riddle"]
         self.assertEqual(tpl["label"], "🧩 Riddle Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12330,7 +12330,7 @@ class TestV1126(unittest.TestCase):
 
     # -- (a) Health Bot template -------------------------------------
     def test_health_template_is_20th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["health"]
         self.assertEqual(tpl["label"], "🏋️ Health Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -12898,7 +12898,7 @@ class TestV1127(unittest.TestCase):
 
     # -- (a) Birthday Bot template -----------------------------------
     def test_birthday_template_is_21st(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["birthday"]
         self.assertEqual(tpl["label"], "🎂 Birthday Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13602,7 +13602,7 @@ class TestV1128(unittest.TestCase):
 
     # -- (a) Travel Bot template -----------------------------------
     def test_travel_template_is_22nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["travel"]
         self.assertEqual(tpl["label"], "✈️ Travel Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -13765,9 +13765,12 @@ class TestV1128(unittest.TestCase):
         self.assertIn("Total groups: 1", text)
         self.assertIn("-100123", text)
         # (v1.1.40) The clear-all button shows when groups exist
-        # (Back only when the list is empty).
+        # (Back only when the list is empty). (v1.1.41) Each group
+        # also gets its own Hatao button, after clear-all.
         self.assertEqual(_kb_callbacks(kb),
-                         [f"grpclear:{self.bot['id']}", "back"])
+                         [f"grpclear:{self.bot['id']}",
+                          f"grpdel:{self.bot['id']}:-100123",
+                          "back"])
 
     # -- (e) Owner Panel Bots health check --------------------------
     def test_bots_health_text(self):
@@ -13908,7 +13911,7 @@ class TestV1129(unittest.TestCase):
 
     # -- (a) Cricket Bot template ----------------------------------
     def test_cricket_template_is_23rd(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["cricket"]
         self.assertEqual(tpl["label"], "🏏 Cricket Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14294,10 +14297,10 @@ class TestV1130(unittest.TestCase):
 
     # -- (a) Movie Bot template ----------------------------------
     def test_movie_template_is_24th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         # "shopping" is last now (v1.1.36), "horoscope"
         # second-last, "finance" third-last — movie sits just before tech.
-        self.assertEqual(list(bm.TEMPLATES)[-9], "movie")
+        self.assertEqual(list(bm.TEMPLATES)[-10], "movie")
         tpl = bm.TEMPLATES["movie"]
         self.assertEqual(tpl["label"], "🎬 Movie Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -14691,10 +14694,10 @@ class TestV1131(unittest.TestCase):
 
     # -- (a) Tech Bot template -----------------------------------
     def test_tech_template_is_25th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         # "shopping" is last now (v1.1.36), "horoscope"
         # second-last — tech sits just before finance.
-        self.assertEqual(list(bm.TEMPLATES)[-8], "tech")
+        self.assertEqual(list(bm.TEMPLATES)[-9], "tech")
         tpl = bm.TEMPLATES["tech"]
         self.assertEqual(tpl["label"], "💻 Tech Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15244,8 +15247,8 @@ class TestV1132(unittest.TestCase):
 
     # -- (a) /motivate rotation ------------------------------------
     def test_motivation_template_has_lines(self):
-        # (v1.1.40) English Bot added — the count is now 32.
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        # (v1.1.41) GK Bot added — the count is now 33.
+        self.assertEqual(len(bm.TEMPLATES), 33)
         tpl = bm.TEMPLATES["motivation"]
         self.assertEqual(tpl["label"], "💪 Motivation Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15555,9 +15558,9 @@ class TestV1133(unittest.TestCase):
 
     # -- (a) Finance Bot template ----------------------------------
     def test_finance_template_is_26th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
+        self.assertEqual(len(bm.TEMPLATES), 33)
         # "shopping" is last now (v1.1.36) — finance sits just before horoscope.
-        self.assertEqual(list(bm.TEMPLATES)[-7], "finance")
+        self.assertEqual(list(bm.TEMPLATES)[-8], "finance")
         tpl = bm.TEMPLATES["finance"]
         self.assertEqual(tpl["label"], "💰 Finance Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -15595,7 +15598,7 @@ class TestV1133(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:finance", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         32)
+                         33)
 
     # -- (b) Stats pichle 7 din total -------------------------------
     def test_msgs_last_7d_total_sums_history(self):
@@ -16316,8 +16319,8 @@ class TestV1135(unittest.TestCase):
 
     # -- (c) Horoscope Bot template (27th) -------------------------
     def test_horoscope_template_is_27th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
-        self.assertEqual(list(bm.TEMPLATES)[-6], "horoscope")
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-7], "horoscope")
         tpl = bm.TEMPLATES["horoscope"]
         self.assertEqual(tpl["label"], "🔮 Horoscope Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -16358,7 +16361,7 @@ class TestV1135(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:horoscope", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         32)
+                         33)
 
     # -- (d) Stats quietest day ------------------------------------
     def test_quietest_msg_day_lowest_with_ties_earliest(self):
@@ -16542,8 +16545,8 @@ class TestV1136(unittest.TestCase):
 
     # -- (a) Shopping Bot template (28th) ---------------------------
     def test_shopping_template_is_28th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
-        self.assertEqual(list(bm.TEMPLATES)[-5], "shopping")
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-6], "shopping")
         tpl = bm.TEMPLATES["shopping"]
         self.assertEqual(tpl["label"], "🛍️ Shopping Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -16607,7 +16610,7 @@ class TestV1136(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:shopping", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         32)
+                         33)
 
     def test_offers_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17010,8 +17013,8 @@ class TestV1137(unittest.TestCase):
 
     # -- (a) Weather Bot template (29th) ---------------------------
     def test_weather_template_is_29th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
-        self.assertEqual(list(bm.TEMPLATES)[-4], "weather")
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-5], "weather")
         tpl = bm.TEMPLATES["weather"]
         self.assertEqual(tpl["label"], "🌤️ Weather Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -17079,7 +17082,7 @@ class TestV1137(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:weather", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         32)
+                         33)
 
     def test_weather_tips_sanitize_backfill(self):
         old = dict(self.bot)
@@ -17548,8 +17551,8 @@ class TestV1138(unittest.TestCase):
 
     # -- (a') Bhakti Bot template (30th) ---------------------------
     def test_bhakti_template_is_30th(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
-        self.assertEqual(list(bm.TEMPLATES)[-3], "bhakti")
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-4], "bhakti")
         tpl = bm.TEMPLATES["bhakti"]
         self.assertEqual(tpl["label"], "🙏 Bhakti Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -17619,7 +17622,7 @@ class TestV1138(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:bhakti", cbs)
         self.assertEqual(len([c for c in cbs if c.startswith("tpl:")]),
-                         32)
+                         33)
 
     def test_bhajan_lines_sanitize_backfill(self):
         old = dict(self.bot)
@@ -18037,8 +18040,8 @@ class TestV1139(unittest.TestCase):
 
     # -- (a) Sports Bot template (31st) ---------------------------
     def test_sports_template_is_31st(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
-        self.assertEqual(list(bm.TEMPLATES)[-2], "sports")
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-3], "sports")
         tpl = bm.TEMPLATES["sports"]
         self.assertEqual(tpl["label"], "⚽ Sports Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -18549,8 +18552,8 @@ class TestV1140(unittest.TestCase):
 
     # -- (a) English Bot template (32nd) ---------------------------
     def test_english_template_is_32nd(self):
-        self.assertEqual(len(bm.TEMPLATES), 32)
-        self.assertEqual(list(bm.TEMPLATES)[-1], "english")
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-2], "english")
         tpl = bm.TEMPLATES["english"]
         self.assertEqual(tpl["label"], "🇬🇧 English Bot")
         self.assertFalse(tpl["patch"]["ai_chat"])
@@ -18575,7 +18578,7 @@ class TestV1140(unittest.TestCase):
         cbs = _kb_callbacks(bm.newbot_kb())
         self.assertIn("tpl:english", cbs)
         self.assertEqual(len([c for c in cbs
-                              if c.startswith("tpl:")]), 32)
+                              if c.startswith("tpl:")]), 33)
 
     def test_apply_english_template(self):
         self.assertTrue(bm.apply_template(self.bot, "english"))
@@ -19075,6 +19078,612 @@ class TestV1140Flows(unittest.IsolatedAsyncioTestCase):
             q = await h.callback(f"welprev:{self.bot['id']}")
             self.assertEqual(q.message.edited, [])
             self.assertEqual(sent_to, [])
+
+
+class TestV1141(unittest.TestCase):
+    """v1.1.41: GK Bot template (33rd), Stats sabse shaant hour,
+    per-bot single group remove, daily report to the owner
+    ("Rozana report"), Owner Panel "Saare groups" overview.
+
+    NOTE on the brief — the briefed "daily report" asked for the
+    send at exactly 21:00 IST with a retry on the next loop tick
+    after a failed send. A strict HH:MM == "21:00" due-check can
+    never retry (the next tick is 21:01), so due_daily_reports
+    fires at 21:00 IST *or later* the same day — the first tick
+    at/after 21:00 sends it, a failed send retries on the next
+    tick, and the guard (stamped only on success) still caps it
+    at one report a day. A bot that comes ON after 21:00 still
+    gets that day's report instead of waiting a whole day."""
+
+    # Wed 2026-12-09 21:00 IST = 15:30 UTC (cycle 37 run time).
+    NOW_UTC = datetime(2026, 12, 9, 15, 30, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    def _bot_with_hours(self, hours):
+        counts = [0] * 24
+        for h, n in hours.items():
+            counts[h] = n
+        self.bot["hour_counts"] = counts
+        return self.bot
+
+    # -- (a) GK Bot template (33rd) --------------------------------
+    def test_gk_template_is_33rd(self):
+        self.assertEqual(len(bm.TEMPLATES), 33)
+        self.assertEqual(list(bm.TEMPLATES)[-1], "gk")
+        tpl = bm.TEMPLATES["gk"]
+        self.assertEqual(tpl["label"], "🧠 GK Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertEqual(set(tpl["patch"]["keywords"]),
+                         {"gk", "general knowledge", "sawal", "jawab"})
+        self.assertEqual(
+            set(tpl["patch"]["commands"]),
+            {"/start", "/help", "/gk", "/about"})
+        # First line = the /gk command text AND the question the
+        # welcome mentions (Bharat ki rajdhani — New Delhi).
+        self.assertEqual(
+            tpl["patch"]["commands"]["/gk"]["text"],
+            bm.GK_LINES[0])
+        self.assertIn("rajdhani", tpl["patch"]["welcome"])
+        self.assertIn("New Delhi", tpl["patch"]["welcome"])
+        self.assertIn("New Delhi", bm.GK_LINES[0])
+        self.assertEqual(len(bm.GK_LINES), 5)
+        self.assertEqual(tpl["patch"]["gk_lines"], bm.GK_LINES)
+
+    def test_gk_template_in_picker(self):
+        cbs = _kb_callbacks(bm.newbot_kb())
+        self.assertIn("tpl:gk", cbs)
+        self.assertEqual(len([c for c in cbs
+                              if c.startswith("tpl:")]), 33)
+
+    def test_apply_gk_template(self):
+        self.assertTrue(bm.apply_template(self.bot, "gk"))
+        self.assertIn("gk", self.bot["welcome"].lower())
+        self.assertIn("New Delhi",
+                      self.bot["commands"]["/gk"]["text"])
+        self.assertEqual(
+            self.bot["keywords"]["sawal"],
+            "🧠 Sawal chahiye? /gk likho — aaj ka GK sawal milega!")
+        self.assertFalse(self.bot["ai_chat"])
+        self.assertEqual(self.bot["gk_lines"], bm.GK_LINES)
+        # Re-templating replaces the commands and clears the list
+        # (no /gk on the English Bot).
+        bm.apply_template(self.bot, "english")
+        self.assertNotIn("/gk", self.bot["commands"])
+        self.assertEqual(self.bot["gk_lines"], [])
+
+    def test_gk_rotates_by_msg_count(self):
+        bm.apply_template(self.bot, "gk")
+        self.bot["msg_count"] = 0
+        r = bm.route_child_message(self.bot, "/gk", 999)
+        self.assertEqual(r["text"], bm.GK_LINES[0])
+        self.bot["msg_count"] = 1
+        r = bm.route_child_message(self.bot, "/gk", 999)
+        self.assertEqual(r["text"], bm.GK_LINES[1])
+        self.bot["msg_count"] = 5
+        r = bm.route_child_message(self.bot, "/gk", 999)
+        self.assertEqual(r["text"], bm.GK_LINES[0])
+        # No GK list → the fixed /gk command text answers.
+        self.bot["gk_lines"] = []
+        r = bm.route_child_message(self.bot, "/gk", 999)
+        self.assertIn("New Delhi", r["text"])
+
+    def test_gk_lines_sanitize_backfill(self):
+        old = dict(self.bot)
+        old["gk_lines"] = "not a list"
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["gk_lines"], [])
+        old["gk_lines"] = ["  ", "ok", 7, None, "fine  "]
+        bm._normalize_bot_fields(old)
+        self.assertEqual(old["gk_lines"], ["ok", "fine  "])
+
+    def test_fact_template_still_exists_not_rebuilt(self):
+        # The briefed GK Bot is NOT a rebuild of the Fact Bot
+        # (v1.1.22): Fact Bot gives facts (/fact + facts list),
+        # GK Bot asks a question and gives its answer (/gk +
+        # gk_lines). This pins the Fact template so a later cycle
+        # does not confuse the two.
+        tpl = bm.TEMPLATES["fact"]
+        self.assertEqual(tpl["label"], "🧠 Fact Bot")
+        self.assertFalse(tpl["patch"]["ai_chat"])
+        self.assertIn("/fact", tpl["patch"]["commands"])
+        self.assertNotEqual("fact", "gk")
+
+    # -- (b) Stats sabse shaant hour -------------------------------
+    def test_quietest_hour_lowest_above_zero(self):
+        self._bot_with_hours({3: 2, 7: 5, 22: 9})
+        self.assertEqual(bm.quietest_hour(self.bot), (3, 2))
+        self.assertEqual(bm.quietest_hour_text(self.bot),
+                         "03:00–03:59 (2 msgs)")
+
+    def test_quietest_hour_tie_goes_earliest(self):
+        # Two hours share the lowest count — the earlier wins.
+        self._bot_with_hours({5: 4, 9: 4, 13: 7})
+        self.assertEqual(bm.quietest_hour(self.bot), (5, 4))
+        self.assertEqual(bm.quietest_hour_text(self.bot),
+                         "05:00–05:59 (4 msgs)")
+
+    def test_quietest_hour_single_nonzero(self):
+        self._bot_with_hours({13: 1})
+        self.assertEqual(bm.quietest_hour(self.bot), (13, 1))
+
+    def test_quietest_hour_all_zero_is_dash(self):
+        self.assertIsNone(bm.quietest_hour(self.bot))
+        self.assertEqual(bm.quietest_hour_text(self.bot), "—")
+        self._bot_with_hours({})
+        self.assertIsNone(bm.quietest_hour(self.bot))
+        self.assertEqual(bm.quietest_hour_text(self.bot), "—")
+        # Damaged hour_counts reads as no message counted.
+        self.bot["hour_counts"] = "not a list"
+        self.assertIsNone(bm.quietest_hour(self.bot))
+        # Zero buckets are never the answer — an hour with no
+        # message at all is empty, not quiet.
+        self._bot_with_hours({0: 0, 23: 3})
+        self.assertEqual(bm.quietest_hour(self.bot), (23, 3))
+
+    def test_quietest_hour_pinned_apart_from_busiest(self):
+        self._bot_with_hours({3: 2, 7: 5, 22: 9})
+        # Same hour_counts, opposite ends: busiest is 22 (9),
+        # quietest is 3 (2) — the two lines can never agree.
+        self.assertEqual(bm.busiest_hour(self.bot), 22)
+        self.assertEqual(bm.peak_hour(self.bot), (22, 9))
+        self.assertEqual(bm.quietest_hour(self.bot), (3, 2))
+        text = bm.bot_detail_stats_text(self.bot)
+        self.assertIn("Sabse active hour: 22:00–22:59", text)
+        self.assertIn("Sabse shaant hour: 03:00–03:59 (2 msgs)",
+                      text)
+        self.assertIn("Peak hour: 22:00–23:00 (9 msgs)", text)
+
+    def test_quietest_hour_in_stats_export(self):
+        self._bot_with_hours({3: 2, 7: 5})
+        text = bm.build_stats_export_text(self.bot)
+        self.assertIn("Sabse active hour: 07:00–07:59", text)
+        self.assertIn("Sabse shaant hour: 03:00–03:59 (2 msgs)",
+                      text)
+        # Fresh bot: the export still shows the line, with "—".
+        fresh = _make_bot(self.store, owner=222)
+        fresh["hour_counts"] = [0] * 24
+        self.assertIn("Sabse shaant hour: —",
+                      bm.build_stats_export_text(fresh))
+        self.assertIn("Sabse shaant hour: —",
+                      bm.bot_detail_stats_text(fresh))
+
+    # -- (c) per-bot single group remove ---------------------------
+    def test_remove_bot_group_only_that_one(self):
+        other = _make_bot(self.store, owner=222)
+        bm.record_bot_group(other, -500)
+        self.store.set_bot(other)
+        for gid in (-100, -200, -300):
+            bm.record_bot_group(self.bot, gid)
+        self.store.set_bot(self.bot)
+        self.assertTrue(bm.remove_bot_group(
+            self.store, self.bot, -200))
+        got = self.store.get_bot(self.bot["id"])
+        self.assertEqual(got["groups"], [-100, -300])
+        # The other bot is untouched.
+        self.assertEqual(
+            self.store.get_bot(other["id"])["groups"], [-500])
+
+    def test_remove_bot_group_missing_is_false(self):
+        bm.record_bot_group(self.bot, -100)
+        self.store.set_bot(self.bot)
+        self.assertFalse(bm.remove_bot_group(
+            self.store, self.bot, -999))
+        self.assertFalse(bm.remove_bot_group(
+            self.store, self.bot, "not-an-id"))
+        self.assertEqual(
+            self.store.get_bot(self.bot["id"])["groups"], [-100])
+
+    def test_bot_groups_kb_has_hatao_per_group(self):
+        bm.record_bot_group(self.bot, -100)
+        bm.record_bot_group(self.bot, -200)
+        cbs = _kb_callbacks(bm.bot_groups_kb(self.bot))
+        self.assertIn(f"grpclear:{self.bot['id']}", cbs)
+        self.assertIn(f"grpdel:{self.bot['id']}:-100", cbs)
+        self.assertIn(f"grpdel:{self.bot['id']}:-200", cbs)
+        labels = [b.text for row in
+                  bm.bot_groups_kb(self.bot).inline_keyboard
+                  for b in row]
+        self.assertTrue(any("-100 hatao" in l for l in labels))
+        # Empty groups list → no Hatao button at all (and no
+        # clear-all either) — the screen stays as it is.
+        self.bot["groups"] = []
+        cbs = _kb_callbacks(bm.bot_groups_kb(self.bot))
+        self.assertEqual(
+            [c for c in cbs if c.startswith("grpdel:")], [])
+        self.assertNotIn(f"grpclear:{self.bot['id']}", cbs)
+
+    def test_delgrp_confirm_screen(self):
+        bm.record_bot_group(self.bot, -100)
+        nav = bm.NavStack()
+        nav.push("delgrp_confirm", bot_id=self.bot["id"],
+                 group_id=-100)
+        text, kb = bm.screen_for(self.store, nav, 111)
+        self.assertIn("Group `-100` hata dun?", text)
+        self.assertIn(f"grpdel_yes:{self.bot['id']}:-100",
+                      _kb_callbacks(kb))
+        self.assertIn("back", _kb_callbacks(kb))
+        # A group that is not on the list says so politely.
+        nav2 = bm.NavStack()
+        nav2.push("delgrp_confirm", bot_id=self.bot["id"],
+                  group_id=-999)
+        text2, _ = bm.screen_for(self.store, nav2, 111)
+        self.assertIn("list me nahi hai", text2)
+
+    # -- (d) daily report to the owner -----------------------------
+    def test_daily_report_default_off_and_backfill(self):
+        self.assertFalse(bm.is_daily_report(self.bot))
+        self.assertIsNone(self.bot.get("daily_report_last_sent"))
+        old = dict(self.bot)
+        old["daily_report"] = "yes"
+        old["daily_report_last_sent"] = "garbage"
+        bm._normalize_bot_fields(old)
+        self.assertFalse(old["daily_report"])
+        self.assertIsNone(old["daily_report_last_sent"])
+        old["daily_report"] = True
+        old["daily_report_last_sent"] = "2026-12-09"
+        bm._normalize_bot_fields(old)
+        self.assertTrue(old["daily_report"])
+        self.assertEqual(old["daily_report_last_sent"], "2026-12-09")
+
+    def test_daily_report_toggle(self):
+        bm.set_daily_report(self.store, self.bot, True)
+        self.assertTrue(bm.is_daily_report(
+            self.store.get_bot(self.bot["id"])))
+        bm.set_daily_report(self.store, self.bot, False)
+        self.assertFalse(bm.is_daily_report(
+            self.store.get_bot(self.bot["id"])))
+        # The toggle lives on the manage screen.
+        self.assertIn(f"dailyrep:{self.bot['id']}",
+                      _kb_callbacks(bm.manage_kb(self.bot)))
+
+    def test_daily_report_text(self):
+        self.bot["daily_msgs"] = {"date": "2026-12-09", "count": 7}
+        self.bot["daily_new_users"] = {"date": "2026-12-09",
+                                       "count": 2}
+        self.bot["cmd_counts"] = {"/gk": 3}
+        text = bm.daily_report_text(self.bot, now=self.NOW_UTC)
+        self.assertEqual(
+            text,
+            "📬 Aaj ki report — Test Bot\n"
+            "Aaj messages: 7\n"
+            "Naye users: 2\n"
+            "Top command: /gk (3)")
+        # No command counted yet → "—".
+        self.bot["cmd_counts"] = {}
+        self.assertIn("Top command: —",
+                      bm.daily_report_text(self.bot, now=self.NOW_UTC))
+        # Yesterday's counts read as today's zero.
+        self.bot["daily_msgs"] = {"date": "2026-12-08", "count": 9}
+        self.assertIn("Aaj messages: 0",
+                      bm.daily_report_text(self.bot, now=self.NOW_UTC))
+
+    def test_due_daily_reports(self):
+        bm.set_daily_report(self.store, self.bot, True)
+        # Before 21:00 IST — not due yet.
+        before = datetime(2026, 12, 9, 15, 29, tzinfo=timezone.utc)
+        self.assertEqual(bm.due_daily_reports(self.store, before), [])
+        # 21:00 IST exactly — due.
+        self.assertEqual(
+            [b["id"] for b in
+             bm.due_daily_reports(self.store, self.NOW_UTC)],
+            [self.bot["id"]])
+        # After 21:00 the same day — still due (retry window).
+        later = datetime(2026, 12, 9, 17, 0, tzinfo=timezone.utc)
+        self.assertEqual(
+            [b["id"] for b in
+             bm.due_daily_reports(self.store, later)],
+            [self.bot["id"]])
+        # Already sent today — not due again.
+        self.bot["daily_report_last_sent"] = "2026-12-09"
+        self.assertEqual(
+            bm.due_daily_reports(self.store, self.NOW_UTC), [])
+        # Toggle OFF — never due.
+        self.bot["daily_report_last_sent"] = None
+        bm.set_daily_report(self.store, self.bot, False)
+        self.assertEqual(
+            bm.due_daily_reports(self.store, self.NOW_UTC), [])
+        # Bot OFF — never due.
+        bm.set_daily_report(self.store, self.bot, True)
+        self.bot["on"] = False
+        self.assertEqual(
+            bm.due_daily_reports(self.store, self.NOW_UTC), [])
+
+    def test_daily_report_export_import_roundtrip(self):
+        bm.set_daily_report(self.store, self.bot, True)
+        self.bot["daily_report_last_sent"] = "2026-12-09"
+        self.store.set_bot(self.bot)
+        raw = bm.export_single_bot_bytes(self.store, self.bot)
+        store2, _ = _make_store()
+        ok, info = bm.import_data_bytes(store2, raw)
+        self.assertTrue(ok, info)
+        got = store2.get_bot(self.bot["id"])
+        self.assertTrue(got["daily_report"])
+        self.assertEqual(got["daily_report_last_sent"], "2026-12-09")
+        # And the full /export round-trips it too.
+        raw2 = bm.export_data_bytes(self.store)
+        store3, _ = _make_store()
+        ok, info = bm.import_data_bytes(store3, raw2)
+        self.assertTrue(ok, info)
+        got3 = store3.get_bot(self.bot["id"])
+        self.assertTrue(got3["daily_report"])
+
+    # -- (e) Owner Panel "Saare groups" ----------------------------
+    def test_all_groups_text_sorted_and_capped(self):
+        for name, owner, groups in (
+                ("Zulu", 401, [-100]),
+                ("Alpha", 402, [-300, -100]),
+                ("Mango", 403, [-200])):
+            b = _make_bot(self.store, owner=owner)
+            # _make_bot names every bot "Test Bot" — rename so
+            # the sort order is visible.
+            b["name"] = name
+            for gid in groups:
+                bm.record_bot_group(b, gid)
+            self.store.set_bot(b)
+        text = bm.all_groups_text(self.store)
+        self.assertIn("Total groups: 4", text)
+        # Sorted by bot name, then group id (Alpha -300 before
+        # Alpha -100, Alpha before Mango before Zulu).
+        self.assertLess(text.index("Alpha — `-300`"),
+                        text.index("Alpha — `-100`"))
+        self.assertLess(text.index("Alpha — `-100`"),
+                        text.index("Mango — `-200`"))
+        self.assertLess(text.index("Mango — `-200`"),
+                        text.index("Zulu — `-100`"))
+        self.assertNotIn("…aur", text)
+
+    def test_all_groups_text_cap_30(self):
+        for i in range(11):
+            b, _ = self.store.create_bot(500 + i, f"T{i}",
+                                         f"Cap{i}", f"cap{i}")
+            for gid in (-100, -200, -300):
+                bm.record_bot_group(b, gid)
+            self.store.set_bot(b)
+        text = bm.all_groups_text(self.store)
+        self.assertIn("Total groups: 33", text)
+        self.assertIn("…aur 3 groups", text)
+        rows = [ln for ln in text.split("\n") if ln.startswith("• ")]
+        self.assertEqual(len(rows), 30)
+
+    def test_all_groups_text_empty(self):
+        self.assertIn("Total groups: 0", bm.all_groups_text(self.store))
+        self.assertIn("Abhi koi group nahi hai 🙂",
+                      bm.all_groups_text(self.store))
+
+    def test_panel_kb_has_groups_button(self):
+        cbs = _kb_callbacks(bm.panel_kb(self.store))
+        self.assertIn("panel_groups", cbs)
+
+    def test_panel_groups_screen(self):
+        bm.record_bot_group(self.bot, -100)
+        self.store.set_bot(self.bot)
+        nav = bm.NavStack()
+        nav.push("panel_groups")
+        text, kb = bm.screen_for(self.store, nav, 7966027018)
+        self.assertIn("Saare groups", text)
+        self.assertIn("Test Bot — `-100`", text)
+        self.assertEqual(_kb_callbacks(kb), ["back"])
+
+
+class TestV1141Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.41 flows: the per-group Hatao confirm flow, the daily
+    report toggle, the 60s-loop daily report tick (send once,
+    skip before 21:00 / OFF bot / no client, failed send retries),
+    and the Owner Panel "Saare groups" flow."""
+
+    OWNER = 7966027018
+
+    # Wed 2026-12-09 21:00 IST = 15:30 UTC.
+    NOW_UTC = datetime(2026, 12, 9, 15, 30, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        bm.record_bot_group(self.bot, -100)
+        bm.record_bot_group(self.bot, -200)
+        self.store.set_bot(self.bot)
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+
+    # -- (c) per-group Hatao confirm flow --------------------------
+    async def test_grpdel_flow_confirms_and_removes(self):
+        other = _make_bot(self.store, owner=222)
+        bm.record_bot_group(other, -500)
+        self.store.set_bot(other)
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("botgroups", bot_id=self.bot["id"])
+            q = await h.callback(f"grpdel:{self.bot['id']}:-200")
+            text = q.message.edited[-1][0]
+            self.assertIn("Group `-200` hata dun?", text)
+            self.assertIn(f"grpdel_yes:{self.bot['id']}:-200",
+                          _kb_callbacks(q.message.edited[-1][1]))
+            # Still on the list until confirmed.
+            self.assertIn(-200, self.store.get_bot(
+                self.bot["id"])["groups"])
+            q2 = await h.callback(
+                f"grpdel_yes:{self.bot['id']}:-200")
+            self.assertIn("Group hata diya 🙂",
+                          q2.message.edited[-1][0])
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(got["groups"], [-100])
+            # The other bot is untouched.
+            self.assertEqual(
+                self.store.get_bot(other["id"])["groups"], [-500])
+            # Back on the groups screen — the -200 Hatao button
+            # is gone, the -100 one is still there.
+            cbs = _kb_callbacks(q2.message.edited[-1][1])
+            self.assertNotIn(f"grpdel:{self.bot['id']}:-200", cbs)
+            self.assertIn(f"grpdel:{self.bot['id']}:-100", cbs)
+
+    async def test_grpdel_missing_group_is_polite(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("botgroups", bot_id=self.bot["id"])
+            q = await h.callback(
+                f"grpdel_yes:{self.bot['id']}:-999")
+            self.assertIn("Group list me nahi hai 🙂",
+                          q.message.edited[-1][0])
+            self.assertEqual(self.store.get_bot(
+                self.bot["id"])["groups"], [-100, -200])
+
+    async def test_grpdel_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            h.sess()["nav"].push("botgroups", bot_id=self.bot["id"])
+            q = await h.callback(f"grpdel:{self.bot['id']}:-200")
+            self.assertEqual(q.message.edited, [])
+            self.assertEqual(self.store.get_bot(
+                self.bot["id"])["groups"], [-100, -200])
+
+    # -- (d) daily report toggle flow ------------------------------
+    async def test_dailyrep_toggle_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"dailyrep:{self.bot['id']}")
+            self.assertTrue(bm.is_daily_report(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in
+                      q.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertIn("📬 Rozana report: ON ✅", labels)
+            q = await h.callback(f"dailyrep:{self.bot['id']}")
+            self.assertFalse(bm.is_daily_report(
+                self.store.get_bot(self.bot["id"])))
+            labels = [b.text for row in
+                      q.message.edited[-1][1].inline_keyboard
+                      for b in row]
+            self.assertIn("📬 Rozana report: OFF", labels)
+
+    async def test_dailyrep_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            await h.callback(f"dailyrep:{self.bot['id']}")
+            self.assertFalse(bm.is_daily_report(
+                self.store.get_bot(self.bot["id"])))
+
+    # -- (d) daily report 60s-loop tick ----------------------------
+    def _report_bot(self):
+        bm.set_daily_report(self.store, self.bot, True)
+        self.bot["daily_msgs"] = {"date": "2026-12-09", "count": 7}
+        self.bot["daily_new_users"] = {"date": "2026-12-09",
+                                       "count": 2}
+        self.bot["cmd_counts"] = {"/gk": 3}
+        self.store.set_bot(self.bot)
+
+    async def test_daily_report_tick_sends_once(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        self._report_bot()
+        n = await bm.run_daily_report_tick(self.store, self.NOW_UTC)
+        self.assertEqual(n, 1)
+        self.assertEqual(len(sent_to), 1)
+        uid, text = sent_to[0]
+        self.assertEqual(uid, self.OWNER)
+        self.assertIn("📬 Aaj ki report — Test Bot", text)
+        self.assertIn("Aaj messages: 7", text)
+        self.assertIn("Naye users: 2", text)
+        self.assertIn("Top command: /gk (3)", text)
+        # The guard is stamped — a second tick the same day
+        # sends nothing.
+        self.assertEqual(self.store.get_bot(
+            self.bot["id"])["daily_report_last_sent"], "2026-12-09")
+        n2 = await bm.run_daily_report_tick(self.store, self.NOW_UTC)
+        self.assertEqual(n2, 0)
+        self.assertEqual(len(sent_to), 1)
+
+    async def test_daily_report_tick_skips_before_2100(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        self._report_bot()
+        before = datetime(2026, 12, 9, 15, 29, tzinfo=timezone.utc)
+        n = await bm.run_daily_report_tick(self.store, before)
+        self.assertEqual(n, 0)
+        self.assertEqual(sent_to, [])
+        self.assertIsNone(self.store.get_bot(
+            self.bot["id"]).get("daily_report_last_sent"))
+
+    async def test_daily_report_tick_skips_off_bot_and_no_client(self):
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        self._report_bot()
+        # Bot OFF → skipped, unstamped.
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        n = await bm.run_daily_report_tick(self.store, self.NOW_UTC)
+        self.assertEqual(n, 0)
+        self.assertEqual(sent_to, [])
+        # Bot ON but no client running → skipped, unstamped, so
+        # the next tick (when the client is back) still sends.
+        self.bot["on"] = True
+        self.store.set_bot(self.bot)
+        del bm.CHILD_CLIENTS[self.bot["id"]]
+        n = await bm.run_daily_report_tick(self.store, self.NOW_UTC)
+        self.assertEqual(n, 0)
+        self.assertIsNone(self.store.get_bot(
+            self.bot["id"]).get("daily_report_last_sent"))
+
+    async def test_daily_report_tick_failed_send_retries(self):
+        class _FakeFailingChild:
+            async def send_message(self, uid, text, **_kw):
+                raise Exception("Forbidden: bot was blocked "
+                                "by the user")
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeFailingChild()
+        self._report_bot()
+        n = await bm.run_daily_report_tick(self.store, self.NOW_UTC)
+        self.assertEqual(n, 0)
+        # Failed send leaves the guard unstamped — the next tick
+        # retries the same day (never crashes the loop).
+        self.assertIsNone(self.store.get_bot(
+            self.bot["id"]).get("daily_report_last_sent"))
+
+        sent_to = []
+
+        class _FakeChild:
+            async def send_message(self, uid, text, **_kw):
+                sent_to.append((uid, text))
+
+        bm.CHILD_CLIENTS[self.bot["id"]] = _FakeChild()
+        n = await bm.run_daily_report_tick(self.store, self.NOW_UTC)
+        self.assertEqual(n, 1)
+        self.assertEqual(len(sent_to), 1)
+
+    # -- (e) Owner Panel "Saare groups" flow -----------------------
+    async def test_panel_groups_flow(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            q = await h.callback("panel")
+            cbs = _kb_callbacks(q.message.edited[-1][1])
+            self.assertIn("panel_groups", cbs)
+            q2 = await h.callback("panel_groups")
+            text2 = q2.message.edited[-1][0]
+            self.assertIn("Saare groups", text2)
+            self.assertIn("Test Bot — `-100`", text2)
+            self.assertIn("Test Bot — `-200`", text2)
 
 
 if __name__ == "__main__":

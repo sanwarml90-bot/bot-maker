@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.40"
+VERSION = "1.1.41"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -419,6 +419,22 @@ ENGLISH_WORDS = [
     "🇬🇧 Word: Happy — Khush 😊\n\"Happy\" matlab Khush — aaj khush raho, kal bhi khush raho!",
     "🇬🇧 Word: Water — Paani 💧\n\"Water\" matlab Paani — din me 8 glass paani piyo!",
     "🇬🇧 Word: Friend — Dost 🤝\n\"Friend\" matlab Dost — achha dost zindagi ki sabse badi daulat hai!",
+]
+# v1.1.41: fixed GK question+answer lines for the GK Bot
+# template — /gk rotates through these (by message count), like
+# /word rotates through ENGLISH_WORDS. GK_LINES[0] is the same
+# question the welcome text mentions (Bharat ki rajdhani), so
+# the first /gk matches the greeting. NOTE: the Fact Bot
+# template (v1.1.22) already covers facts (/fact + facts list)
+# — this GK Bot is NOT a rebuild of it: it asks a question and
+# gives its answer (sawal + jawab), /gk is a new command, and
+# the keywords are gk / general knowledge / sawal / jawab.
+GK_LINES = [
+    "🧠 GK Sawal: Bharat ki rajdhani kya hai?\nJawab: New Delhi 🇮🇳",
+    "🧠 GK Sawal: Bharat ka rashtriya pashu kaun sa hai?\nJawab: Bengal Tiger 🐅",
+    "🧠 GK Sawal: Taj Mahal kahan hai?\nJawab: Agra, Uttar Pradesh 🕌",
+    "🧠 GK Sawal: Bharat ka sabse bada rajya kaun sa hai?\nJawab: Rajasthan (kshetrafal ke hisab se) 🗺️",
+    "🧠 GK Sawal: Computer ka janak kise kaha jata hai?\nJawab: Charles Babbage 💻",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1563,6 +1579,28 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["english_words"] = [w for w in words
                                 if isinstance(w, str) and w.strip()]
+    # (v1.1.41): fixed GK list for the GK Bot template. A damaged
+    # gk_lines is reset to empty (only non-empty strings survive)
+    # — so pre-v1.1.41 bots behave like new ones (their fixed /gk
+    # text still answers, the rotation just has no list to rotate).
+    glines = bot.get("gk_lines")
+    if not isinstance(glines, list):
+        bot["gk_lines"] = []
+    else:
+        bot["gk_lines"] = [ln for ln in glines
+                           if isinstance(ln, str) and ln.strip()]
+    # (v1.1.41): per-bot daily report to the owner ("Rozana
+    # report"). A non-bool daily_report reads as False (OFF) —
+    # pre-v1.1.41 bots keep exactly their old behaviour (no daily
+    # DM). A damaged daily_report_last_sent reads as None (never
+    # sent) — so a bad stamp never blocks the first report.
+    if not isinstance(bot.get("daily_report"), bool):
+        bot["daily_report"] = False
+    last = bot.get("daily_report_last_sent")
+    if last is not None and (not isinstance(last, str)
+                             or not re.match(r"^\d{4}-\d{2}-\d{2}$",
+                                            last)):
+        bot["daily_report_last_sent"] = None
     # (v1.1.39): per-bot AI short-replies toggle. A non-bool
     # ai_short reads as False (OFF) — pre-v1.1.39 bots keep their
     # existing reply length, exactly as before.
@@ -2672,6 +2710,33 @@ TEMPLATES = {
             "english_words": ENGLISH_WORDS,
         },
     },
+    # (v1.1.41) GK Bot — 33rd template, same fixed-reply shape
+    # as the English Bot (v1.1.40): AI chat OFF, one fixed /gk
+    # text, /about, GK keywords. /gk rotates through the fixed
+    # GK_LINES list by msg_count (see route_child_message), so
+    # GK_LINES[0] is the /gk command text AND the question the
+    # welcome mentions (Bharat ki rajdhani — New Delhi).
+    "gk": {
+        "label": "🧠 GK Bot",
+        "desc": "Roz GK sawal-jawab sikho",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🧠 Main tumhara GK bot hoon — roz naye general knowledge sawal-jawab seekho! Pehla sawal: Bharat ki rajdhani kya hai? Jawab: New Delhi 🇮🇳 Agla sawal chahiye to /gk likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🧠 Main tumhara GK bot hoon — roz naye general knowledge sawal-jawab seekho! Pehla sawal: Bharat ki rajdhani kya hai? Jawab: New Delhi 🇮🇳 Agla sawal chahiye to /gk likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/gk — aaj ka GK sawal\n/about — bot ke baare me\n\nKeywords: gk, general knowledge, sawal, jawab", "buttons": []},
+                "/gk": {"text": GK_LINES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Roz naye GK sawal-jawab seekho!", "buttons": []},
+            },
+            "keywords": {
+                "gk": "🧠 GK ki baat hai? /gk likho — aaj ka GK sawal milega!",
+                "general knowledge": "🧠 General knowledge seekhni hai? /gk likho — aaj ka GK sawal milega!",
+                "sawal": "🧠 Sawal chahiye? /gk likho — aaj ka GK sawal milega!",
+                "jawab": "🧠 Jawab chahiye? /gk likho — aaj ka GK sawal milega!",
+            },
+            "gk_lines": GK_LINES,
+        },
+    },
 }
 
 
@@ -2762,6 +2827,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /word never rotates on a
     # bot that was re-templated away from English Bot.
     bot["english_words"] = list(patch.get("english_words", []))
+    # v1.1.41: same for the GK template's fixed GK list — any
+    # other template clears it, so /gk never rotates on a bot
+    # that was re-templated away from GK Bot.
+    bot["gk_lines"] = list(patch.get("gk_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3938,6 +4007,10 @@ def build_stats_export_text(bot: dict) -> str:
     peak = peak_hour_text(bot)
     if peak:
         lines.append(peak)
+    # (v1.1.41) Quietest hour, same as the Stats screen — always
+    # shown ("—" when nothing counted yet), right next to the
+    # "Sabse active hour" line above.
+    lines.append(f"Sabse shaant hour: {quietest_hour_text(bot)}")
     # (v1.1.30) Busiest weekday, same as the Stats screen — always
     # shown, "—" when no message has been counted yet.
     lines.append(f"Sabse busy din: {busiest_weekday_text(bot)}")
@@ -4481,6 +4554,49 @@ def peak_hour_text(bot: dict) -> str:
     hour, count = peak
     return (f"Peak hour: {hour:02d}:00–{hour + 1:02d}:00 "
             f"({count} msgs)")
+
+
+def quietest_hour(bot: dict):
+    """The bot's quietest hour (v1.1.41): (hour 0–23, count) for
+    the IST hour with the FEWEST counted messages above zero,
+    ties → earliest hour. None when no message has been counted
+    yet — pre-v1.1.17 bots read as None. The mirror of
+    peak_hour (v1.1.27) on the SAME hour_counts buckets: a zero
+    bucket is never the answer (an hour with no message at all
+    is not "quiet", it is empty), so an all-zero list reads as
+    None. Pure — no new stored field."""
+    counts = bot.get("hour_counts")
+    if (not isinstance(counts, list) or len(counts) != 24
+            or not any(isinstance(n, int) and n > 0 for n in counts)):
+        return None
+    best = None
+    for h in range(24):
+        cur = counts[h] if isinstance(counts[h], int) else 0
+        if cur <= 0:
+            continue
+        if best is None:
+            best = h
+            continue
+        top = counts[best] if isinstance(counts[best], int) else 0
+        if cur < top:
+            best = h
+    if best is None:
+        return None
+    return best, counts[best] if isinstance(counts[best], int) else 0
+
+
+def quietest_hour_text(bot: dict) -> str:
+    """The "Sabse shaant hour" value for the Stats screen / export
+    (v1.1.41): "HH:00–HH:59 (N msgs)", or "—" when no message has
+    been counted yet — always shown (same "—" style as "Sabse
+    busy din"), so a fresh bot shows the line with a dash instead
+    of hiding it. Pinned apart from "Sabse active hour" (the
+    busiest hour) and "Peak hour" (same value, different label)."""
+    quiet = quietest_hour(bot)
+    if quiet is None:
+        return "—"
+    hour, count = quiet
+    return f"{hour:02d}:00–{hour:02d}:59 ({count} msgs)"
 
 
 def record_bot_broadcast(bot: dict, sent: int, target: str = None,
@@ -5227,6 +5343,12 @@ def bot_detail_stats_text(bot: dict) -> str:
     # (v1.1.28) It now reads hour_counts, merged with busiest_hour.
     peak = peak_hour_text(bot)
     peak_line = f"{peak}\n" if peak else ""
+    # (v1.1.41) The quietest hour line — always shown, "—" when no
+    # message has been counted yet (same "—" style as "Sabse busy
+    # din" below). It reads the same hour_counts as the two lines
+    # above, but it is the OPPOSITE end: the lowest count above
+    # zero, not the highest.
+    quiet_hour_line = f"Sabse shaant hour: {quietest_hour_text(bot)}\n"
     # (v1.1.30) The busiest weekday line — always shown, "—" when
     # no message has been counted yet (same "—" style as the AI
     # success / most-active-user lines below).
@@ -5273,6 +5395,7 @@ def bot_detail_stats_text(bot: dict) -> str:
         f"Active users (7 din): {active_users_7d_count(bot)}\n"
         f"{busiest_line}"
         f"{peak_line}"
+        f"{quiet_hour_line}"
         f"{busy_day_line}"
         f"Commands served: {bot.get('cmd_count', 0)}\n"
         f"AI replies: {ai_replies_total(bot)}\n"
@@ -5564,6 +5687,29 @@ def clear_bot_groups(store: Store, bot: dict) -> int:
     return n
 
 
+def remove_bot_group(store: Store, bot: dict, group_id: int) -> bool:
+    """Remove ONE tracked group id from bot["groups"] (v1.1.41):
+    only that id goes — other groups on this bot are untouched,
+    other bots are untouched, and nothing else on this bot
+    changes (users, stats, schedules all stay). The group is
+    re-tracked the next time the bot gets a counted group message
+    there, so this only forgets the list entry, never the bot's
+    group membership — same as clear_bot_groups (v1.1.40) but for
+    one group. Returns True when the id was on the list (and
+    saved), False when it was not there. The caller logs the
+    event."""
+    try:
+        group_id = int(group_id)
+    except (TypeError, ValueError):
+        return False
+    groups = bot.get("groups", []) or []
+    if not isinstance(groups, list) or group_id not in groups:
+        return False
+    bot["groups"] = [g for g in groups if g != group_id]
+    store.set_bot(bot)
+    return True
+
+
 def bot_users_text(bot: dict, limit: int = 10) -> str:
     """Read-only user list for My Bots → Users: total + first ~10
     with name and id."""
@@ -5590,11 +5736,19 @@ def bot_groups_kb(bot):
     """Groups screen keyboard (v1.1.40): clear-all when there is
     something to clear, plus Back. The Confirm step lives in the
     callback handler below — the same pattern as "Saare feedbacks
-    saaf karo" (v1.1.37)."""
+    saaf karo" (v1.1.37). (v1.1.41) Each tracked group also gets
+    its own "Hatao" button — one group at a time, with its own
+    Confirm step (delgrp_confirm screen). Group ids are negative,
+    so the callback is "grpdel:<bot_id>:<gid>" and the handler
+    splits on the last ":" — the same rsplit pattern as the
+    per-user "buser:" callbacks."""
     rows = []
     if bot_group_ids(bot):
         rows.append([_btn("🧹 Saare groups saaf karo",
                           f"grpclear:{bot['id']}")])
+        for gid in reversed(bot_group_ids(bot)):
+            rows.append([_btn(f"🗑️ {gid} hatao",
+                              f"grpdel:{bot['id']}:{gid}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -6472,6 +6626,117 @@ async def run_schedule_tick(store: Store, now=None) -> int:
     return sent
 
 
+# --------------------------------------------------------------------------
+# v1.1.41 — daily report to the owner ("Rozana report"): one DM a day
+# at 21:00 IST from the child bot itself, with today's counts.
+# --------------------------------------------------------------------------
+
+# The daily report goes out at 21:00 IST (the first 60s-loop tick
+# at or after 21:00 sends it).
+DAILY_REPORT_HOUR = 21
+
+
+def is_daily_report(bot: dict) -> bool:
+    """True when this bot's daily 21:00 report to its owner is ON
+    (v1.1.41). Default OFF — a missing / non-bool value reads as
+    OFF, so pre-v1.1.41 bots never start DMing their owner."""
+    return bot.get("daily_report") is True
+
+
+def set_daily_report(store: Store, bot: dict, on: bool) -> None:
+    """Turn the daily owner report ON/OFF (v1.1.41). Only the flag
+    changes — the last-sent stamp is untouched, so turning it back
+    ON after 21:00 the same day still sends that day's report."""
+    bot["daily_report"] = bool(on)
+    store.set_bot(bot)
+
+
+def daily_report_text(bot: dict, now=None) -> str:
+    """The daily report DM body (v1.1.41): today's message count,
+    today's new users, and the top command — the same counting
+    points as the Stats screen (daily_msgs / daily_new_users /
+    cmd_counts), so the report can never disagree with Stats.
+    "Top command: —" when no command has been counted yet."""
+    top = top_commands(bot, limit=1)
+    top_line = (f"{top[0][0]} ({top[0][1]})" if top else "—")
+    return (
+        f"📬 Aaj ki report — {bot.get('name')}\n"
+        f"Aaj messages: {daily_msgs_today(bot, now=now)}\n"
+        f"Naye users: {daily_new_users_today(bot, now=now)}\n"
+        f"Top command: {top_line}"
+    )
+
+
+def due_daily_reports(store: Store, now=None) -> list:
+    """Which bots owe their owner today's report right now: the
+    bot is ON, its daily report is ON, it has not already been
+    sent today (daily_report_last_sent != today's date), and it
+    is 21:00 IST or later. The "or later" is deliberate: the
+    60s loop ticks once a minute, so a send that FAILED at 21:00
+    retries on the next tick the same day (the guard is stamped
+    only on a successful send — see run_daily_report_tick), and
+    a bot that came ON after 21:00 still gets today's report
+    instead of waiting a whole day. Pure — no mutation."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_ist = now.astimezone(IST)
+    if now_ist.hour < DAILY_REPORT_HOUR:
+        return []
+    today = now_ist.strftime("%Y-%m-%d")
+    due = []
+    for bot in store.data.get("bots", {}).values():
+        if not isinstance(bot, dict):
+            continue
+        if not bot.get("on"):
+            continue
+        if not is_daily_report(bot):
+            continue
+        if bot.get("daily_report_last_sent") == today:
+            continue
+        due.append(bot)
+    return due
+
+
+async def run_daily_report_tick(store: Store, now=None) -> int:
+    """One daily-report tick: send every due report to that bot's
+    owner via the child bot's own client (direct DM send — the
+    same path the "Sirf owner" schedule target uses, v1.1.37 —
+    NOT maybe_send_user_message, which refuses the owner by
+    design), then stamp it sent for today. A bot whose client is
+    not running is skipped (not stamped) so the report is
+    retried on a later tick the same day. A failed send is also
+    left unstamped, so the next tick retries it — only a
+    successful send stamps the guard, so the owner gets at most
+    one report a day. An owner who blocked the child bot just
+    fails the send (swallowed, never crashes the loop). Returns
+    how many reports were sent."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(IST).strftime("%Y-%m-%d")
+    sent = 0
+    for bot in due_daily_reports(store, now):
+        client = CHILD_CLIENTS.get(bot["id"])
+        if client is None:
+            continue
+        owner_id = bot.get("owner_id")
+        if not isinstance(owner_id, int):
+            continue
+        try:
+            await client.send_message(
+                owner_id, daily_report_text(bot, now=now))
+        except Exception:
+            continue
+        bot["daily_report_last_sent"] = today
+        store.set_bot(bot)
+        log_event(store, bot["id"], "rozana report bheji")
+        sent += 1
+    return sent
+
+
 async def send_schedule_now(client, store: Store, bot: dict,
                             index: int) -> tuple:
     """Send one schedule's message RIGHT NOW (v1.1.24 — "Abhi bhejo"
@@ -6526,6 +6791,13 @@ async def schedule_loop(store: Store, interval: int = 60):
             await run_schedule_tick(store)
         except Exception as exc:
             log.warning("schedule tick failed: %s", exc)
+        # (v1.1.41) The daily 21:00 owner report rides the same
+        # 60s loop — its own try/except, so a report failure can
+        # never stop the schedules (and vice versa).
+        try:
+            await run_daily_report_tick(store)
+        except Exception as exc:
+            log.warning("daily report tick failed: %s", exc)
         await asyncio.sleep(interval)
 
 
@@ -6793,6 +7065,36 @@ def all_schedules_text(store: Store) -> str:
             f"  {msg}")
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} schedules")
+    return "\n".join(lines)
+
+
+def all_groups_text(store: Store) -> str:
+    """Owner Panel all-groups overview (v1.1.41): read-only list
+    of every child bot's tracked groups — bot display name +
+    group id. Capped at 30 rows with an "…aur N groups" line,
+    same cap pattern as all_schedules_text (v1.1.29). Stored
+    state only — no network calls, no editing from this screen
+    (editing stays in My Bots → Groups). Empty when no bot
+    tracks any group."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for gid in bot_group_ids(b):
+            rows.append((b, gid))
+    # Bot name first, then group id — same stable order as the
+    # per-bot Groups screen is newest-first per bot, but this
+    # overview sorts across bots, like all_keywords_text does.
+    rows.sort(key=lambda bg: (bot_display_name(bg[0]), bg[1]))
+    lines = [f"👥 **Saare groups**\n",
+             f"Total groups: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi group nahi hai 🙂")
+        return "\n".join(lines)
+    for b, gid in rows[:30]:
+        lines.append(f"• {bot_display_name(b)} — `{gid}`")
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} groups")
     return "\n".join(lines)
 
 
@@ -7995,6 +8297,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(words)
                 return {"text": words[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/gk":
+            # v1.1.41: GK Bot's /gk rotates through the bot's
+            # fixed GK list (by message count — every /gk is a
+            # message, so consecutive /gks differ). A bot with
+            # no GK list falls through to its /gk command text.
+            lines = [ln for ln in (bot.get("gk_lines") or [])
+                     if isinstance(ln, str) and ln.strip()]
+            if lines:
+                idx = bot.get("msg_count", 0) % len(lines)
+                return {"text": lines[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -8916,6 +9229,9 @@ def manage_kb(bot):
         # from the child bot itself, so the owner sees what a new
         # user sees on /start.
         [_btn("👋 Welcome preview bhejo", f"welprev:{bot['id']}")],
+        # v1.1.41: daily 21:00 IST report to the owner (toggle).
+        [_btn(f"📬 Rozana report: {'ON ✅' if is_daily_report(bot) else 'OFF'}",
+              f"dailyrep:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
         [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
@@ -9515,6 +9831,8 @@ def panel_kb(store=None):
         [_btn("🏥 Bots health check", "panel_health")],
         # v1.1.29: read-only overview of every child bot's schedules.
         [_btn("⏰ Saare schedules", "panel_schedules")],
+        # v1.1.41: read-only overview of every child bot's groups.
+        [_btn("👥 Saare groups", "panel_groups")],
         # v1.1.34: read-only overviews of every bot's keywords and
         # custom commands.
         [_btn("🔑 Saare keywords", "panel_keywords"),
@@ -9853,7 +10171,8 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
     if screen == "botgroups":
         # v1.1.28: read-only list of the groups this bot is in —
         # count + each group id, newest first. (v1.1.40) Clear-all
-        # button when groups exist. Back only otherwise.
+        # button when groups exist. (v1.1.41) Each group also gets
+        # its own Hatao button (Confirm step). Back only otherwise.
         bot = store.get_bot(kw.get("bot_id", ""))
         if not bot:
             return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
@@ -10112,6 +10431,33 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                           f"grpclear_yes:{kw.get('bot_id', '')}")],
                     [_back_btn()],
                 ]))
+    if screen == "delgrp_confirm":
+        # v1.1.41: confirm before removing ONE tracked group — only
+        # that group id goes; the other groups, users, stats and
+        # schedules stay untouched. The group is re-tracked on the
+        # next counted group message, so this only forgets the
+        # list entry. Back = Cancel (no change).
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        try:
+            gid = int(kw.get("group_id", 0))
+        except (TypeError, ValueError):
+            return "Group nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        if gid not in bot_group_ids(bot):
+            return (f"🗑️ **{bot['name']}** — Group `{gid}` list me "
+                    "nahi hai 🙂",
+                    InlineKeyboardMarkup([[_back_btn()]]))
+        return (f"🗑️ **{bot['name']}** — Group `{gid}` hata dun?\n\n"
+                "Sirf ye group list se hat jayega — baaki groups, "
+                "users, stats aur schedules waise hi rahenge. Bot "
+                "group se nahi niklega — agle group message pe "
+                "group phir se list me aa jayega.",
+                InlineKeyboardMarkup([
+                    [_btn("🗑️ Haan, hatao",
+                          f"grpdel_yes:{kw.get('bot_id', '')}:{gid}")],
+                    [_back_btn()],
+                ]))
     if screen == "clearcmds_confirm":
         # v1.1.34: confirm before clearing a bot's whole custom
         # commands list — the commands go; template commands,
@@ -10222,6 +10568,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # schedules — name, time, repeat, active/paused, message.
         # Back only; editing stays in My Bots → Schedule.
         return (all_schedules_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_groups":
+        # v1.1.41: read-only overview of every child bot's tracked
+        # groups — bot name + group id. Back only; editing stays
+        # in My Bots → Groups.
+        return (all_groups_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_keywords":
         # v1.1.34: read-only overview of every child bot's
@@ -12803,6 +13155,44 @@ def register_master_handlers(app: Client):
                         reply_markup=bot_groups_kb(bot),
                     )
                 return
+            # -- v1.1.41: remove ONE tracked group (Confirm step) --
+            if data.startswith("grpdel:"):
+                parts = data[len("grpdel:"):].rsplit(":", 1)
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    bot = store.get_bot(parts[0])
+                    if bot and bot["owner_id"] == user_id:
+                        nav.push("delgrp_confirm", bot_id=parts[0],
+                                 group_id=int(parts[1]))
+                        await show_screen(query, store, sess)
+                return
+            if data.startswith("grpdel_yes:"):
+                parts = data[len("grpdel_yes:"):].rsplit(":", 1)
+                bot_id = parts[0] if parts else ""
+                gid = None
+                if len(parts) == 2 and parts[1].lstrip("-").isdigit():
+                    gid = int(parts[1])
+                bot = store.get_bot(bot_id)
+                info = ""
+                if bot and bot["owner_id"] == user_id and gid is not None:
+                    if remove_bot_group(store, bot, gid):
+                        info = "Group hata diya 🙂"
+                        log_event(store, bot["id"],
+                                  f"group hataya ({gid})")
+                    else:
+                        info = "Group list me nahi hai 🙂"
+                # Back to the groups screen (pop past the confirm
+                # screen), with a confirmation line on top.
+                while len(nav.stack) > 1 \
+                        and nav.current()[0] != "botgroups":
+                    nav.back()
+                bot = store.get_bot(bot_id)
+                if bot:
+                    await query.message.edit_text(
+                        f"{info}\n\n{bot_groups_text(bot)}"
+                        if info else bot_groups_text(bot),
+                        reply_markup=bot_groups_kb(bot),
+                    )
+                return
             # -- v1.1.10: per-bot user block/unblock -----------------
             if data.startswith("buser:"):
                 parts = data[len("buser:"):].rsplit(":", 1)
@@ -13572,6 +13962,10 @@ def register_master_handlers(app: Client):
                 nav.push("panel_schedules")
                 await show_screen(query, store, sess)
                 return
+            if data == "panel_groups":
+                nav.push("panel_groups")
+                await show_screen(query, store, sess)
+                return
             if data == "panel_keywords":
                 nav.push("panel_keywords")
                 await show_screen(query, store, sess)
@@ -13690,6 +14084,19 @@ def register_master_handlers(app: Client):
                         store, bot["id"],
                         "Chhote jawab "
                         + ("ON" if is_ai_short(bot) else "OFF") + " kiya")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.41: per-bot daily report toggle ---------------
+            if data.startswith("dailyrep:"):
+                bot_id = data[len("dailyrep:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_daily_report(store, bot, not is_daily_report(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Rozana report "
+                        + ("ON" if is_daily_report(bot) else "OFF")
+                        + " kiya")
                 await show_screen(query, store, sess)
                 return
             if data.startswith("ailang:"):
