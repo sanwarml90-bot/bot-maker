@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.36"
+VERSION = "1.1.37"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -70,10 +70,14 @@ SCHEDULE_REPEAT_OPTIONS = {
 # (default, so an old schedule keeps reaching its users and now
 # also its groups), "users" = users only, "groups" = tracked
 # groups only (bot["groups"], recorded on counted group messages).
+# v1.1.37: "owner" = only the bot's owner, via the child bot's own
+# DM — the owner never gets group posts from it, and no other
+# user ever gets this schedule.
 SCHEDULE_TARGET_OPTIONS = {
     "all": "All",
     "users": "Users only",
     "groups": "Groups only",
+    "owner": "Sirf owner",
 }
 MAX_BOT_USERS = 200
 # v1.1.7 limits: per-bot broadcast message, display name.
@@ -353,6 +357,18 @@ OFFERS = [
     "🛍️ Aaj ki offer: 2 T-shirts lo, 1 FREE — combo sirf ₹799! 🙂",
     "🛍️ Aaj ki offer: Watches pe flat 50% OFF — starting ₹999!",
     "🛍️ Aaj ki offer: Jeans sirf ₹699 + FREE delivery — aaj hi order karo! 🛒",
+]
+# v1.1.37: fixed weather tips for the Weather Bot template —
+# /weather rotates through these (by message count), like /offer
+# rotates through OFFERS. WEATHER_TIPS[0] is the same tip the
+# welcome text mentions (halki baarish + chhata), so the first
+# /weather matches the greeting.
+WEATHER_TIPS = [
+    "🌤️ Aaj ka mausam: halki baarish ho sakti hai — chhata saath rakho ☔",
+    "☀️ Aaj garmi rahegi — paani zyada piyo aur dhoop me topi pehno 🙂",
+    "❄️ Aaj thand badhegi — garam kapde pehno aur adrak wali chai piyo ☕",
+    "🌬️ Aaj hawa tez chalegi — kapde sukhane ke liye achha din hai 🙂",
+    "🌦️ Mausam badal raha hai — subah thand, dopahar garmi; halki jacket saath rakho!",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1099,6 +1115,22 @@ def _normalize_bot_fields(bot: dict) -> None:
             str(k): v for k, v in msgs.items()
             if isinstance(v, int)
         }
+    # (v1.1.37): per-user message counts for TODAY only — same
+    # date shape as daily_msgs, but with a counts dict. A damaged
+    # value is reset to empty, so pre-v1.1.37 bots behave like new
+    # ones (the "Aaj ka sabse active user" line reads "—").
+    dum = bot.get("daily_user_msgs")
+    if (not isinstance(dum, dict)
+            or not isinstance(dum.get("date"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$", dum["date"])
+            or not isinstance(dum.get("counts"), dict)):
+        bot["daily_user_msgs"] = {}
+    else:
+        bot["daily_user_msgs"] = {
+            "date": dum["date"],
+            "counts": {str(k): v for k, v in dum["counts"].items()
+                       if isinstance(v, int)},
+        }
     fbs = bot.get("feedbacks")
     if not isinstance(fbs, list):
         bot["feedbacks"] = []
@@ -1300,11 +1332,21 @@ def _normalize_bot_fields(bot: dict) -> None:
     # to users only, so backfilling to "users" keeps them sending
     # exactly as before (backfilling to "all" would silently start
     # posting into tracked groups too). New schedules default to
-    # "all" explicitly in add_bot_schedule.
+    # "all" explicitly in add_bot_schedule. (v1.1.37) "owner" joins
+    # the options — a damaged target still reads as "users", so a
+    # pre-existing schedule NEVER silently starts posting
+    # somewhere new.
     for sched in bot.get("schedules", []) or []:
         if isinstance(sched, dict) \
                 and sched.get("target") not in SCHEDULE_TARGET_OPTIONS:
             sched["target"] = "users"
+    # (v1.1.37): a schedule whose sent_count is not an int reads
+    # as 0 — pre-v1.1.37 schedules start counting from their next
+    # send, never from a damaged value.
+    for sched in bot.get("schedules", []) or []:
+        if isinstance(sched, dict) \
+                and not isinstance(sched.get("sent_count"), int):
+            sched["sent_count"] = 0
     # (v1.1.24): fixed story list, messages this month and last
     # month's count. A damaged stories list is reset to empty (only
     # non-empty strings survive); a damaged monthly_msgs (same shape
@@ -1418,6 +1460,17 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["offers"] = [o for o in offers
                          if isinstance(o, str) and o.strip()]
+    # (v1.1.37): fixed weather-tip list for the Weather Bot
+    # template. A damaged weather_tips is reset to empty (only
+    # non-empty strings survive) — so pre-v1.1.37 bots behave
+    # like new ones (their fixed /weather text still answers,
+    # the rotation just has no list to rotate).
+    tips = bot.get("weather_tips")
+    if not isinstance(tips, list):
+        bot["weather_tips"] = []
+    else:
+        bot["weather_tips"] = [t for t in tips
+                               if isinstance(t, str) and t.strip()]
     # (v1.1.27): known group chats and the fixed birthday-wish
     # list. A damaged groups is reset to empty (only int ids
     # survive, capped); a damaged birthday_wishes is reset to
@@ -2346,6 +2399,35 @@ TEMPLATES = {
             "offers": OFFERS,
         },
     },
+    # (v1.1.37) Weather Bot — 29th template, same fixed-reply
+    # shape as the Shopping Bot (v1.1.36): AI chat OFF, one fixed
+    # /weather text, /about, mausam keywords. /weather rotates
+    # through the fixed WEATHER_TIPS list by msg_count (see
+    # route_child_message), so WEATHER_TIPS[0] is the /weather
+    # command text AND the tip the welcome mentions (halki
+    # baarish + chhata).
+    "weather": {
+        "label": "🌤️ Weather Bot",
+        "desc": "Mausam aur weather tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🌤️ Main tumhara weather bot hoon — aaj halki baarish ho sakti hai, chhata saath rakho! Aur tips ke liye /weather likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🌤️ Main tumhara weather bot hoon — aaj halki baarish ho sakti hai, chhata saath rakho! Aur tips ke liye /weather likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/weather — aaj ka mausam\n/about — bot ke baare me\n\nKeywords: mausam, weather, baarish, garmi, thand", "buttons": []},
+                "/weather": {"text": WEATHER_TIPS[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Mausam ki jaankari, har roz!", "buttons": []},
+            },
+            "keywords": {
+                "mausam": "🌤️ Mausam jaanna hai? /weather likho — aaj ka mausam aur tips milegi!",
+                "weather": "🌤️ Weather dekhna hai? /weather likho — aaj ka mausam milega!",
+                "baarish": "☔ Baarish ki baat hai? /weather likho — aaj baarish hogi ya nahi, dekho!",
+                "garmi": "☀️ Garmi lag rahi hai? /weather likho — aaj ka mausam aur garmi se bachne ki tip milegi!",
+                "thand": "❄️ Thand lag rahi hai? /weather likho — aaj ka mausam aur thand se bachne ki tip milegi!",
+            },
+            "weather_tips": WEATHER_TIPS,
+        },
+    },
 }
 
 
@@ -2420,6 +2502,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /offer never rotates on a
     # bot that was re-templated away from Shopping Bot.
     bot["offers"] = list(patch.get("offers", []))
+    # v1.1.37: same for the Weather template's fixed tip list —
+    # any other template clears it, so /weather never rotates on
+    # a bot that was re-templated away from Weather Bot.
+    bot["weather_tips"] = list(patch.get("weather_tips", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -3515,6 +3601,9 @@ def build_stats_export_text(bot: dict) -> str:
         # values as the Stats screen.
         f"AI success: {ai_success_rate_text(bot)}",
         f"Sabse active user: {most_active_user_text(bot)}",
+        # (v1.1.37) Today's most active user — same value as the
+        # Stats screen.
+        f"Aaj ka sabse active user: {daily_top_user_text(bot)}",
         f"Total users: {len(bot.get('users', []))}",
         f"Messages today: {daily_msgs_today(bot)}",
         # (v1.1.33) Rolling last-7-days total from msg_history —
@@ -3827,6 +3916,12 @@ def bot_feedbacks_kb(bot):
     rows = [[_btn("📤 Feedbacks export karo", f"fbexp:{bot['id']}")]]
     entries = [fb for fb in (bot.get("feedbacks") or [])
                if isinstance(fb, dict)][:MAX_FEEDBACKS_PER_BOT]
+    # (v1.1.37) Clear-all, only when there is something to clear —
+    # the Confirm step lives in the callback handler below, the
+    # same pattern as "Saare users saaf karo" (v1.1.19).
+    if entries:
+        rows.append([_btn("🧹 Saare feedbacks saaf karo",
+                          f"fbclear:{bot['id']}")])
     for idx, fb in enumerate(entries):
         name = ((fb.get("name") or "—").strip() or "—")[:12]
         rows.append([_btn(f"💬 Jawab do: {name}",
@@ -4647,6 +4742,10 @@ def record_bot_message(bot: dict, text: str, now=None,
     (v1.1.26) Every message also ticks bot["dm_msgs"] (DM) or
     bot["group_msgs"] (group) — the DM vs group split. Same point,
     so quiet-hours / banned-word / blocked messages never count.
+    (v1.1.37) Every message also ticks bot["daily_user_msgs"]
+    (today's per-user counts) at this same point — so the "Aaj
+    ka sabse active user" stat never counts a message that was
+    ignored for every other stat either.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     if is_group:
@@ -4669,6 +4768,8 @@ def record_bot_message(bot: dict, text: str, now=None,
     record_msg_history(bot, now=now)
     if user_id is not None:
         record_user_msg(bot, user_id)
+        # (v1.1.37) Today's per-user counts, same point.
+        record_daily_user_msg(bot, user_id, now=now)
     stripped = (text or "").strip()
     if stripped.startswith("/"):
         cmd = stripped.split()[0].split("@")[0].lower()
@@ -4808,6 +4909,9 @@ def bot_detail_stats_text(bot: dict) -> str:
         # "—" when there is nothing to count yet.
         f"AI success: {ai_success_rate_text(bot)}\n"
         f"Sabse active user: {most_active_user_text(bot)}\n"
+        # (v1.1.37) Today's most active user — same value as the
+        # stats export file, "—" when nobody messaged today.
+        f"Aaj ka sabse active user: {daily_top_user_text(bot)}\n"
         # (v1.1.24) Most-hit keyword, "—" when nothing fired yet.
         f"Top keyword: {top_keyword_text(bot)}\n"
         # (v1.1.32) Total keyword replies — the sum of every
@@ -5258,9 +5362,10 @@ def add_bot_schedule(store: Store, bot: dict, time_str: str,
     # it to weekdays/weekend from the Schedules screen.
     # v1.1.31: a new schedule targets everyone (users + groups) —
     # the owner can narrow it from the Schedules screen.
+    # v1.1.37: a new schedule has never sent (sent_count 0).
     scheds.append({"id": sched_id, "time": when, "text": text,
                    "last_sent": "", "enabled": True, "repeat": "daily",
-                   "target": "all"})
+                   "target": "all", "sent_count": 0})
     store.set_bot(bot)
     return True, f"Schedule add ho gaya ✅ — roz {when} (IST) pe bhejega."
 
@@ -5293,10 +5398,11 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
     (v1.1.31), message and enabled flag, as a new entry with a
     fresh id. last_sent is
     NOT copied — the copy is sendable from today, like a new
-    schedule. The copy is editable (message/time/repeat) and
-    sendable ("Abhi bhejo") like any schedule. Max
-    MAX_SCHEDULES_PER_BOT per bot; at the cap the owner is asked
-    to delete one first. Returns (ok, message)."""
+    schedule. (v1.1.37) sent_count is NOT copied either — the copy
+    starts at 0, like a new schedule. The copy is editable
+    (message/time/repeat) and sendable ("Abhi bhejo") like any
+    schedule. Max MAX_SCHEDULES_PER_BOT per bot; at the cap the
+    owner is asked to delete one first. Returns (ok, message)."""
     scheds = bot.get("schedules", []) or []
     if not isinstance(index, int) or not 0 <= index < len(scheds):
         return False, "Schedule nahi mila."
@@ -5321,11 +5427,20 @@ def duplicate_bot_schedule(store: Store, bot: dict, index: int) -> tuple:
                    "text": sched.get("text", ""),
                    "last_sent": "",
                    "enabled": sched.get("enabled", True) is not False,
-                   "repeat": repeat, "target": target})
+                   "repeat": repeat, "target": target,
+                   "sent_count": 0})
     store.set_bot(bot)
     return True, (
         f"Schedule copy ho gaya ✅ — {when} (IST) ka duplicate "
         "ban gaya.")
+
+
+def schedule_sent_count(sched: dict) -> int:
+    """How many times this schedule has sent (v1.1.37): the stored
+    sent_count, or 0 when missing/damaged (pre-v1.1.37 schedules)
+    — never trusted blindly."""
+    count = (sched or {}).get("sent_count")
+    return count if isinstance(count, int) else 0
 
 
 def schedule_state_label(sched: dict) -> str:
@@ -5456,7 +5571,8 @@ def schedule_line_text(sched: dict, now=None, bot: dict = None) -> str:
     text = (f"• `{(sched or {}).get('time')}` — "
             f"{((sched or {}).get('text') or '')[:80]} "
             f"({schedule_state_label(sched)} · "
-            f"{schedule_repeat_label(sched)})\n"
+            f"{schedule_repeat_label(sched)}) "
+            f"×{schedule_sent_count(sched)} baar\n"
             f"   {schedule_next_run_text(sched, now=now)}")
     if bot is not None:
         n = len(schedule_recipients(bot, sched))
@@ -5510,9 +5626,10 @@ def set_bot_schedule_repeat(store: Store, bot: dict, index: int,
 
 def schedule_target_label(sched: dict) -> str:
     """The target label for one schedule (v1.1.31): All (default),
-    Users only or Groups only. A schedule without a target flag
-    (pre-v1.1.31) or with a damaged value reads as Users only —
-    the pre-v1.1.31 behaviour (schedules sent to users only)."""
+    Users only, Groups only, or Sirf owner (v1.1.37). A schedule
+    without a target flag (pre-v1.1.31) or with a damaged value
+    reads as Users only — the pre-v1.1.31 behaviour (schedules
+    sent to users only)."""
     key = (sched or {}).get("target")
     return SCHEDULE_TARGET_OPTIONS.get(key, "Users only")
 
@@ -5521,9 +5638,10 @@ def schedule_recipients(bot: dict, sched: dict) -> list:
     """Recipient ids for one schedule's target (v1.1.31) — the ONE
     helper both the 60s loop and "Abhi bhejo" use, so they can
     never disagree: "all" = the bot's known users AND its tracked
-    groups, "users" = users only, "groups" = tracked groups only.
-    An unknown/damaged target reads as "users" — the pre-v1.1.31
-    behaviour (schedules sent to users only). Pure."""
+    groups, "users" = users only, "groups" = tracked groups only,
+    "owner" = only the bot's owner (v1.1.37). An unknown/damaged
+    target reads as "users" — the pre-v1.1.31 behaviour (schedules
+    sent to users only). Pure."""
     target = (sched or {}).get("target")
     if target == "users":
         return bot_user_ids(bot)
@@ -5531,18 +5649,28 @@ def schedule_recipients(bot: dict, sched: dict) -> list:
         return bot_group_ids(bot)
     if target == "all":
         return bot_user_ids(bot) + bot_group_ids(bot)
+    if target == "owner":
+        # (v1.1.37) "Sirf owner" — only the bot's owner, via the
+        # child bot's own DM (client.send_message, the same send
+        # the loop and "Abhi bhejo" use below). maybe_send_user_
+        # message refuses the owner by design (v1.1.11), so the
+        # owner target goes through schedule_recipients, not
+        # that helper — otherwise it would silently never send.
+        owner_id = bot.get("owner_id")
+        return [owner_id] if isinstance(owner_id, int) else []
     return bot_user_ids(bot)
 
 
 def set_bot_schedule_target(store: Store, bot: dict, index: int,
                             target: str) -> tuple:
     """Set one schedule's target (v1.1.31): all / users / groups.
-    The time, text, last_sent, enabled flag and repeat are
-    untouched — only the target changes. Returns (ok, message)."""
+    (v1.1.37) "owner" (Sirf owner) joins the picker. The time,
+    text, last_sent, enabled flag and repeat are untouched —
+    only the target changes. Returns (ok, message)."""
     target = (target or "").strip().lower()
     if target not in SCHEDULE_TARGET_OPTIONS:
-        return False, ("Ye target nahi hai — All, Users only ya "
-                       "Groups only chuno.")
+        return False, ("Ye target nahi hai — All, Users only, "
+                       "Groups only ya Sirf owner chuno.")
     scheds = bot.get("schedules", []) or []
     if not isinstance(index, int) or not 0 <= index < len(scheds):
         return False, "Schedule nahi mila."
@@ -5679,6 +5807,10 @@ async def run_schedule_tick(store: Store, now=None) -> int:
                 await client.send_message(uid, sched["text"])
             except Exception:
                 continue
+        # (v1.1.37) Count this send — the per-schedule sent count,
+        # shown on the Schedules screen ("×N baar"). Bumped before
+        # mark_schedule_sent, so the one save persists both.
+        sched["sent_count"] = schedule_sent_count(sched) + 1
         mark_schedule_sent(store, bot, sched["id"], today)
         log_event(store, bot["id"],
                   f"scheduled msg bheja ({sched['time']})")
@@ -5714,6 +5846,10 @@ async def send_schedule_now(client, store: Store, bot: dict,
             sent += 1
         except Exception:
             continue
+    # (v1.1.37) Count this send too — "Abhi bhejo" counts like
+    # the 60s loop, so the "×N baar" line counts both paths.
+    sched["sent_count"] = schedule_sent_count(sched) + 1
+    store.set_bot(bot)
     log_event(store, bot["id"],
               f"schedule abhi bheja ({sched.get('time', '?')}) — "
               f"{sent} users")
@@ -6238,7 +6374,10 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     buckets go back to all zeros too — same reason, so the
     "Sabse busy din" line resets with the rest of Stats.
     (v1.1.24) Monthly counts are NOT reset — same precedent as daily_msgs
-    (daily/weekly/monthly buckets roll on their own). Users,
+    (daily/weekly/monthly buckets roll on their own). (v1.1.37)
+    The daily per-user counts (daily_user_msgs) ARE reset — the
+    briefed behaviour: a reset zeroes today's leaderboard, so the
+    "Aaj ka sabse active user" line reads "—" right after. Users,
     keywords, commands, schedules and everything else are
     untouched. Saves and returns the confirmation text."""
     bot["msg_count"] = 0
@@ -6257,6 +6396,9 @@ def reset_bot_stats(store: Store, bot: dict) -> str:
     # (v1.1.30) The weekday buckets go back to all zeros too, so
     # the "Sabse busy din" line resets with the rest of Stats.
     bot["weekday_msgs"] = [0] * 7
+    # (v1.1.37) Today's per-user counts go back to empty too, so
+    # the "Aaj ka sabse active user" line reads "—" after a reset.
+    bot["daily_user_msgs"] = {}
     store.set_bot(bot)
     return "Stats reset kar diye ✅"
 
@@ -6486,6 +6628,59 @@ def record_daily_msg(bot: dict, now=None) -> None:
         "date": today,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
+
+
+def record_daily_user_msg(bot: dict, user_id: int, now=None) -> None:
+    """Count one message for one user TODAY (IST) (v1.1.37):
+    bot["daily_user_msgs"] is {"date": YYYY-MM-DD, "counts":
+    {str(user_id): n}} — same date bumps that user's count, a
+    new date resets it to just this user. Ties in the Stats
+    "Aaj ka sabse active user" line go to the earliest-added
+    user (dict order). Pure — the caller saves the bot."""
+    today = today_ist_str(now)
+    dum = bot.get("daily_user_msgs")
+    if (not isinstance(dum, dict) or dum.get("date") != today
+            or not isinstance(dum.get("counts"), dict)):
+        bot["daily_user_msgs"] = {
+            "date": today, "counts": {str(user_id): 1},
+        }
+        return
+    counts = dum["counts"]
+    key = str(user_id)
+    count = counts.get(key)
+    counts[key] = (count + 1) if isinstance(count, int) else 1
+
+
+def daily_top_user_text(bot: dict, now=None) -> str:
+    """Today's single most active user (v1.1.37): the top entry
+    of bot["daily_user_msgs"]["counts"] for TODAY (IST); ties go
+    to the earliest-added user (dict order — a strict > keeps
+    the first max), the same rule as most_active_user_text. The
+    name comes from bot["users"] when known, else the user id.
+    "—" when nobody has messaged today (or the stored value is
+    from another day / damaged). Pure — computed, no new stored
+    field beyond daily_user_msgs itself."""
+    dum = bot.get("daily_user_msgs")
+    if not isinstance(dum, dict):
+        return "—"
+    if dum.get("date") != today_ist_str(now):
+        return "—"
+    counts = dum.get("counts")
+    if not isinstance(counts, dict):
+        return "—"
+    best_uid = None
+    best_n = 0
+    for uid, n in counts.items():
+        if isinstance(uid, str) and isinstance(n, int) and n > best_n:
+            best_uid, best_n = uid, n
+    if best_uid is None:
+        return "—"
+    name = best_uid
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and str(u.get("id")) == best_uid:
+            name = (u.get("name") or "").strip() or best_uid
+            break
+    return f"{name} ({best_n} msgs)"
 
 
 def month_ist_str(now=None) -> str:
@@ -7048,6 +7243,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 idx = bot.get("msg_count", 0) % len(offers)
                 return {"text": offers[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/weather":
+            # v1.1.37: Weather Bot's /weather rotates through the
+            # bot's fixed weather-tip list (by message count —
+            # every /weather is a message, so consecutive
+            # /weathers differ). A bot with no tip list falls
+            # through to its /weather command text.
+            tips = [t for t in (bot.get("weather_tips") or [])
+                    if isinstance(t, str) and t.strip()]
+            if tips:
+                idx = bot.get("msg_count", 0) % len(tips)
+                return {"text": tips[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             return {"text": cfg.get("text") or bot.get("welcome", ""),
@@ -7183,6 +7390,20 @@ def clear_bot_users(store: Store, bot: dict) -> int:
         "date": today_ist_str(),
         "count": 0,
     }
+    store.set_bot(bot)
+    return n
+
+
+def clear_bot_feedbacks(store: Store, bot: dict) -> int:
+    """Clear a child bot's whole feedback inbox (v1.1.37):
+    bot["feedbacks"] AND the Stats count (bot["feedback_count"]
+    → 0) go; everything else is untouched — other bots' inbox
+    is never touched. Returns how many feedbacks were cleared.
+    Saves."""
+    entries = bot.get("feedbacks", []) or []
+    n = len(entries) if isinstance(entries, list) else 0
+    bot["feedbacks"] = []
+    bot["feedback_count"] = 0
     store.set_bot(bot)
     return n
 
@@ -8316,6 +8537,9 @@ def schedules_kb(bot):
             ])
             # (v1.1.31) Target picker: All (users + groups) /
             # Users only / Groups only (current one marked ✅).
+            # (v1.1.37) "Sirf owner" joins the picker — only the
+            # bot's owner gets this schedule, via the child bot's
+            # own DM.
             target = schedule_target_label(sched)
             rows.append([
                 _btn(("✅ " if target == "All" else "") + "All",
@@ -8326,6 +8550,9 @@ def schedules_kb(bot):
                 _btn(("✅ " if target == "Groups only" else "")
                      + "Groups only",
                      f"schedtgt:{bot['id']}:{i}:groups"),
+                _btn(("✅ " if target == "Sirf owner" else "")
+                     + "Sirf owner",
+                     f"schedtgt:{bot['id']}:{i}:owner"),
             ])
     rows.append([_btn("➕ Add schedule", f"schedadd:{bot['id']}")])
     # (v1.1.33) Clear-all, only when there is something to clear —
@@ -8978,6 +9205,24 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
                 InlineKeyboardMarkup([
                     [_btn("🧹 Haan, saaf karo",
                           f"bannedclear_yes:{kw.get('bot_id', '')}")],
+                    [_back_btn()],
+                ]))
+    if screen == "clearfb_confirm":
+        # v1.1.37: confirm before clearing a bot's whole feedback
+        # inbox — the feedbacks AND the Stats feedback count go;
+        # everything else (stats, commands, keywords, users) stays
+        # untouched.
+        bot = store.get_bot(kw.get("bot_id", ""))
+        if not bot:
+            return "Bot nahi mila.", InlineKeyboardMarkup([[_back_btn()]])
+        n = len(bot.get("feedbacks") or [])
+        return (f"🧹 **{bot['name']}** — Saare feedbacks saaf kar dun?\n\n"
+                f"{n} feedbacks hain — ye saare delete ho jayenge aur "
+                "Feedback count 0 ho jayega.\n"
+                "Stats, commands, keywords aur users waise hi rahenge.",
+                InlineKeyboardMarkup([
+                    [_btn("🧹 Haan, saaf karo",
+                          f"fbclear_yes:{kw.get('bot_id', '')}")],
                     [_back_btn()],
                 ]))
     if screen == "clearcmds_confirm":
@@ -11199,9 +11444,16 @@ def register_master_handlers(app: Client):
                             # sends to (schedule_recipients).
                             recipients = schedule_recipients(bot, sched)
                             n = len(recipients)
-                            unit = ("groups"
-                                    if sched.get("target") == "groups"
-                                    else "users")
+                            # (v1.1.37) The owner target previews as
+                            # "Sirf owner (1)" — one recipient, the
+                            # owner, never a user/group count.
+                            if sched.get("target") == "owner":
+                                dest = "Sirf owner (1)"
+                            else:
+                                unit = ("groups"
+                                        if sched.get("target") == "groups"
+                                        else "users")
+                                dest = f"{n} {unit}"
                             paused = (sched.get("enabled", True)
                                       is False)
                             note = ("\n⚠️ Ye schedule paused hai — "
@@ -11211,7 +11463,7 @@ def register_master_handlers(app: Client):
                                 f"📤 **Abhi bhejo — "
                                 f"{sched.get('time', '?')}**\n\n"
                                 f"{(sched.get('text') or '')[:300]}"
-                                f"\n\n{n} {unit} ko jayega "
+                                f"\n\n{dest} ko jayega "
                                 f"(Target: "
                                 f"{schedule_target_label(sched)})."
                                 f"{note}\n"
@@ -11473,6 +11725,38 @@ def register_master_handlers(app: Client):
                 except Exception as exc:
                     await query.message.edit_text(
                         f"❌ Export nahi ho paya — {exc}",
+                        reply_markup=bot_feedbacks_kb(bot),
+                    )
+                return
+            # -- v1.1.37: clear the whole feedback inbox (confirm screen)
+            if data.startswith("fbclear:"):
+                bot_id = data[len("fbclear:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    nav.push("clearfb_confirm", bot_id=bot_id)
+                    await show_screen(query, store, sess)
+                return
+            if data.startswith("fbclear_yes:"):
+                bot_id = data[len("fbclear_yes:"):]
+                bot = store.get_bot(bot_id)
+                info = ""
+                if bot and bot["owner_id"] == user_id:
+                    n = clear_bot_feedbacks(store, bot)
+                    info = (f"🧹 {n} feedbacks saaf kar diye 🙂"
+                            if n else
+                            "Pehle se koi feedback nahi hai 🙂")
+                    log_event(store, bot["id"],
+                              f"feedbacks saaf kiye ({n})")
+                # Back to the feedbacks screen (pop past the confirm
+                # screen), with a confirmation line on top.
+                while len(nav.stack) > 1 \
+                        and nav.current()[0] != "botfeedbacks":
+                    nav.back()
+                bot = store.get_bot(bot_id)
+                if bot:
+                    await query.message.edit_text(
+                        f"{info}\n\n{bot_feedbacks_text(bot)}"
+                        if info else bot_feedbacks_text(bot),
                         reply_markup=bot_feedbacks_kb(bot),
                     )
                 return

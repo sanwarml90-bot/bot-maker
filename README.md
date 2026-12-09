@@ -1,7 +1,68 @@
-# Bot Creater v1.1.36 🤖
+# Bot Creater v1.1.37 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.37 — Weather Bot template, per-bot feedbacks saaf karo, Stats aaj ka sabse active user, schedule send count, schedule target Sirf owner (2026-12-09)
+
+Cycle 33 of the 30-min improvement loop.
+
+- **🌤️ Weather Bot template (29th)** — New Bot picker me 29th
+  template: fixed-reply bot, AI chat OFF — Shopping Bot (v1.1.36) ki
+  shape pe. Welcome text, `/weather` command jo 5 fixed weather tips
+  me se rotate karta hai (msg_count se, `/offer` ke pattern pe —
+  pehli tip wahi hai jo welcome me likhi hai: halki baarish, chhata
+  saath rakho), `/about`, aur keywords mausam / weather / baarish /
+  garmi / thand with short Hinglish replies. Kisi aur template pe
+  switch karne se weather_tips list clear ho jati hai (baaki rotation
+  lists ki tarah).
+- **🧹 Per-bot "Saare feedbacks saaf karo"** — Per-bot Feedbacks
+  screen me naya button (sirf jab feedbacks hain): Confirm screen ke
+  baad bot ke saare feedbacks delete ho jate hain AUR Stats ka
+  Feedback count 0 ho jata hai — "N feedbacks saaf kar diye 🙂".
+  Koi feedback nahi hai to polite "Pehle se koi feedback nahi hai 🙂";
+  doosre bots ke feedbacks kabhi touch nahi hote. "Saare users saaf
+  karo" (v1.1.19) ke exact Confirm pattern pe.
+- **📊 Stats — Aaj ka sabse active user** — Stats screen + stats
+  export me nayi line: "Aaj ka sabse active user: <name> (N msgs)"
+  — naya field `daily_user_msgs` ({date IST, {user_id: count}}),
+  `record_bot_message` me `user_msgs` wali jagah pe tick hota hai, to
+  quiet-hours / banned-word / blocked / private-mode messages kabhi
+  count nahi hote. Tie ho to sabse pehle message karne wala jeet ta
+  hai (all-time "Sabse active user", v1.1.29, wala hi rule). Aaj koi
+  message nahi aaya to "—". Stats reset karne se ye bhi zero ho jata
+  hai. Backfill + export/import round-trip hai.
+- **⏰ Schedule send count** — Har schedule ke paas `sent_count`
+  (default 0) hai: 60s loop aur "Abhi bhejo" dono har successful send
+  pe +1 karte hain. Schedules screen ki list me har schedule ke saath
+  "×N baar" dikhta hai. Duplicate karne se copy ka count 0 se shuru
+  hota hai. Backfill + export/import round-trip hai.
+- **🔔 Schedule target "Sirf owner"** — Per-schedule target picker me
+  4th option: "Sirf owner" — schedule ka message sirf bot ke owner ko
+  jata hai, child bot ke apne DM se (60s loop aur "Abhi bhejo" dono
+  `schedule_recipients` se, to dono kabhi disagree nahi kar sakte).
+  Preview me "Sirf owner (1)", list me "🎯 Sirf owner". Duplicate
+  target copy karta hai; naye schedules ab bhi "all" default karte
+  hain; kharab/missing target ab bhi "users" pe backfill hota hai —
+  v1.1.31 wala safety rule: pehle se bana schedule kabhi chup-chaap
+  kisi nayi jagah post karna shuru nahi karta. Note:
+  `maybe_send_user_message` owner ko refuse karta hai by design
+  (v1.1.11), isliye owner target us helper se nahi, schedule loop
+  wale direct child-client DM send se jata hai.
+- **Is cycle me kya pehle se maujood mila:** brief ke 5 items me se
+  koi bhi pehle se bana hua nahi tha — code me grep karke verify kiya
+  (koi Weather template nahi — sirf News template ke text me "Mausam:"
+  word hai; "Saare users/keywords/banned words/custom commands saaf
+  karo" hain par feedbacks saaf karo nahi; koi `daily_user_msgs`
+  nahi; koi schedule `sent_count` nahi — sirf ek docstring me local
+  variable ka zikr; koi "Sirf owner" target nahi — sirf "Ye sirf
+  owner ke liye hai" owner-gate notice). Koi substitute nahi chahiye
+  tha. 17 purane template-count tests (`len(TEMPLATES) == 28`) aur 5
+  positional assertions (movie/tech/finance/horoscope/shopping) + 3
+  picker-count tests ko 29 pe update kiya gaya — naya template add
+  karne par ye har cycle me karna padta hai.
+- **Tests:** 1135 tests, sab pass (do baar run karke verify kiya;
+  baseline 1098 tha, +37 naye tests).
 
 ## v1.1.36 — Shopping Bot template, Stats lagatar active din, feedback ka jawab, Owner Panel saare AI keys, per-bot settings export (2026-12-09)
 
