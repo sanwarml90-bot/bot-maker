@@ -1,7 +1,51 @@
-# Bot Creater v1.1.56 🤖
+# Bot Creater v1.1.57 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.57 — Child-bot /quote + /fact fallbacks, /dice N, /mystats, /uptime (2026-12-10)
+
+Cycle 56 of the 30-min improvement loop.
+
+- **📖 Child-bot /quote fallback** — /quote ab har child bot pe
+  kaam karta hai: Quote Bot ka rotation (msg count se) pehle jaisa
+  hi hai, par jis bot ke paas na quote list hai na /quote command,
+  use ab random built-in quote milta hai — "Ye command nahi hai"
+  nahi. Template /quote command text aur custom /quote ab bhi
+  pehle jeet te hain. /help me listed hai. Koi naya field nahi.
+- **🧠 Child-bot /fact fallback** — /fact bhi ab har child bot pe
+  kaam karta hai, /quote wale pattern par: Fact Bot ka rotation
+  pehle jaisa, baaki bots ko random built-in fact. Template /fact
+  command text aur custom /fact ab bhi pehle jeet te hain. /help
+  me listed hai. Koi naya field nahi.
+- **🎲 Child-bot /dice N** — `/dice 3` likho to 3 dice ek saath
+  girte hain (1–6, total ke saath); `/dice 1`–`/dice 5` tak.
+  Bare /dice ab bhi v1.1.52 wala real Telegram dice animation
+  bhejta hai, aur galat arg ("/dice abc", "/dice 9") pe bhi
+  animation hi milta hai — kabhi error nahi. Game Bot ka /dice
+  rotation ab bhi pehle jeet ta hai. /help me listed hai, kabhi
+  counted nahi hota.
+- **📊 Child-bot /mystats** — Apni personal stats card: `/mystats`
+  likho, bot naam + message count + current/best streak + pehli
+  baar mile ki date batata hai. Sirf wahi fields dikhti hain jo
+  asal me hain — naya user sirf "Messages: 0" dekhta hai, koi
+  invented streak/date nahi. Child-bot user records me coins ka
+  field hai hi nahi, isliye coins line nahi hai. Sirf first names
+  — owner ko apni ID bhi dikhti hai (/whois pattern). DM + group.
+  Menu + /help me listed hai, custom /mystats banane se reserved
+  hai, kabhi counted nahi hota.
+- **⏱️ Child-bot /uptime** — `/uptime` likho: bot kitne time se
+  on hai (process start se — redeploy pe restart hota hai),
+  current VERSION aur bot ke known users + groups ki ginti.
+  DM + group. Menu + /help me listed hai, custom /uptime banane
+  se reserved hai, kabhi counted nahi hota.
+- **Note:** Brief ke (a) 🎵 Music Bot template aur (d) inline-button
+  /poll pehle se hain — Music Bot template v1.1.15 me aaya tha
+  (key "music"), aur /poll v1.1.50 se real Telegram poll hai —
+  isliye backup replacements use hue: /fact (a ke liye) aur
+  /dice N (d ke liye).
+- **Tests:** 1733 tests, sab pass (baseline 1721 tha, +12 naye
+  tests).
 
 ## v1.1.56 — Gaming Bot template, child-bot /random, /rank, /top, Owner Panel "Saare streaks" (2026-12-10)
 

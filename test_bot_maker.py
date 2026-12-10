@@ -12451,7 +12451,8 @@ class TestV1126(unittest.TestCase):
                           "/coin", "/poll", "/rps", "/8ball",
                           "/trivia", "/slots", "/couple", "/whois",
                           "/calc", "/suggest", "/streak", "/giveaway",
-                          "/random", "/rank", "/top"])
+                          "/random", "/rank", "/top",
+                          "/mystats", "/uptime"])
         descs = dict(menu)
         self.assertEqual(descs["/start"], "Bot start karo")
         self.assertEqual(descs["/id"], "Apni ID dekho")
@@ -12492,6 +12493,11 @@ class TestV1126(unittest.TestCase):
         self.assertEqual(descs["/random"], "Random number nikalo")
         self.assertEqual(descs["/rank"], "Apni rank dekho")
         self.assertEqual(descs["/top"], "Top users dekho")
+        # (v1.1.57) /mystats and /uptime are the 24th and 25th
+        # base menu commands — general child-bot commands, not
+        # template-only.
+        self.assertEqual(descs["/mystats"], "Apni stats dekho")
+        self.assertEqual(descs["/uptime"], "Bot kitne time se on hai")
         # only catches up now (cycle-43 open item, closed here).
         self.assertEqual(descs["/report"], "Problem report karo")
 
@@ -27454,6 +27460,262 @@ class TestV1156Flows(unittest.IsolatedAsyncioTestCase):
             self.assertIn("Rahul", text2)
             self.assertIn("🔥 5 din", text2)
             self.assertIn("(best 7)", text2)
+
+
+class TestV1157(unittest.TestCase):
+    """v1.1.57 pure tests: child-bot /quote + /fact built-in
+    fallbacks (a random built-in quote/fact when the bot has no
+    list and no command of its own), /dice N (multi-dice text
+    roll), /mystats (personal stats card) and /uptime (uptime +
+    version + user/group counts).
+
+    NOTE (cycle 56): the brief's (a) 🎵 Music Bot template and
+    (d) inline-button /poll already exist — the Music Bot
+    template shipped in v1.1.15 (key "music") and /poll shipped
+    in v1.1.50 as a real Telegram poll — so the backup
+    replacements were used instead: /fact (random built-in
+    fallback) for (a) and /dice N (multi-dice roll) for (d). A
+    bare /dice still sends the v1.1.52 real-dice animation.
+    """
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    def _seed_user(self, uid=555, name="Rahul", msgs=10,
+                   current=5, best=7, first="2026-12-01"):
+        self.bot["user_msgs"] = {str(uid): msgs}
+        self.bot["users"] = [{"id": uid, "name": name,
+                              "streak_current": current,
+                              "streak_best": best,
+                              "streak_last_date": "2026-12-10",
+                              "first_seen": first}]
+
+    # -- (a) Child-bot /fact built-in fallback (replaces the -------
+    #     already-existing Music Bot template) ----------------------
+    def test_fact_fallback_random_builtin(self):
+        # A bot with no fact list and no /fact command gets a
+        # random built-in fact — not "Ye command nahi hai".
+        r = bm.route_child_message(self.bot, "/fact", 555)
+        self.assertIn(r["text"], bm.FACTS)
+        self.assertFalse(r["ai"])
+        # The Fact Bot's rotation still wins.
+        bm.apply_template(self.bot, "fact")
+        self.bot["msg_count"] = 0
+        r = bm.route_child_message(self.bot, "/fact", 555)
+        self.assertEqual(r["text"], bm.FACTS[0])
+        # A template /fact command text still wins over the
+        # fallback, and a custom /fact wins too.
+        fresh = _make_bot(self.store)
+        fresh["commands"]["/fact"] = {"text": "Fixed fact 🙂",
+                                      "buttons": []}
+        r = bm.route_child_message(fresh, "/fact", 555)
+        self.assertEqual(r["text"], "Fixed fact 🙂")
+        fresh["custom_commands"] = {"/fact": "Custom fact 😄"}
+        del fresh["commands"]["/fact"]
+        r = bm.route_child_message(fresh, "/fact", 555)
+        self.assertEqual(r["text"], "Custom fact 😄")
+        self.assertIn("/fact", bm.help_text(self.bot))
+
+    # -- (b) Child-bot /quote built-in fallback ---------------------
+    def test_quote_fallback_random_builtin(self):
+        # A bot with no quote list and no /quote command gets a
+        # random built-in quote — not "Ye command nahi hai".
+        r = bm.route_child_message(self.bot, "/quote", 555)
+        self.assertIn(r["text"], bm.QUOTES)
+        self.assertFalse(r["ai"])
+        # The Quote Bot's rotation still wins.
+        bm.apply_template(self.bot, "quote")
+        self.bot["msg_count"] = 2
+        r = bm.route_child_message(self.bot, "/quote", 555)
+        self.assertEqual(r["text"], bm.QUOTES[2])
+        # A template /quote command text still wins over the
+        # fallback, and a custom /quote wins too.
+        fresh = _make_bot(self.store)
+        fresh["commands"]["/quote"] = {"text": "Fixed quote 🙂",
+                                       "buttons": []}
+        r = bm.route_child_message(fresh, "/quote", 555)
+        self.assertEqual(r["text"], "Fixed quote 🙂")
+        fresh["custom_commands"] = {"/quote": "Custom quote 😄"}
+        del fresh["commands"]["/quote"]
+        r = bm.route_child_message(fresh, "/quote", 555)
+        self.assertEqual(r["text"], "Custom quote 😄")
+        self.assertIn("/quote", bm.help_text(self.bot))
+
+    # -- (d) Child-bot /dice N (replaces the already-existing ------
+    #     /poll — a real Telegram poll since v1.1.50) ---------------
+    def test_parse_dice_args(self):
+        self.assertEqual(bm.parse_dice_args("/dice"), (False, 0))
+        self.assertEqual(bm.parse_dice_args("/dice 1"), (True, 1))
+        self.assertEqual(bm.parse_dice_args("/dice 3"), (True, 3))
+        self.assertEqual(bm.parse_dice_args("/dice 5"), (True, 5))
+        self.assertEqual(bm.parse_dice_args("/dice 0"), (False, 0))
+        self.assertEqual(bm.parse_dice_args("/dice 6"), (False, 0))
+        self.assertEqual(bm.parse_dice_args("/dice abc"), (False, 0))
+        self.assertEqual(bm.parse_dice_args("/dice 2.5"), (False, 0))
+        self.assertEqual(bm.parse_dice_args("/dice 1 2"), (False, 0))
+
+    def test_dice_roll_text(self):
+        self.assertEqual(
+            bm.dice_roll_text(3, rng=random.Random(7)),
+            bm.dice_roll_text(3, rng=random.Random(7)))
+        text = bm.dice_roll_text(3, rng=random.Random(7))
+        m = re.match(r"🎲 Dice: (\d), (\d), (\d)\nTotal: (\d+)$",
+                     text)
+        self.assertIsNotNone(m, text)
+        rolls = [int(m.group(i)) for i in (1, 2, 3)]
+        self.assertTrue(all(1 <= v <= 6 for v in rolls))
+        self.assertEqual(int(m.group(4)), sum(rolls))
+        # One dice reads like /roll; a damaged n reads as 1.
+        m = re.match(r"🎲 Dice gira — (\d)!$",
+                     bm.dice_roll_text(1, rng=random.Random(2)))
+        self.assertIsNotNone(m)
+        self.assertTrue(1 <= int(m.group(1)) <= 6)
+        self.assertEqual(bm.dice_roll_text(0, rng=random.Random(2)),
+                         bm.dice_roll_text(1, rng=random.Random(2)))
+
+    def test_dice_n_routes(self):
+        r = bm.route_child_message(self.bot, "/dice 3", 555)
+        m = re.match(r"🎲 Dice: (\d), (\d), (\d)\nTotal: (\d+)$",
+                     r["text"])
+        self.assertIsNotNone(m, r["text"])
+        self.assertFalse(r["ai"])
+        # A bare /dice still sends the real-dice animation.
+        r = bm.route_child_message(self.bot, "/dice", 555)
+        self.assertIsNone(r["text"])
+        self.assertTrue(r.get("dice"))
+        # A bad arg still gets the animation, never an error.
+        r = bm.route_child_message(self.bot, "/dice 9", 555)
+        self.assertTrue(r.get("dice"))
+        # The Game Bot's rotation still wins, even with an arg.
+        bm.apply_template(self.bot, "game")
+        self.bot["msg_count"] = 0
+        r = bm.route_child_message(self.bot, "/dice 3", 555)
+        self.assertEqual(r["text"], bm.DICES[0])
+        # A template /dice command text still wins over /dice N.
+        fresh = _make_bot(self.store)
+        fresh["commands"]["/dice"] = {"text": "Fixed dice 🙂",
+                                      "buttons": []}
+        r = bm.route_child_message(fresh, "/dice 3", 555)
+        self.assertEqual(r["text"], "Fixed dice 🙂")
+
+    # -- (c) Child-bot /mystats --------------------------------------
+    def test_mystats_reply_text(self):
+        self._seed_user()
+        text = bm.mystats_reply_text(self.bot, 555, name="Rahul")
+        self.assertIn("Rahul", text)
+        self.assertIn("Messages: 10", text)
+        self.assertIn("🔥 Streak: 5 din", text)
+        self.assertIn("🏆 Best: 7 din", text)
+        self.assertIn("Pehli baar: 01 Dec 2026", text)
+        # A non-owner never sees the id.
+        self.assertNotIn("555", text)
+        # The owner sees the id (the /whois pattern).
+        self._seed_user(uid=111, name="Malik")
+        self.assertIn("ID: 111",
+                      bm.mystats_reply_text(self.bot, 111,
+                                            name="Malik"))
+        # The name falls back to the stored users list.
+        self._seed_user()
+        self.assertIn("Rahul",
+                      bm.mystats_reply_text(self.bot, 555))
+        # An unknown user gets the messages line only — no
+        # invented streak or first-seen.
+        text = bm.mystats_reply_text(self.bot, 999, name="Naya")
+        self.assertIn("Naya", text)
+        self.assertIn("Messages: 0", text)
+        self.assertNotIn("Streak", text)
+        self.assertNotIn("Pehli baar", text)
+        # Damaged counts and dates never crash and never invent.
+        self.bot["user_msgs"] = {"555": "ten"}
+        self.bot["users"][0]["first_seen"] = "not-a-date"
+        text = bm.mystats_reply_text(self.bot, 555, name="Rahul")
+        self.assertIn("Messages: 0", text)
+        self.assertIn("Pehli baar: —", text)
+
+    def test_mystats_routes(self):
+        self._seed_user()
+        r = bm.route_child_message(self.bot, "/mystats", 555,
+                                   user_name="Rahul")
+        self.assertIn("Rahul", r["text"])
+        self.assertIn("Messages: 10", r["text"])
+        self.assertFalse(r["ai"])
+        # DM + group.
+        r = bm.route_child_message(self.bot, "/mystats", 555,
+                                   is_group=True, user_name="Rahul")
+        self.assertIn("Messages: 10", r["text"])
+
+    def test_mystats_not_counted_listed_and_reserved(self):
+        self._seed_user()
+        bm.record_bot_message(self.bot, "/mystats", user_id=555)
+        self.assertEqual(self.bot.get("cmd_count", 0), 0)
+        self.assertEqual(self.bot.get("msg_count"), 1)
+        self.assertIn("/mystats", bm.help_text(self.bot))
+        menu = [c for c, _ in bm.build_child_menu_commands(self.bot)]
+        self.assertIn("/mystats", menu)
+        self.assertIsNone(bm.validate_custom_command_name("/mystats"))
+
+    # -- (e) Child-bot /uptime ---------------------------------------
+    def test_format_uptime(self):
+        self.assertEqual(bm.format_uptime(0), "0 second")
+        self.assertEqual(bm.format_uptime(1), "1 second")
+        self.assertEqual(bm.format_uptime(59), "59 second")
+        self.assertEqual(bm.format_uptime(60), "1 minute")
+        self.assertEqual(bm.format_uptime(90),
+                         "1 minute 30 second")
+        self.assertEqual(bm.format_uptime(3600), "1 ghanta")
+        self.assertEqual(bm.format_uptime(3661),
+                         "1 ghanta 1 minute 1 second")
+        self.assertEqual(bm.format_uptime(90061),
+                         "1 din 1 ghanta 1 minute 1 second")
+        self.assertEqual(bm.format_uptime(172800), "2 din")
+        self.assertEqual(bm.format_uptime(-5), "0 second")
+        self.assertEqual(bm.format_uptime("junk"), "0 second")
+
+    def test_uptime_reply_text(self):
+        self._seed_user()
+        self.bot["users"].append({"id": 777, "name": "Asha"})
+        self.bot["groups"] = [-100123]
+        text = bm.uptime_reply_text(self.bot, now=1000000.0,
+                                    started_at=1000000.0 - 90061)
+        self.assertIn("Uptime: 1 din 1 ghanta 1 minute 1 second",
+                      text)
+        self.assertIn("Version: v1.1.57", text)
+        self.assertIn("Users: 2", text)
+        self.assertIn("Groups: 1", text)
+        # Damaged groups and a missing users list never crash.
+        self.bot["groups"] = ["junk", -100123]
+        text = bm.uptime_reply_text(self.bot, now=1000000.0,
+                                    started_at=1000000.0 - 60)
+        self.assertIn("Uptime: 1 minute", text)
+        self.assertIn("Groups: 1", text)
+
+    def test_uptime_routes(self):
+        self._seed_user()
+        self.bot["groups"] = [-100123]
+        r = bm.route_child_message(
+            self.bot, "/uptime", 555,
+            now=bm.PROCESS_STARTED_AT + 61)
+        self.assertIn("Uptime: 1 minute 1 second", r["text"])
+        self.assertIn("Version: v1.1.57", r["text"])
+        self.assertIn("Users: 1", r["text"])
+        self.assertIn("Groups: 1", r["text"])
+        self.assertFalse(r["ai"])
+        # DM + group.
+        r = bm.route_child_message(self.bot, "/uptime", 555,
+                                   is_group=True)
+        self.assertIn("Version: v1.1.57", r["text"])
+
+    def test_uptime_not_counted_listed_and_reserved(self):
+        self._seed_user()
+        bm.record_bot_message(self.bot, "/uptime", user_id=555)
+        self.assertEqual(self.bot.get("cmd_count", 0), 0)
+        self.assertEqual(self.bot.get("msg_count"), 1)
+        self.assertIn("/uptime", bm.help_text(self.bot))
+        menu = [c for c, _ in bm.build_child_menu_commands(self.bot)]
+        self.assertIn("/uptime", menu)
+        self.assertIsNone(bm.validate_custom_command_name("/uptime"))
 
 
 if __name__ == "__main__":

@@ -41,7 +41,11 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.56"
+VERSION = "1.1.57"
+# (v1.1.57) The child bot's process start (epoch seconds) — the
+# /uptime reply reads it; a redeploy restarts the process, so the
+# uptime restarts with it. Set once at import, never mutated.
+PROCESS_STARTED_AT = time.time()
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -4801,6 +4805,14 @@ def help_text(bot: dict) -> str:
     # (v1.1.56) /random, /rank and /top are built-in child
     # commands for every bot, so they are listed too.
     cmds.update(["/random", "/rank", "/top"])
+    # (v1.1.57) /quote + /fact are built-in child commands for
+    # every bot too now — a bot without a quote/fact list gets a
+    # random built-in quote/fact instead of "Ye command nahi hai"
+    # (see the router), so they are listed too.
+    cmds.update(["/quote", "/fact"])
+    # (v1.1.57) /mystats + /uptime are built-in child commands
+    # for every bot, so they are listed too.
+    cmds.update(["/mystats", "/uptime"])
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -5765,6 +5777,99 @@ def top_reply_text(bot: dict, requester_id=None) -> str:
         lines.append(f"{medal} {display} — {n} msgs")
     if len(ranked) > 10:
         lines.append(f"\n…aur {len(ranked) - 10} users")
+    return "\n".join(lines)
+
+
+def mystats_reply_text(bot: dict, user_id: int, name: str = "") -> str:
+    """The /mystats reply (v1.1.57): the caller's personal stats
+    card — message count (bot-wide user_msgs, the same counts
+    /whois and /rank show), current + best streak, and first-seen
+    date. Only fields that actually exist are shown: a user the
+    bot never recorded gets the messages line only (0), and a
+    user entry without streak/first_seen fields shows no streak
+    or first-seen line — nothing is invented. There is no coins
+    field anywhere in a child bot's user records, so no coins
+    line exists. First names only; the owner also sees the id
+    (the /whois pattern). Pure — no new stored field."""
+    display = (name or "").strip()
+    entry = None
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and u.get("id") == user_id:
+            entry = u
+            break
+    if not display and entry is not None:
+        display = (entry.get("name") or "").strip()
+    if not display:
+        display = "Tum"
+    count = (bot.get("user_msgs") or {}).get(str(user_id), 0)
+    if not isinstance(count, int) or count < 0:
+        count = 0
+    lines = [f"📊 {display} — tumhari stats",
+             f"💬 Messages: {count}"]
+    if entry is not None:
+        lines.append(user_streak_text(entry))
+        first = entry.get("first_seen")
+        if isinstance(first, str):
+            try:
+                first_text = datetime.strptime(
+                    first, "%Y-%m-%d").strftime("%d %b %Y")
+            except ValueError:
+                first_text = "—"
+            lines.append(f"📅 Pehli baar: {first_text}")
+    if user_id == bot.get("owner_id"):
+        lines.append(f"🆔 ID: {user_id}")
+    return "\n".join(lines)
+
+
+def format_uptime(seconds: float) -> str:
+    """One uptime span as Hinglish text (v1.1.57): \"2 din 3
+    ghante 15 minute\", dropping zero units — under a minute it
+    is just seconds, and 0 reads as \"0 second\". Damaged or
+    negative input reads as 0. Pure."""
+    try:
+        total = int(seconds)
+    except (TypeError, ValueError):
+        total = 0
+    if total < 0:
+        total = 0
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes, secs = divmod(rem, 60)
+    parts = []
+    if days:
+        parts.append(f"{days} din")
+    if hours:
+        parts.append("1 ghanta" if hours == 1 else f"{hours} ghante")
+    if minutes:
+        parts.append("1 minute" if minutes == 1
+                     else f"{minutes} minute")
+    if secs or not parts:
+        parts.append("1 second" if secs == 1 else f"{secs} second")
+    return " ".join(parts)
+
+
+def uptime_reply_text(bot: dict, now: float = None,
+                      started_at: float = None) -> str:
+    """The /uptime reply (v1.1.57): uptime since the process
+    started (PROCESS_STARTED_AT — a redeploy restarts it), the
+    current VERSION, and the bot's known users + groups (the
+    same bot_user_ids / bot_group_ids the Owner Panel reads).
+    `now` / `started_at` exist so tests can seed the clock.
+    Pure — no new stored field."""
+    start = PROCESS_STARTED_AT if started_at is None else started_at
+    try:
+        start = float(start)
+    except (TypeError, ValueError):
+        start = time.time()
+    current = time.time() if now is None else now
+    try:
+        current = float(current)
+    except (TypeError, ValueError):
+        current = time.time()
+    lines = [f"⏱️ Uptime: {format_uptime(current - start)}",
+             f"🤖 Version: v{VERSION}",
+             f"👥 Users: {len(bot_user_ids(bot))}",
+             f"👥 Groups: {len(bot_group_ids(bot))}"]
     return "\n".join(lines)
 
 
@@ -7126,10 +7231,13 @@ def record_bot_message(bot: dict, text: str, now=None,
         # command.
         # (v1.1.56) /random, /rank and /top are the same kind of
         # utility — a message, never a counted command.
+        # (v1.1.57) /mystats + /uptime are the same kind of
+        # utility — a message, never a counted command.
         if cmd in ("/8ball", "/dice", "/trivia",
                    "/slots", "/couple", "/whois", "/calc",
                    "/giveaway", "/draw", "/streak", "/suggest",
-                   "/random", "/rank", "/top"):
+                   "/random", "/rank", "/top",
+                   "/mystats", "/uptime"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -9997,6 +10105,42 @@ def random_reply_text(text: str, rng=None) -> str:
             f"{random_in_range(lo, hi, rng=rng)} ({lo}–{hi})")
 
 
+def parse_dice_args(text: str) -> tuple:
+    """Parse \"/dice [N]\" (v1.1.57): (True, N) when N is an int
+    1–5; (False, 0) for a bare /dice or an invalid arg — the
+    caller keeps the existing real-dice animation then (see the
+    router), so a bad arg never changes what the user sees.
+    Pure."""
+    parts = (text or "").strip().split()
+    if len(parts) < 2:
+        return False, 0
+    if len(parts) > 2:
+        return False, 0
+    try:
+        n = int(parts[1])
+    except ValueError:
+        return False, 0
+    if n < 1 or n > 5:
+        return False, 0
+    return True, n
+
+
+def dice_roll_text(n: int, rng=None) -> str:
+    """The \"/dice N\" reply (v1.1.57): N random 1–6 rolls — one
+    dice reads like /roll (\"🎲 Dice gira — 4!\"), several list
+    each roll plus the total. A damaged n reads as 1. Pure."""
+    if not isinstance(n, int) or n < 1:
+        n = 1
+    if n > 5:
+        n = 5
+    r = rng or random
+    rolls = [r.randint(1, 6) for _ in range(n)]
+    if n == 1:
+        return f"🎲 Dice gira — {rolls[0]}!"
+    return ("🎲 Dice: " + ", ".join(str(x) for x in rolls)
+            + f"\nTotal: {sum(rolls)}")
+
+
 def parse_block_target(text: str, reply_to_user_id=None,
                        resolved_username_id=None) -> tuple:
     """Parse a /block or /unblock target (v1.1.51): reply to a
@@ -10393,7 +10537,16 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      # built-ins too, for the same reason — a
                      # custom command with one of these names
                      # would silently never fire.
-                     "/random", "/rank", "/top")
+                     "/random", "/rank", "/top",
+                     # (v1.1.57) /mystats + /uptime are built-ins
+                     # too, for the same reason — a custom
+                     # command with one of these names would
+                     # silently never fire. /quote + /fact are
+                     # NOT reserved: a bot's own /quote or /fact
+                     # command text (or a custom one) still wins
+                     # over the built-in random fallback — the
+                     # same reason /dice stays unreserved.
+                     "/mystats", "/uptime")
 
 
 def validate_custom_command_name(name: str):
@@ -12066,6 +12219,10 @@ CHILD_MENU_COMMANDS = (
     ("/rank", "Apni rank dekho"),
     # (v1.1.56) /top — top 10 users, DM + group.
     ("/top", "Top users dekho"),
+    # (v1.1.57) /mystats — apni personal stats, DM + group.
+    ("/mystats", "Apni stats dekho"),
+    # (v1.1.57) /uptime — bot uptime + version, DM + group.
+    ("/uptime", "Bot kitne time se on hai"),
 )
 
 
@@ -12568,9 +12725,15 @@ def route_child_message(bot: dict, text: str, user_id: int,
     (a bot without a joke list falls through to its /joke command
     text, then to custom commands). (v1.1.16) /dice rotates through
     the bot's fixed dice faces the same way (a bot without a dice
-    list falls through to its /dice command text). (v1.1.21) /quote
+    list falls through to its /dice command text). (v1.1.57)
+    /dice N (N = 1–5) rolls N dice as text when nothing else
+    answered /dice — the bare /dice real-dice animation (v1.1.52)
+    is unchanged. (v1.1.21) /quote
     rotates through the bot's fixed quote list the same way (a bot
     without a quote list falls through to its /quote command text).
+    (v1.1.57) a bot with no quote list and no /quote command now
+    gets a random built-in quote, and /fact works the same way
+    with a random built-in fact, instead of "Ye command nahi hai".
     (v1.1.25) /riddle rotates through the bot's fixed riddle list
     the same way (a bot without a riddle list falls through to its
     /riddle command text). (v1.1.26) /workout rotates through the
@@ -12603,6 +12766,10 @@ def route_child_message(bot: dict, text: str, user_id: int,
     the handler resolved (block_target_id); a blocked user is
     ignored by the child handler (see is_bot_user_blocked) and
     the owner can never be blocked;
+    (v1.1.57) /mystats shows the caller's own stats card
+    (messages, streak, first seen — only fields that exist),
+    and /uptime shows uptime + VERSION + user/group counts —
+    both DM + group, never counted, like /rank and /top.
     /start carries "start": True so the handler can add the
     About/Help/Feedback quick buttons in a private chat.
     (v1.1.19) ai_mention_only: in a group, AI chat replies only
@@ -12889,6 +13056,27 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # same counts /whois shows. First names only; the
             # owner also sees ids (the /whois pattern).
             return {"text": top_reply_text(bot, requester_id=user_id),
+                    "buttons": None, "ai": False}
+        if cmd == "/mystats":
+            # (v1.1.57) /mystats — the caller's personal stats
+            # card, DM + group, like /rank. Runs before the
+            # command lookup — see RESERVED_COMMANDS. Never a
+            # counted command and never AI — messages, streak
+            # and first-seen from the same stored fields /whois,
+            # /streak and /rank already read; only fields that
+            # exist are shown (see mystats_reply_text). First
+            # names only; the owner also sees the id.
+            return {"text": mystats_reply_text(
+                        bot, user_id, name=user_name),
+                    "buttons": None, "ai": False}
+        if cmd == "/uptime":
+            # (v1.1.57) /uptime — uptime + version + user/group
+            # counts, DM + group, like /rank. Runs before the
+            # command lookup — see RESERVED_COMMANDS. Never a
+            # counted command and never AI — uptime reads the
+            # process start (see uptime_reply_text), counts read
+            # bot_user_ids / bot_group_ids.
+            return {"text": uptime_reply_text(bot, now=now),
                     "buttons": None, "ai": False}
         if cmd == "/rps":
             # v1.1.51: /rps <stone|paper|scissors> — rock-paper-
@@ -13494,6 +13682,26 @@ def route_child_message(bot: dict, text: str, user_id: int,
         custom = bot.get("custom_commands") or {}
         if cmd in custom:
             return {"text": custom[cmd], "buttons": None, "ai": False}
+        if cmd == "/quote":
+            # (v1.1.57) A bot with no quote list, no /quote
+            # command text and no custom /quote now gets a random
+            # built-in quote instead of "Ye command nahi hai" —
+            # the Quote Bot's rotation above still wins, and a
+            # template/custom /quote still wins too (both return
+            # above). DM + group, AI OFF. /quote counts like the
+            # rotation does (see record_bot_message).
+            return {"text": random.choice(QUOTES),
+                    "buttons": None, "ai": False}
+        if cmd == "/fact":
+            # (v1.1.57) Same as /quote above: a bot with no fact
+            # list, no /fact command text and no custom /fact
+            # gets a random built-in fact instead of "Ye command
+            # nahi hai" — the Fact Bot's rotation above still
+            # wins, and a template/custom /fact still wins too.
+            # DM + group, AI OFF. /fact counts like the rotation
+            # does (see record_bot_message).
+            return {"text": random.choice(FACTS),
+                    "buttons": None, "ai": False}
         if cmd == "/dice":
             # v1.1.52 (fallback for the already-built per-bot
             # "Feedbacks saaf karo", v1.1.37): a REAL Telegram
@@ -13504,6 +13712,14 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # perform_child_dice (see the "dice" key below) —
             # this branch only marks it. DM + group, AI OFF,
             # never counted (see record_bot_message).
+            # (v1.1.57) /dice N (N = 1–5) rolls N dice as text
+            # instead — the bare /dice animation is unchanged,
+            # and a bad arg ("/dice abc", "/dice 9") still gets
+            # the animation, never an error.
+            ok, n = parse_dice_args(text)
+            if ok:
+                return {"text": dice_roll_text(n),
+                        "buttons": None, "ai": False}
             return {"text": None, "buttons": None, "ai": False,
                     "dice": True}
         return {"text": "Ye command nahi hai 🙂 /help likho",
