@@ -1,7 +1,46 @@
-# Bot Creater v1.1.54 🤖
+# Bot Creater v1.1.55 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.55 — Cooking Bot template, child-bot /giveaway, /streak, /suggest, Owner Panel "Saare scheduled broadcasts" (2026-12-10)
+
+Cycle 53 of the 30-min improvement loop.
+
+- **🍳 Cooking Bot template (46th)** — New Bot picker me 46th
+  template: Hinglish welcome, /recipe (Masala Maggi recipe),
+  /tip (khana-pakane ki tip), /about aur /help — fixed texts,
+  baaki simple templates ki tarah. Keywords: recipe, khana,
+  pakana, maggi.
+- **🎁 Child-bot /giveaway + /draw** — Group-only, owner-only:
+  `/giveaway <prize>` se group me giveaway khulta hai (✅ Join
+  button ke saath); har user ek hi entry le sakta hai. Owner
+  `/draw` likh kar random winner nikaalta hai aur giveaway band
+  ho jata hai. Ek time pe ek group me ek hi giveaway; naya
+  shuru karne se pehle /draw se purana khatam karna hota hai.
+  Koi entry na aaye to "koi winner nahi" line milti hai. Menu +
+  /help me /giveaway listed hai (/draw owner-only hai, isliye
+  bahar), custom /giveaway aur /draw banane se reserved hain,
+  kabhi counted nahi hote.
+- **🔥 Child-bot /streak** — Har user ki consecutive-day
+  messaging streak (IST dates): aaj dobara message = no change,
+  kal = +1, gap = reset 1. `/streak` batata hai current streak +
+  best streak (🔥 N din, best M din). DM + group dono me, menu +
+  /help me listed hai, custom /streak banane se reserved hai,
+  kabhi counted nahi hota.
+- **💡 Child-bot /suggest** — User `/suggest <idea>` likhe, bot
+  idea owner ke DM me forward karta hai (naam + id + text, max
+  300 chars). /report se alag hai — reports problems hain,
+  suggestions ideas hain — aur forwarded message me "Suggestion"
+  likha hota hai, taaki owner dono ko alag pehchan sake. Menu +
+  /help me listed hai, custom /suggest banane se reserved hai,
+  kabhi counted nahi hota, kabhi store nahi hota.
+- **🔔 Owner Panel "Saare scheduled broadcasts"** — Owner Panel
+  me naya overview: saare bots ke pending scheduled broadcasts
+  ek jagah — bot naam, text preview, scheduled IST time. Har
+  entry ke saath ❌ Cancel button (wahi cancel path jo per-bot
+  Broadcast screen use karta hai). Koi pending na ho to "Koi
+  scheduled broadcast nahi hai."
 
 ## v1.1.54 — Child-bot /slots, /couple, /whois, /calc, Broadcast scheduling (2026-12-10)
 

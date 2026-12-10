@@ -41,7 +41,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.54"
+VERSION = "1.1.55"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -129,6 +129,9 @@ MAX_HELP_LEN = 500
 MAX_FEEDBACK_LEN = 300
 # v1.1.47: same 300-char cap for /report as /feedback.
 MAX_REPORT_LEN = 300
+# (v1.1.55) Same 300-char cap for /suggest as /report — a
+# suggestion is an idea for the owner, not a problem report.
+MAX_SUGGEST_LEN = 300
 # v1.1.11 limits: per-bot DM to one user (My Bots -> Users -> user).
 MAX_USER_MESSAGE_LEN = 300
 # v1.1.12 limits: per-bot owner note (My Bots -> Note), free text.
@@ -265,6 +268,11 @@ FEEDBACK_THANKS = "Shukriya! Feedback bhej diya ✅"
 # v1.1.47: reply a user gets after /report is accepted (same
 # shape as FEEDBACK_THANKS). A report is never stored or counted.
 REPORT_THANKS = "Shukriya! Report bhej diya ✅"
+# (v1.1.55) Reply a user gets after /suggest is accepted — same
+# shape as REPORT_THANKS. A suggestion is never stored or
+# counted, and it is forwarded with the word "Suggestion" so
+# the owner can tell it apart from a /report.
+SUGGEST_THANKS = "Shukriya! Suggestion bhej diya ✅"
 # v1.1.47: polite notice a NON-owner gets on /stats (cycle-38
 # log left this gap: they used to get "Ye command nahi hai").
 STATS_OWNER_ONLY_NOTICE = "📊 /stats sirf bot ke owner ke liye hai 🙂"
@@ -1607,6 +1615,22 @@ def _normalize_bot_fields(bot: dict) -> None:
             if (not isinstance(seen, str)
                     or not re.match(r"^\d{4}-\d{2}-\d{2}$", seen)):
                 del u["first_seen"]
+        # (v1.1.55) Damaged streak fields are dropped too — a
+        # bad streak_current/best (not a non-negative int) or a
+        # bad streak_last_date (not a YYYY-MM-DD date) reads as
+        # "no streak yet" in /streak, and the next counted
+        # message restarts it at 1. Never a crash, never fake
+        # data.
+        if isinstance(u, dict):
+            for _key in ("streak_current", "streak_best"):
+                if _key in u and (not isinstance(u[_key], int)
+                                  or u[_key] < 0):
+                    del u[_key]
+            if "streak_last_date" in u:
+                _d = u.get("streak_last_date")
+                if (not isinstance(_d, str)
+                        or not re.match(r"^\d{4}-\d{2}-\d{2}$", _d)):
+                    del u["streak_last_date"]
     # (v1.1.54) Per-group members: a damaged group_users (not a
     # dict of str -> list of ints) is reset to {} — /couple then
     # reads as "no members yet", never crashes. Damaged member
@@ -3790,6 +3814,30 @@ TEMPLATES = {
             "meme_lines": MEME_LINES,
         },
     },
+    # (v1.1.55) Cooking Bot — 46th template. Same shape as Meme
+    # Bot: fixed /recipe + /tip command texts, no rotating list,
+    # so no new bot field and no router change.
+    "cooking": {
+        "label": "🍳 Cooking Bot",
+        "desc": "Recipes aur khana-pakane ke tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🍳 Main tumhara cooking bot hoon — recipe chahiye to /recipe likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🍳 Main tumhara cooking bot hoon — recipe chahiye to /recipe likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/recipe — ek tasty recipe\n/tip — khana-pakane ki tip\n/about — bot ke baare me\n\nKeywords: recipe, khana, pakana, maggi", "buttons": []},
+                "/recipe": {"text": "🍳 Aaj ki recipe — Masala Maggi:\n1. Pani ubalo, maggi + masala daalo\n2. Kati hui sabzi aur ek anda mila do\n3. 2 minute pakao — garma-garam serve karo! 😋", "buttons": []},
+                "/tip": {"text": "💡 Cooking tip: Sabzi kaatne se pehle chhuri ko thoda geela kar lo — pyaaz ki jalan kam hogi!", "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Swad hi sabse bada pyaar hai!", "buttons": []},
+            },
+            "keywords": {
+                "recipe": "🍳 Recipe chahiye? /recipe likho — ek tasty recipe milegi!",
+                "khana": "😋 Khana banane ka mood hai? /recipe likho!",
+                "pakana": "🍳 Pakana hai? /recipe likho, recipe milegi!",
+                "maggi": "🍜 Maggi ki recipe ke liye /recipe likho!",
+            },
+        },
+    },
 }
 
 
@@ -4722,6 +4770,10 @@ def help_text(bot: dict) -> str:
     # (v1.1.54) /slots, /couple, /whois and /calc are built-in
     # child commands for every bot, so they are listed too.
     cmds.update(["/slots", "/couple", "/whois", "/calc"])
+    # (v1.1.55) /giveaway, /streak and /suggest are built-in child
+    # commands for every bot, so they are listed too. /draw stays
+    # out — it is owner-only, like /stats and /block.
+    cmds.update(["/giveaway", "/streak", "/suggest"])
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -6957,8 +7009,12 @@ def record_bot_message(bot: dict, text: str, now=None,
         # rotating Q+A, never a counted command.
         # (v1.1.54) /slots, /couple, /whois and /calc are the same
         # kind of utility — a message, never a counted command.
+        # (v1.1.55) /giveaway, /draw, /streak and /suggest are
+        # the same kind of utility — a message, never a counted
+        # command.
         if cmd in ("/8ball", "/dice", "/trivia",
-                   "/slots", "/couple", "/whois", "/calc"):
+                   "/slots", "/couple", "/whois", "/calc",
+                   "/giveaway", "/draw", "/streak", "/suggest"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -7377,6 +7433,79 @@ def bot_user_ids(bot: dict) -> list:
     return ids
 
 
+def advance_user_streak(user: dict, today: str) -> None:
+    """Advance one user's consecutive-day messaging streak
+    (v1.1.55): the per-user /streak counter, keyed on IST dates.
+    Same day as the last counted message = no change; yesterday
+    = +1; any gap = reset to 1. Best streak only ever grows.
+    `today` is a "YYYY-MM-DD" string (the caller passes
+    today_ist_str) so the date math is seedable/testable. Damaged
+    or missing fields read as a fresh streak of 1. Pure — the
+    caller saves the bot."""
+    if not isinstance(user, dict):
+        return
+    if not isinstance(today, str) \
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$", today):
+        return
+    last = user.get("streak_last_date")
+    current = user.get("streak_current")
+    best = user.get("streak_best")
+    if not isinstance(current, int) or current < 1:
+        current = 0
+    if not isinstance(best, int) or best < 0:
+        best = 0
+    if last == today:
+        # Already counted today — never double-count.
+        if current < 1:
+            current = 1
+    else:
+        try:
+            last_date = datetime.strptime(last, "%Y-%m-%d").date() \
+                if isinstance(last, str) else None
+            today_date = datetime.strptime(today, "%Y-%m-%d").date()
+        except ValueError:
+            last_date = None
+            today_date = None
+        if (last_date is not None and today_date is not None
+                and (today_date - last_date).days == 1):
+            current += 1
+        else:
+            current = 1
+    if current > best:
+        best = current
+    user["streak_current"] = current
+    user["streak_best"] = best
+    user["streak_last_date"] = today
+
+
+def user_streak_text(user) -> str:
+    """One user's streak as shown by /streak (v1.1.55): current
+    + best, in IST days. A user the bot never recorded reads as
+    0 din — the live handler upserts before routing, so this
+    only fires for direct route calls. Pure."""
+    if not isinstance(user, dict):
+        return "🔥 Streak: 0 din\n🏆 Best: 0 din"
+    current = user.get("streak_current")
+    best = user.get("streak_best")
+    if not isinstance(current, int) or current < 0:
+        current = 0
+    if not isinstance(best, int) or best < 0:
+        best = 0
+    return (f"🔥 Streak: {current} din\n"
+            f"🏆 Best: {best} din")
+
+
+def streak_reply_text(bot: dict, user_id: int) -> str:
+    """The /streak reply (v1.1.55): the caller's streak from
+    bot["users"] via user_streak_text. Pure."""
+    entry = None
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and u.get("id") == user_id:
+            entry = u
+            break
+    return user_streak_text(entry)
+
+
 def record_bot_user(bot: dict, user_id: int, name: str = "",
                     now=None) -> None:
     """Upsert one user into a child bot's known users: {id, name}.
@@ -7408,9 +7537,16 @@ def record_bot_user(bot: dict, user_id: int, name: str = "",
             u["last_seen"] = today
             if not isinstance(u.get("first_seen"), str):
                 u["first_seen"] = today
+            # (v1.1.55) Every counted message advances this
+            # user's /streak — same day = no change, yesterday
+            # = +1, gap = reset to 1 (see advance_user_streak).
+            advance_user_streak(u, today)
             return
-    users.append({"id": user_id, "name": name, "last_seen": today,
-                  "first_seen": today})
+    new_user = {"id": user_id, "name": name, "last_seen": today,
+                "first_seen": today}
+    # (v1.1.55) A first sighting starts the streak at 1.
+    advance_user_streak(new_user, today)
+    users.append(new_user)
     if len(users) > MAX_BOT_USERS:
         del users[:len(users) - MAX_BOT_USERS]
 
@@ -9423,6 +9559,125 @@ def couple_reply_text(bot: dict, chat_id, date_str: str) -> str:
             f"{n1} ❤️ {n2}\n\nMubarak ho! 🎉")
 
 
+def _giveaways(bot: dict) -> dict:
+    """bot["giveaways"] as a dict {str(chat_id): giveaway} —
+    damaged values read as {} (never crash, never invent a
+    giveaway). A giveaway is {"prize": str, "entries": [user_id],
+    "started_by": owner_id}. Pure."""
+    g = bot.get("giveaways")
+    if not isinstance(g, dict):
+        return {}
+    out = {}
+    for key, val in g.items():
+        if isinstance(key, str) and isinstance(val, dict):
+            out[key] = val
+    return out
+
+
+def giveaway_text(bot: dict, chat_id) -> str:
+    """The giveaway announcement text (v1.1.55): prize + entry
+    count. No active giveaway in this chat reads as the polite
+    "no giveaway" line. Pure."""
+    g = _giveaways(bot).get(str(chat_id))
+    if not isinstance(g, dict):
+        return "🎁 Abhi is group me koi giveaway nahi chal raha 🙂"
+    prize = (g.get("prize") or "").strip() or "Surprise"
+    n = len([e for e in g.get("entries") or [] if isinstance(e, int)])
+    return (f"🎁 **Giveaway — {prize}**\n\n"
+            f"Join karne ke liye neeche ✅ Join dabao!\n"
+            f"Entries: {n}\n\n"
+            "Winner nikaalne ke liye owner /draw likhe.")
+
+
+def giveaway_markup(chat_id):
+    """The giveaway Join keyboard (v1.1.55): one ✅ Join button —
+    the callback is "giveaway_join:<chat_id>", handled in the
+    child callback handler. Pure."""
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("✅ Join",
+                             callback_data=f"giveaway_join:{chat_id}"),
+    ]])
+
+
+def start_giveaway(bot: dict, chat_id, prize: str,
+                   user_id: int) -> tuple:
+    """Open a giveaway in one group (v1.1.55): the prize is
+    required, and only ONE active giveaway per group at a time —
+    a second start is refused with a hint to /draw first.
+    Returns (ok, text): the announcement text on success. The
+    router sends it with giveaway_markup. Pure — the caller
+    saves the bot."""
+    prize = (prize or "").strip()
+    if not prize:
+        return False, ("🎁 Giveaway ke liye prize likho — "
+                       "/giveaway <prize>\n"
+                       "Jaise: /giveaway Free Recharge")
+    giveaways = bot.setdefault("giveaways", {})
+    if not isinstance(giveaways, dict):
+        giveaways = bot["giveaways"] = {}
+    if str(chat_id) in giveaways:
+        return False, ("🎁 Is group me ek giveaway pehle se chal "
+                       "raha hai 🙂 — pehle /draw se winner "
+                       "nikalo, phir naya giveaway shuru karo.")
+    giveaways[str(chat_id)] = {"prize": prize[:200],
+                              "entries": [],
+                              "started_by": user_id}
+    return True, giveaway_text(bot, chat_id)
+
+
+def join_giveaway(bot: dict, chat_id, user_id: int) -> tuple:
+    """One Join tap (v1.1.55): one entry per user — a second tap
+    is a polite "already joined", never a double entry. No
+    active giveaway in this chat is a polite no-giveaway line.
+    Returns (ok, message) for the callback answer. Pure — the
+    caller saves the bot."""
+    giveaways = _giveaways(bot)
+    g = giveaways.get(str(chat_id))
+    if not isinstance(g, dict):
+        return False, "Abhi koi giveaway nahi chal raha 🙂"
+    entries = g.setdefault("entries", [])
+    if not isinstance(entries, list):
+        entries = g["entries"] = []
+    if user_id in entries:
+        return False, "Tum pehle se joined ho 🙂 Good luck!"
+    entries.append(user_id)
+    # Persist through the live dict when the bot holds one.
+    live = bot.get("giveaways")
+    if isinstance(live, dict):
+        live[str(chat_id)] = g
+    return True, (f"✅ Joined! Total entries: {len(entries)}")
+
+
+def draw_giveaway(bot: dict, chat_id, rng=None) -> tuple:
+    """Pick the giveaway winner (v1.1.55): a random entry wins,
+    the giveaway closes (deleted from bot["giveaways"]) and the
+    announcement text is returned. No giveaway = polite line;
+    zero entries = "koi entry nahi" line (the giveaway still
+    closes — an empty giveaway is over). `rng` is a
+    random.Random (or the random module) so tests can seed it.
+    Returns (ok, text). Pure — the caller saves the bot."""
+    giveaways = _giveaways(bot)
+    g = giveaways.get(str(chat_id))
+    if not isinstance(g, dict):
+        return False, ("🎁 Is group me koi giveaway nahi chal "
+                       "raha — pehle /giveaway se shuru karo.")
+    prize = (g.get("prize") or "").strip() or "Surprise"
+    entries = [e for e in g.get("entries") or []
+               if isinstance(e, int)]
+    live = bot.get("giveaways")
+    if isinstance(live, dict):
+        live.pop(str(chat_id), None)
+    if not entries:
+        return False, (f"🎁 Giveaway ({prize}) khatam — koi entry "
+                       "nahi aayi, isliye koi winner nahi 🙂")
+    picker = rng if rng is not None else random
+    winner = picker.choice(entries)
+    return True, (f"🎉 **Giveaway Winner — {prize}**\n\n"
+                  f"Winner: `{winner}`\n"
+                  f"Total entries: {len(entries)}\n\n"
+                  "Mubarak ho! 🏆 Owner se prize le lo 🙂")
+
+
 def whois_reply_text(bot: dict, target_id, requester_id) -> str:
     """The /whois reply (v1.1.54): the target's first name, first
     seen (IST date, \"—\" when unknown — pre-v1.1.54 users have no
@@ -9948,7 +10203,12 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      # are built-ins too, for the same reason — a
                      # custom command with one of these names would
                      # silently never fire.
-                     "/slots", "/couple", "/whois", "/calc")
+                     "/slots", "/couple", "/whois", "/calc",
+                     # (v1.1.55) /giveaway, /draw, /streak and
+                     # /suggest are built-ins too, for the same
+                     # reason — a custom command with one of these
+                     # names would silently never fire.
+                     "/giveaway", "/draw", "/streak", "/suggest")
 
 
 def validate_custom_command_name(name: str):
@@ -10287,6 +10547,66 @@ def all_broadcasts_text(store: Store) -> str:
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} broadcasts")
     return "\n".join(lines)
+
+
+def all_pending_scheduled_broadcasts(store: Store) -> list:
+    """Every child bot's PENDING scheduled broadcasts (v1.1.55):
+    [(bot, entry)] sorted by bot display name, then scheduled
+    IST time. The shared source for the overview text and its
+    Cancel keyboard, so the two can never disagree. Pure."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for e in scheduled_broadcasts(b):
+            if isinstance(e, dict) and not e.get("sent"):
+                rows.append((b, e))
+    rows.sort(key=lambda be: (bot_display_name(be[0]),
+                              be[1].get("send_at", "")))
+    return rows
+
+
+def all_scheduled_broadcasts_text(store: Store) -> str:
+    """Owner Panel all-scheduled-broadcasts overview (v1.1.55):
+    every child bot's pending scheduled broadcasts — bot display
+    name, text preview truncated to 40 chars, scheduled IST time.
+    Capped at 30 rows with an "…aur N" line, same cap pattern as
+    all_schedules_text (v1.1.29). Stored state only — no network
+    calls. Cancelling happens from this screen's Cancel buttons
+    (panelsbc_del:), which reuse cancel_scheduled_broadcast.
+    Empty state: "Koi scheduled broadcast nahi hai." Pure."""
+    rows = all_pending_scheduled_broadcasts(store)
+    lines = [f"⏰ **Saare scheduled broadcasts**\n",
+             f"Total pending: {len(rows)}\n"]
+    if not rows:
+        lines.append("Koi scheduled broadcast nahi hai.")
+        return "\n".join(lines)
+    for b, e in rows[:30]:
+        lines.append(
+            f"• {bot_display_name(b)} — {e.get('send_at', '?')}:\n"
+            f"  {(e.get('text') or '')[:40]}")
+    if len(rows) > 30:
+        lines.append(
+            f"\n…aur {len(rows) - 30} scheduled broadcasts")
+    return "\n".join(lines)
+
+
+def all_scheduled_broadcasts_kb(store: Store):
+    """Cancel keyboard for the all-scheduled-broadcasts overview
+    (v1.1.55): one Cancel button per pending entry — the callback
+    is "panelsbc_del:<bot_id>:<entry_id>", the same cancel path
+    the per-bot broadcast screen uses (cancel_scheduled_broadcast,
+    via the bbcsched_del: handler's shape). Capped at 30 buttons
+    (the text cap), plus Back. Pure."""
+    rows = []
+    for b, e in all_pending_scheduled_broadcasts(store)[:30]:
+        label = (f"❌ {bot_display_name(b)} — "
+                 f"{e.get('send_at', '?')}")
+        rows.append([_btn(
+            label[:60],
+            f"panelsbc_del:{b['id']}:{e.get('id', '')}")])
+    rows.append([_back_btn()])
+    return InlineKeyboardMarkup(rows)
 
 
 def all_notes_text(store: Store) -> str:
@@ -11377,6 +11697,60 @@ async def maybe_send_report(client, store: Store, bot: dict,
         return False
 
 
+def parse_suggest_text(text: str) -> tuple:
+    """Parse "/suggest <text>" (v1.1.55): text required, max
+    MAX_SUGGEST_LEN chars — the same shape as parse_report_text,
+    but a suggestion is an IDEA for the owner, not a problem
+    report. The @botname mention (if any) is part of the first
+    token, so it never leaks into the suggestion. Returns
+    (ok, suggestion_or_error)."""
+    parts = (text or "").strip().split(None, 1)
+    body = parts[1].strip() if len(parts) > 1 else ""
+    if not body:
+        return False, (
+            "Suggestion likho — /suggest <tumhara idea>\n"
+            "Jaise: /suggest Group me daily quiz bhi rakho"
+        )
+    if len(body) > MAX_SUGGEST_LEN:
+        return False, (
+            f"Suggestion bahut lambi hai ({len(body)} chars) — "
+            f"max {MAX_SUGGEST_LEN} chars."
+        )
+    return True, body
+
+
+async def maybe_send_suggestion(client, store: Store, bot: dict,
+                                user_id: int, name: str = "",
+                                text: str = "", is_group: bool = False,
+                                chat_id: int = None,
+                                chat_title: str = "") -> bool:
+    """Forward one /suggest to the bot's OWNER as a DM (v1.1.55):
+    user name + id + chat context, exactly like
+    maybe_send_report — but the DM says "Suggestion", never
+    "Report", so the owner can tell an idea apart from a
+    problem. A suggestion is NEVER stored and NEVER counted.
+    Best-effort: a failed send is swallowed. Returns True when
+    the DM was sent. Never raises."""
+    owner_id = bot.get("owner_id")
+    if client is None or not owner_id:
+        return False
+    if is_group:
+        title = (chat_title or "").strip() or "Group"
+        where = f"Group: {title} (`{chat_id}`)" if chat_id is not None \
+            else f"Group: {title}"
+    else:
+        where = "DM"
+    dm = (
+        f"💡 Suggestion — {bot.get('name')} (@{bot.get('username')})\n"
+        f"{(name or '—').strip() or '—'} (`{user_id}`) — {where}:\n{text}"
+    )
+    try:
+        await client.send_message(owner_id, dm)
+        return True
+    except Exception:
+        return False
+
+
 async def restart_child_bot(store: Store, bot: dict) -> tuple:
     """Stop then start ONE child bot (v1.1.10). Other child bots and
     the master bot are untouched, and stats/users are kept — a
@@ -11441,6 +11815,12 @@ CHILD_MENU_COMMANDS = (
     ("/whois", "User ki details dekho"),
     # (v1.1.54) /calc — safe arithmetic, DM + group.
     ("/calc", "Hisab karo"),
+    # (v1.1.55) /suggest — suggestion bhejo, DM + group.
+    ("/suggest", "Suggestion bhejo"),
+    # (v1.1.55) /streak — apni messaging streak dekho, DM + group.
+    ("/streak", "Apni streak dekho"),
+    # (v1.1.55) /giveaway — group giveaway, owner-only start.
+    ("/giveaway", "Giveaway shuru karo"),
 )
 
 
@@ -12045,6 +12425,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 return {"text": res, "buttons": None, "ai": False}
             return {"text": REPORT_THANKS, "buttons": None,
                     "ai": False, "report": res}
+        if cmd == "/suggest":
+            # (v1.1.55) /suggest <text> — an IDEA for the bot
+            # owner, not a problem. Mirrors /report exactly, but
+            # the forwarded DM says "Suggestion" and the thanks
+            # reply is different, so the owner can tell the two
+            # apart. Works even when the bot's AI is OFF (this
+            # branch runs before AI chat).
+            ok, res = parse_suggest_text(text)
+            if not ok:
+                return {"text": res, "buttons": None, "ai": False}
+            return {"text": SUGGEST_THANKS, "buttons": None,
+                    "ai": False, "suggestion": res}
         if cmd == "/start":
             # v1.1.9: welcome OFF means the built-in default greeting,
             # not the owner's custom welcome text. Buttons (if any)
@@ -12135,6 +12527,51 @@ def route_child_message(bot: dict, text: str, user_id: int,
                         "buttons": None, "ai": False}
             return {"text": couple_reply_text(
                         bot, chat_id, today_ist_str(now)),
+                    "buttons": None, "ai": False}
+        if cmd == "/giveaway":
+            # (v1.1.55) /giveaway <prize> — group-only, owner-only.
+            # Opens one giveaway per group (see start_giveaway);
+            # the Join button rides as a routed "markup" (the
+            # same key /reminders uses), so the handler sends it
+            # with the announcement. Never a counted command and
+            # never AI.
+            if not is_group:
+                return {"text": "🎁 /giveaway sirf group me chalta "
+                                "hai 🙂 — group me likho, main "
+                                "giveaway shuru karunga!",
+                        "buttons": None, "ai": False}
+            if user_id != bot.get("owner_id"):
+                return {"text": "Ye command sirf bot ke owner ke "
+                                "liye hai 🙂",
+                        "buttons": None, "ai": False}
+            parts = (text or "").strip().split(None, 1)
+            prize = parts[1].strip() if len(parts) > 1 else ""
+            ok, res = start_giveaway(bot, chat_id, prize, user_id)
+            if not ok:
+                return {"text": res, "buttons": None, "ai": False}
+            return {"text": res, "buttons": None, "ai": False,
+                    "markup": giveaway_markup(chat_id)}
+        if cmd == "/draw":
+            # (v1.1.55) /draw — group-only, owner-only. Picks a
+            # random winner from the group's active giveaway and
+            # closes it (see draw_giveaway). Never a counted
+            # command and never AI.
+            if not is_group:
+                return {"text": "🎁 /draw sirf group me chalta "
+                                "hai 🙂 — group me likho!",
+                        "buttons": None, "ai": False}
+            if user_id != bot.get("owner_id"):
+                return {"text": "Ye command sirf bot ke owner ke "
+                                "liye hai 🙂",
+                        "buttons": None, "ai": False}
+            ok, res = draw_giveaway(bot, chat_id)
+            return {"text": res, "buttons": None, "ai": False}
+        if cmd == "/streak":
+            # (v1.1.55) /streak — DM + group. The streak advanced
+            # at record time (record_bot_user → advance_user_streak),
+            # so this only reads it — current + best, in IST days.
+            # Never a counted command and never AI.
+            return {"text": streak_reply_text(bot, user_id),
                     "buttons": None, "ai": False}
         if cmd == "/whois":
             # (v1.1.54) /whois — user details for every bot, DM +
@@ -14375,6 +14812,9 @@ def panel_kb(store=None):
         [_btn("⏰ Saare reminders", "panel_reminders")],
         # v1.1.49: read-only overview of every bot's latest broadcast.
         [_btn("📣 Saare broadcasts", "panel_broadcasts")],
+        # (v1.1.55) Overview of every bot's pending scheduled
+        # broadcasts, with a Cancel button per entry.
+        [_btn("⏰ Saare scheduled broadcasts", "panel_sched_bc")],
         # v1.1.50: read-only overview of every child bot's notes.
         [_btn("📝 Saare notes", "panel_notes")],
         # v1.1.41: read-only overview of every child bot's groups.
@@ -15263,6 +15703,15 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # Back only; broadcasting stays in My Bots -> Broadcast.
         return (all_broadcasts_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_sched_bc":
+        # (v1.1.55) Overview of every bot's pending scheduled
+        # broadcasts — bot name, text preview, scheduled IST
+        # time — with a Cancel button per entry (the keyboard
+        # carries the cancels; the text is the same listing).
+        # Cancelling reuses cancel_scheduled_broadcast, the
+        # same path as the per-bot broadcast screen.
+        return (all_scheduled_broadcasts_text(store),
+                all_scheduled_broadcasts_kb(store))
     if screen == "panel_notes":
         # v1.1.50: read-only overview of every child bot's saved
         # notes — bot name, note name, text. Back only; editing
@@ -15723,6 +16172,38 @@ def _register_child_handlers(client: Client, bot_id: str):
             except Exception:
                 pass
             return
+        if data.startswith("giveaway_join:"):
+            # (v1.1.55) The giveaway Join button — one entry per
+            # user (see join_giveaway). The answer is the join
+            # result, and the announcement message is edited in
+            # place so the entry count stays live. When the
+            # giveaway is gone (already drawn), the button is
+            # dropped with the message.
+            try:
+                gid = int(data[len("giveaway_join:"):])
+            except ValueError:
+                return
+            user_id = getattr(getattr(query, "from_user", None),
+                              "id", None)
+            if user_id is None:
+                return
+            ok, msg = join_giveaway(bot, gid, user_id)
+            store.set_bot(bot)
+            try:
+                await query.answer(msg)
+            except Exception:
+                pass
+            try:
+                if str(gid) in _giveaways(bot):
+                    await query.message.edit_text(
+                        giveaway_text(bot, gid),
+                        reply_markup=giveaway_markup(gid))
+                else:
+                    await query.message.edit_text(
+                        giveaway_text(bot, gid))
+            except Exception:
+                pass
+            return
         reply = child_quick_button_reply(bot, data)
         if reply is None:
             return
@@ -16036,6 +16517,21 @@ def _register_child_handlers(client: Client, bot_id: str):
             await maybe_send_report(
                 sender, store, bot, user.id,
                 user.first_name or "", routed["report"],
+                is_group=_msg_is_group(msg), chat_id=chat_id,
+                chat_title=chat_title)
+        # (v1.1.55) /suggest — forward it to the bot's owner with
+        # chat context, exactly like /report above. The DM says
+        # "Suggestion" (see maybe_send_suggestion), so the owner
+        # can tell an idea apart from a problem report. Never
+        # stored or counted. The thanks reply comes from the
+        # routed text below, as usual.
+        if routed.get("suggestion") is not None:
+            sender = MASTER_CLIENT if MASTER_CLIENT is not None else _c
+            chat_title = getattr(
+                getattr(msg, "chat", None), "title", None) or ""
+            await maybe_send_suggestion(
+                sender, store, bot, user.id,
+                user.first_name or "", routed["suggestion"],
                 is_group=_msg_is_group(msg), chat_id=chat_id,
                 chat_title=chat_title)
         # (v1.1.46) AFK mention: a non-command group message that
@@ -19166,6 +19662,14 @@ def register_master_handlers(app: Client):
                 nav.push("panel_broadcasts")
                 await show_screen(query, store, sess)
                 return
+            if data == "panel_sched_bc":
+                # (v1.1.55) "Saare scheduled broadcasts" — same
+                # push pattern as panel_broadcasts above (with
+                # its dispatch, so this button actually opens
+                # the screen).
+                nav.push("panel_sched_bc")
+                await show_screen(query, store, sess)
+                return
             if data == "panel_notes":
                 # (v1.1.50) "Saare notes" — same push pattern as
                 # panel_broadcasts above (with its dispatch, so
@@ -19805,6 +20309,30 @@ def register_master_handlers(app: Client):
                      "❌ Ye scheduled broadcast nahi mila.\n\n")
                     + text,
                     reply_markup=kb,
+                )
+                return
+            if data.startswith("panelsbc_del:"):
+                # (v1.1.55) Cancel one pending scheduled broadcast
+                # from the Owner Panel overview — the same
+                # cancel_scheduled_broadcast path as bbcsched_del:
+                # above, then the overview refreshes in place.
+                rest = data[len("panelsbc_del:"):]
+                bot_id, _, entry_id = rest.rpartition(":")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                ok = cancel_scheduled_broadcast(store, bot, entry_id)
+                if ok:
+                    log_event(
+                        store, bot["id"],
+                        "scheduled broadcast cancel kiya "
+                        f"({entry_id})")
+                await query.message.edit_text(
+                    ("✅ Scheduled broadcast cancel ho gaya.\n\n"
+                     if ok else
+                     "❌ Ye scheduled broadcast nahi mila.\n\n")
+                    + all_scheduled_broadcasts_text(store),
+                    reply_markup=all_scheduled_broadcasts_kb(store),
                 )
                 return
             if data.startswith("key:"):
