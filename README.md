@@ -1,7 +1,51 @@
-# Bot Creater v1.1.55 🤖
+# Bot Creater v1.1.56 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.56 — Gaming Bot template, child-bot /random, /rank, /top, Owner Panel "Saare streaks" (2026-12-10)
+
+Cycle 55 of the 30-min improvement loop.
+
+- **🎮 Gaming Bot template (47th)** — New Bot picker me 47th
+  template: Hinglish welcome, /game (Guess the Number — /random
+  100 se shuru hota hai), /tip (gaming tip), /about aur /help —
+  fixed texts, baaki simple templates ki tarah. Keywords: game,
+  gaming, khel, gamer.
+- **🔢 Child-bot /random** — Random number: `/random` = 1–100,
+  `/random 20` = 1–20, `/random 5 20` = 5–20. Seedable helper
+  (random_in_range) — tests deterministic hain. Non-numbers,
+  ulta range (20 5), 1,000,000 se badi range aur absurd values
+  pe friendly error. /roll (1–6 dice) se alag command hai. Menu +
+  /help me listed hai, custom /random banane se reserved hai,
+  kabhi counted nahi hota.
+- **🏆 Child-bot /rank** — Apni rank by message count: `/rank`
+  likho, bot naam + Rank #N + message count batata hai. Ties
+  share karte hain rank (pehle se zyada messages wale users
+  gin kar). Counts wahi bot-wide user_msgs hain jo /whois
+  dikhata hai — storage me per-chat user counts hain hi nahi,
+  isliye group me bhi rank bot-wide hoti hai (koi naya field
+  nahi banaya). Abhi koi message nahi bheja to polite line.
+  Menu + /help me listed hai, custom /rank banane se reserved
+  hai, kabhi counted nahi hota.
+- **🥇 Child-bot /top** — Top 10 users by message count (wahi
+  bot-wide user_msgs, /rank wali source): 🥇🥈🥉 medals, naam +
+  count, 10 se zyada users ho to "…aur N users" line. Sirf
+  first names dikhte hain — owner ko bina-naam wale user ki ID
+  bhi dikhti hai (/whois pattern), baaki sab ko kabhi ID nahi
+  dikhti. Koi user na ho to empty line. Menu + /help me listed
+  hai, custom /top banane se reserved hai, kabhi counted nahi
+  hota.
+- **🔥 Owner Panel "Saare streaks"** — Owner Panel me naya
+  read-only overview: saare bots ke live user streaks ek jagah
+  — bot naam, user naam, current streak (🔥 N din) + best jab
+  alag ho. Current streak se sort (sabse bada pehle), max 30
+  rows + "…aur N streaks" line. Streak 0 ya damaged value wale
+  users list me nahi aate. Koi streak na ho to "Abhi koi streak
+  nahi hai 🙂". Wahi screen pattern jo "Saare scheduled
+  broadcasts" use karta hai (button + screen + dispatch).
+- **Tests:** 1721 tests, sab pass (baseline 1700 tha, +21 naye
+  tests).
 
 ## v1.1.55 — Cooking Bot template, child-bot /giveaway, /streak, /suggest, Owner Panel "Saare scheduled broadcasts" (2026-12-10)
 

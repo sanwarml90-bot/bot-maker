@@ -41,7 +41,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.55"
+VERSION = "1.1.56"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -3838,6 +3838,30 @@ TEMPLATES = {
             },
         },
     },
+    # (v1.1.56) Gaming Bot — 47th template. Same shape as Cooking
+    # Bot: fixed /game + /tip command texts, no rotating list,
+    # so no new bot field and no router change.
+    "gaming": {
+        "label": "🎮 Gaming Bot",
+        "desc": "Games aur gaming ke tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎮 Main tumhara gaming bot hoon — game khelna hai to /game likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎮 Main tumhara gaming bot hoon — game khelna hai to /game likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/game — ek fun game\n/tip — gaming tip\n/about — bot ke baare me\n\nKeywords: game, gaming, khel, gamer", "buttons": []},
+                "/game": {"text": "🎮 Aaj ka game — Guess the Number:\nMain 1 se 100 ke beech ek number sochta hoon — tum guess karo! Shuru karne ke liye /random 100 likho aur apna guess bhejo! 😄", "buttons": []},
+                "/tip": {"text": "💡 Gaming tip: Khelne se pehle 5 minute warm-up karo — haath garam rahenge aur focus badhega!", "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Game on, dost!", "buttons": []},
+            },
+            "keywords": {
+                "game": "🎮 Game khelna hai? /game likho — ek fun game milega!",
+                "gaming": "🎮 Gaming ka mood hai? /game likho!",
+                "khel": "🎮 Khelna hai? /game likho, game shuru karo!",
+                "gamer": "🎮 Gamer dost! /game likho — aaj ka game milega!",
+            },
+        },
+    },
 }
 
 
@@ -4774,6 +4798,9 @@ def help_text(bot: dict) -> str:
     # commands for every bot, so they are listed too. /draw stays
     # out — it is owner-only, like /stats and /block.
     cmds.update(["/giveaway", "/streak", "/suggest"])
+    # (v1.1.56) /random, /rank and /top are built-in child
+    # commands for every bot, so they are listed too.
+    cmds.update(["/random", "/rank", "/top"])
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -5654,6 +5681,91 @@ def top_users(bot: dict, limit: int = MAX_TOP_USERS_SHOWN) -> list:
         key=lambda item: (-item[1], names.get(item[0], item[0])),
     )
     return [(names.get(uid, uid), n) for uid, n in ranked[:limit]]
+
+
+def user_rank(bot: dict, user_id: int) -> tuple:
+    """One user's rank by message count (v1.1.56): (rank, count)
+    in bot["user_msgs"] — the same bot-wide counts /whois and
+    top_users read (there is no per-chat user count in storage,
+    so a group rank is bot-wide too — see rank_reply_text).
+    Rank 1 = most messages; ties share a rank (1 + the number
+    of users with strictly more messages), so the order is
+    deterministic. A user with no counted message reads as
+    (0, 0) — never ranked. Damaged counts read as 0. Pure —
+    no new stored field."""
+    msgs = bot.get("user_msgs") or {}
+    if not isinstance(msgs, dict):
+        return 0, 0
+    mine = msgs.get(str(user_id))
+    if not isinstance(mine, int) or mine < 1:
+        return 0, 0
+    rank = 1 + sum(1 for n in msgs.values()
+                   if isinstance(n, int) and n > mine)
+    return rank, mine
+
+
+def rank_reply_text(bot: dict, user_id: int, name: str = "") -> str:
+    """The /rank reply (v1.1.56): the caller's first name, rank
+    (#N) and message count — bot-wide, the same counts /whois
+    shows. No counted message yet gets the polite line. The name
+    comes from the caller when given, else bot["users"]; an
+    unknown name reads as "Tum". Pure."""
+    rank, count = user_rank(bot, user_id)
+    if rank == 0:
+        return ("🏆 Abhi tumhari koi rank nahi hai — pehle mujhe "
+                "kuch messages bhejo 🙂")
+    display = (name or "").strip()
+    if not display:
+        for u in bot.get("users", []) or []:
+            if isinstance(u, dict) and u.get("id") == user_id:
+                display = (u.get("name") or "").strip()
+                break
+    if not display:
+        display = "Tum"
+    return f"🏆 {display} — Rank #{rank}\n💬 Messages: {count}"
+
+
+def top_reply_text(bot: dict, requester_id=None) -> str:
+    """The /top reply (v1.1.56): the top 10 users by message
+    count — the same bot-wide user_msgs top_users reads, but 10
+    rows instead of the Owner Panel's 5, ties broken by name
+    (the same sort). First names only: the owner also sees ids
+    (the /whois pattern); anyone else never sees an id — a user
+    with no stored name reads as "User". Empty when nobody has
+    messaged yet; over 10 users gets an "…aur N users" line.
+    Pure — no new stored field."""
+    msgs = bot.get("user_msgs") or {}
+    if not isinstance(msgs, dict):
+        msgs = {}
+    names = {}
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and isinstance(u.get("id"), int):
+            names[str(u["id"])] = (u.get("name") or "").strip()
+    ranked = sorted(
+        ((uid, n) for uid, n in msgs.items()
+         if isinstance(uid, str) and isinstance(n, int) and n > 0),
+        key=lambda item: (-item[1], names.get(item[0], item[0])),
+    )
+    lines = ["🥇 **Top users**\n"]
+    if not ranked:
+        lines.append("Abhi koi user nahi hai 🙂")
+        return "\n".join(lines)
+    owner = (requester_id is not None
+             and requester_id == bot.get("owner_id"))
+    medals = ["🥇", "🥈", "🥉"]
+    for i, (uid, n) in enumerate(ranked[:10]):
+        name = names.get(uid, "")
+        if name:
+            display = name[:40]
+        elif owner:
+            display = uid
+        else:
+            display = "User"
+        medal = medals[i] if i < 3 else f"{i + 1}."
+        lines.append(f"{medal} {display} — {n} msgs")
+    if len(ranked) > 10:
+        lines.append(f"\n…aur {len(ranked) - 10} users")
+    return "\n".join(lines)
 
 
 def record_feedback(bot: dict, user_id: int, name: str = "",
@@ -7012,9 +7124,12 @@ def record_bot_message(bot: dict, text: str, now=None,
         # (v1.1.55) /giveaway, /draw, /streak and /suggest are
         # the same kind of utility — a message, never a counted
         # command.
+        # (v1.1.56) /random, /rank and /top are the same kind of
+        # utility — a message, never a counted command.
         if cmd in ("/8ball", "/dice", "/trivia",
                    "/slots", "/couple", "/whois", "/calc",
-                   "/giveaway", "/draw", "/streak", "/suggest"):
+                   "/giveaway", "/draw", "/streak", "/suggest",
+                   "/random", "/rank", "/top"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -9817,6 +9932,71 @@ def calc_reply_text(expr: str) -> str:
     return f"🧮 {(expr or '').strip()} = {result}"
 
 
+RANDOM_USAGE_TEXT = ("/random likho 🙂\n"
+                     "Jaise: /random — 1–100\n"
+                     "/random 20 — 1–20\n"
+                     "/random 5 20 — 5–20")
+# (v1.1.56) /random: the widest span one call may ask for, and the
+# widest single value — both guards keep a silly "/random 1
+# 999999999999" from ever reaching randint.
+RANDOM_MAX_SPAN = 1_000_000
+RANDOM_MAX_VALUE = 10 ** 12
+
+
+def random_in_range(lo: int, hi: int, rng=None) -> int:
+    """One random int in [lo, hi] (v1.1.56): the /random engine.
+    `rng` is a random.Random (or the random module) — pass a
+    seeded one in tests for a deterministic roll. Pure."""
+    r = rng if rng is not None else random
+    return r.randint(lo, hi)
+
+
+def parse_random_args(text: str) -> tuple:
+    """Parse "/random [hi] | [lo hi]" (v1.1.56): no args = 1–100;
+    one arg = 1–arg; two args = lo–hi. Returns
+    (ok, lo, hi, error): non-numbers, lo > hi, a span over
+    RANDOM_MAX_SPAN, an |n| over RANDOM_MAX_VALUE, or more than
+    two args are errors — a friendly line, never a crash. Pure."""
+    parts = (text or "").strip().split()
+    args = parts[1:]
+    if len(args) > 2:
+        return False, 0, 0, RANDOM_USAGE_TEXT
+    nums = []
+    for a in args:
+        try:
+            nums.append(int(a))
+        except ValueError:
+            return False, 0, 0, (
+                "🔢 Number me likho 🙂\n"
+                "Jaise: /random 20 ya /random 5 20")
+    if len(nums) == 0:
+        lo, hi = 1, 100
+    elif len(nums) == 1:
+        lo, hi = 1, nums[0]
+    else:
+        lo, hi = nums
+    if abs(lo) > RANDOM_MAX_VALUE or abs(hi) > RANDOM_MAX_VALUE:
+        return False, 0, 0, "🔢 Number bahut bada hai 🙂"
+    if lo > hi:
+        return False, 0, 0, (
+            "🔢 Pehla number dusre se bada nahi hona chahiye 🙂\n"
+            "Jaise: /random 5 20")
+    if hi - lo > RANDOM_MAX_SPAN:
+        return False, 0, 0, (
+            f"🔢 Range bahut badi hai — max {RANDOM_MAX_SPAN} 🙂")
+    return True, lo, hi, ""
+
+
+def random_reply_text(text: str, rng=None) -> str:
+    """The /random reply (v1.1.56): "🔢 Random number: N (lo–hi)",
+    or the parse error. Pure."""
+    ok, lo, hi, err = parse_random_args(text)
+    if not ok:
+        return err
+    return (f"🔢 Random number: "
+            f"{random_in_range(lo, hi, rng=rng)} ({lo}–{hi})")
+
+
 def parse_block_target(text: str, reply_to_user_id=None,
                        resolved_username_id=None) -> tuple:
     """Parse a /block or /unblock target (v1.1.51): reply to a
@@ -10208,7 +10388,12 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      # /suggest are built-ins too, for the same
                      # reason — a custom command with one of these
                      # names would silently never fire.
-                     "/giveaway", "/draw", "/streak", "/suggest")
+                     "/giveaway", "/draw", "/streak", "/suggest",
+                     # (v1.1.56) /random, /rank and /top are
+                     # built-ins too, for the same reason — a
+                     # custom command with one of these names
+                     # would silently never fire.
+                     "/random", "/rank", "/top")
 
 
 def validate_custom_command_name(name: str):
@@ -10607,6 +10792,60 @@ def all_scheduled_broadcasts_kb(store: Store):
             f"panelsbc_del:{b['id']}:{e.get('id', '')}")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
+
+
+def all_streaks(store: Store) -> list:
+    """Every child bot's users with a live streak (v1.1.56):
+    [(bot, user)] sorted by current streak desc, then bot
+    display name, then user name — the shared source for the
+    overview text, so the text can never disagree with itself.
+    Only users with streak_current >= 1 count (a 0 is no
+    streak); damaged fields read as 0. Reads the existing
+    per-user streak fields only — no new stored field. Pure."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        for u in b.get("users", []) or []:
+            if not isinstance(u, dict):
+                continue
+            cur = u.get("streak_current")
+            if not isinstance(cur, int) or cur < 1:
+                continue
+            rows.append((b, u))
+    rows.sort(key=lambda bu: (-bu[1].get("streak_current", 0),
+                              bot_display_name(bu[0]),
+                              (bu[1].get("name") or "").strip()))
+    return rows
+
+
+def all_streaks_text(store: Store) -> str:
+    """Owner Panel all-streaks overview (v1.1.56): every child
+    bot's live user streaks — bot display name, user first
+    name, current streak (🔥 N din) + best when it differs.
+    Capped at 30 rows with an "…aur N streaks" line, same cap
+    pattern as all_schedules_text (v1.1.29). Stored state only
+    — no network calls, no editing from this screen (streaks
+    advance in the child bots, see /streak). Empty when no user
+    has a streak anywhere. Pure."""
+    rows = all_streaks(store)
+    lines = [f"🔥 **Saare streaks**\n",
+             f"Total streaks: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi streak nahi hai 🙂")
+        return "\n".join(lines)
+    for b, u in rows[:30]:
+        name = (u.get("name") or "").strip() or "User"
+        cur = u.get("streak_current", 0)
+        best = u.get("streak_best", 0)
+        line = (f"• {bot_display_name(b)} — {name}: "
+                f"🔥 {cur} din")
+        if isinstance(best, int) and best > cur:
+            line += f" (best {best})"
+        lines.append(line)
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} streaks")
+    return "\n".join(lines)
 
 
 def all_notes_text(store: Store) -> str:
@@ -11821,6 +12060,12 @@ CHILD_MENU_COMMANDS = (
     ("/streak", "Apni streak dekho"),
     # (v1.1.55) /giveaway — group giveaway, owner-only start.
     ("/giveaway", "Giveaway shuru karo"),
+    # (v1.1.56) /random — random number, DM + group.
+    ("/random", "Random number nikalo"),
+    # (v1.1.56) /rank — apni rank, DM + group.
+    ("/rank", "Apni rank dekho"),
+    # (v1.1.56) /top — top 10 users, DM + group.
+    ("/top", "Top users dekho"),
 )
 
 
@@ -12614,6 +12859,36 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 return {"text": CALC_USAGE_TEXT,
                         "buttons": None, "ai": False}
             return {"text": calc_reply_text(parts[1]),
+                    "buttons": None, "ai": False}
+        if cmd == "/random":
+            # (v1.1.56) /random [hi] | [lo hi] — a random number
+            # for every bot, DM + group, like /calc. Runs before
+            # the command lookup, so a custom /random can never
+            # shadow it — see RESERVED_COMMANDS. Never a counted
+            # command and never AI — randint only (see
+            # random_in_range). Bare /random = 1–100. Different
+            # from /roll (a 1–6 dice) — this one takes a range.
+            return {"text": random_reply_text(text),
+                    "buttons": None, "ai": False}
+        if cmd == "/rank":
+            # (v1.1.56) /rank — the caller's own rank by message
+            # count, DM + group, like /whois. Runs before the
+            # command lookup — see RESERVED_COMMANDS. Never a
+            # counted command and never AI — bot-wide user_msgs,
+            # the same counts /whois shows (no per-chat user
+            # counts exist in storage, so a group rank is
+            # bot-wide too — see user_rank).
+            return {"text": rank_reply_text(bot, user_id,
+                                            name=user_name),
+                    "buttons": None, "ai": False}
+        if cmd == "/top":
+            # (v1.1.56) /top — top 10 users by message count, DM
+            # + group, like /rank. Runs before the command
+            # lookup — see RESERVED_COMMANDS. Never a counted
+            # command and never AI — bot-wide user_msgs, the
+            # same counts /whois shows. First names only; the
+            # owner also sees ids (the /whois pattern).
+            return {"text": top_reply_text(bot, requester_id=user_id),
                     "buttons": None, "ai": False}
         if cmd == "/rps":
             # v1.1.51: /rps <stone|paper|scissors> — rock-paper-
@@ -14815,6 +15090,8 @@ def panel_kb(store=None):
         # (v1.1.55) Overview of every bot's pending scheduled
         # broadcasts, with a Cancel button per entry.
         [_btn("⏰ Saare scheduled broadcasts", "panel_sched_bc")],
+        # (v1.1.56) Read-only overview of every bot's user streaks.
+        [_btn("🔥 Saare streaks", "panel_streaks")],
         # v1.1.50: read-only overview of every child bot's notes.
         [_btn("📝 Saare notes", "panel_notes")],
         # v1.1.41: read-only overview of every child bot's groups.
@@ -15712,6 +15989,12 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # same path as the per-bot broadcast screen.
         return (all_scheduled_broadcasts_text(store),
                 all_scheduled_broadcasts_kb(store))
+    if screen == "panel_streaks":
+        # (v1.1.56) Overview of every bot's live user streaks —
+        # bot name, user name, current + best streak. Back only;
+        # streaks advance in the child bots (see /streak).
+        return (all_streaks_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_notes":
         # v1.1.50: read-only overview of every child bot's saved
         # notes — bot name, note name, text. Back only; editing
@@ -19668,6 +19951,13 @@ def register_master_handlers(app: Client):
                 # its dispatch, so this button actually opens
                 # the screen).
                 nav.push("panel_sched_bc")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_streaks":
+                # (v1.1.56) "Saare streaks" — same push pattern
+                # as panel_sched_bc above (with its dispatch, so
+                # this button actually opens the screen).
+                nav.push("panel_streaks")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_notes":
