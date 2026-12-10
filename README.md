@@ -1,7 +1,56 @@
-# Bot Creater v1.1.52 🤖
+# Bot Creater v1.1.53 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.53 — Meme Bot template, child-bot /trivia, Stats "Is hafte ke blocks", per-bot Night mode, My Bots bulk On/Off (2026-12-10)
+
+Cycle 51 of the 30-min improvement loop.
+
+- **😂 Meme Bot template (45th)** — New Bot picker me 45th
+  template: fixed-reply bot, AI chat OFF — Friendship Bot
+  (v1.1.52) ki shape pe. Welcome text, `/meme` command jo 5 fixed
+  meme texts me se rotate karta hai (msg_count se — pehli meme
+  wahi hai jo welcome me likha hai), `/about`, aur keywords
+  meme / hasi / funny / hansi with short Hinglish replies. Kisi
+  aur template pe switch karne se meme_lines list clear ho
+  jati hai (baaki templates ki tarah).
+- **🧠 Child-bot /trivia** — Har bot ke liye rotating trivia:
+  `/trivia` likho, bot 6 general-knowledge Q+A pairs me se ek
+  bhejta hai — sawal aur jawab ek hi message me (msg_count se
+  rotate, jaise `/friend` / `/meme`). Koi argument nahi chahiye.
+  DM + group dono me, menu + /help me listed hai, custom /trivia
+  banane se reserved hai. Kabhi counted nahi hota (cmd_counts me
+  nahi gina jata) aur AI ko trigger nahi karta.
+- **📊 Stats — "Is hafte ke blocks" (calendar week)** — Har bot
+  ab `weekly_blocks` {week_start (Monday, IST), count} rakhta
+  hai — sirf successful `/block` pe count hota hai (router me
+  append wali jagah), naye hafte ke pehle block pe 1 se roll
+  karta hai. Stats screen, stats export aur child `/stats`
+  teeno me "Is hafte ke blocks: N" line ab isi counter se aati
+  hai — "Is hafte naye users" (v1.1.52) wali pattern pe. Purane
+  bots ke liye backfill (is hafte, count 0), export/import
+  round-trip, aur Stats reset isko reset nahi karta (weekly
+  counts wali precedent). Refused block (pehle se blocked,
+  non-owner, khud ko block) kabhi count nahi hota.
+- **🌙 Per-bot Night mode (23:00–07:00 IST)** — My Bots → bot
+  detail me naya toggle "🌙 Night mode" (default OFF): ON ho to
+  raat 11 baje se subah 7 baje tak child bot non-owner ke
+  messages ka jawab hi nahi deta — commands, keywords aur AI
+  chat, kuch nahi (silent ignore, quiet hours ki tarah — koi
+  counting, user record ya alert bhi nahi). Owner ke messages
+  raat me bhi normal kaam karte hain. Settings export me bhi
+  "Night mode: ON (23:00–07:00 IST) / OFF" line aati hai.
+- **🔀 My Bots bulk On/Off** — My Bots screen pe naye buttons
+  "🟢 Saare bots ON" aur "🔴 Saare bots OFF": ek tap me user ke
+  saare child bots ek saath start/stop hote hain (Owner Panel
+  wale "Sab bots On/Off" (v1.1.27) ki per-user copy — sirf usi
+  user ke bots badalte hain, doosre user ke kabhi nahi). Sirf
+  doosri state wale bots badalte hain, aur kitne switch hue wo
+  result message me bataya jata hai. Bot ON karne se koi naya
+  bot nahi banta, isliye max-3-bots rule kabhi nahi toot-ta.
+- **Tests:** 1633 tests, sab pass (baseline 1606 tha, +27 naye
+  tests).
 
 ## v1.1.52 — Friendship Bot template, child-bot /8ball, Stats "Is hafte naye users" (calendar week), per-bot Daily summary, child-bot /dice real animation (2026-12-10)
 

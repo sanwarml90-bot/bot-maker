@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.52"
+VERSION = "1.1.53"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -609,6 +609,19 @@ FRIENDSHIP_LINES = [
     "😄 Yaar, hasi to dosti ki pehchan hai — ek joke sunao, mood ban jayega! 🎉",
     "🌟 Dost wo sitara hai jo andhere me bhi raasta dikhata hai — tumhare dost tumhare saath hain! ✨",
     "☕ Dosti aur chai — dono jitni purani, utni hi behtareen! Ek cup chai, dost ke saath! 🙂",
+]
+# v1.1.53: Meme Bot's fixed meme list — /meme rotates through
+# MEME_LINES. MEME_LINES[0] is the same meme the welcome text
+# mentions, so the first /meme matches the greeting. NOTE: no
+# earlier template covers meme / hasi / funny (/meme is a new
+# command, and meme / hasi / funny / hansi are new keywords) —
+# this is NOT a rebuild of anything.
+MEME_LINES = [
+    "😂 Jab teacher kahe \"kal test hai\" aur tumne kuch padha hi nahi ho — wahi moment! 📚",
+    "🤣 Dost: \"Bhai, paise udhaar de\" — Main: \"Mere paas to khud ke liye bhi nahi hai!\" 💸",
+    "😄 Jab WiFi band ho jaye aur ghar wale kahein \"padhai karo\" — zindagi ka sabse bada dukh! 📶",
+    "😜 Exam me jo sawal aaye, wo to kabhi padha hi nahi — baki sab yaad tha! 📝",
+    "🙃 Mummy: \"Beta, ek kaam kar do\" — Main: \"Abhi aaya\" — 3 ghante baad bhi wahi \"abhi\"! 🏠",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1520,6 +1533,20 @@ def _normalize_bot_fields(bot: dict) -> None:
             "week_start": monday_ist_str(),
             "count": 0,
         }
+    # (v1.1.53): blocks this week — same shape as weekly_new_users
+    # (week_start is a Monday). A damaged weekly_blocks is
+    # backfilled to this week with count 0, so pre-v1.1.53 bots
+    # behave like new ones.
+    wbl = bot.get("weekly_blocks")
+    if (not isinstance(wbl, dict)
+            or not isinstance(wbl.get("week_start"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$",
+                            wbl["week_start"])
+            or not isinstance(wbl.get("count"), int)):
+        bot["weekly_blocks"] = {
+            "week_start": monday_ist_str(),
+            "count": 0,
+        }
     history = bot.get("broadcast_history")
     if not isinstance(history, list):
         bot["broadcast_history"] = []
@@ -1990,6 +2017,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["friendship_lines"] = [t for t in flines
                                    if isinstance(t, str) and t.strip()]
+    # (v1.1.53): fixed meme list for the Meme Bot template — same
+    # shape as friendship_lines above.
+    mlines = bot.get("meme_lines")
+    if not isinstance(mlines, list):
+        bot["meme_lines"] = []
+    else:
+        bot["meme_lines"] = [t for t in mlines
+                             if isinstance(t, str) and t.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
     # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
@@ -2134,6 +2169,11 @@ def _normalize_bot_fields(bot: dict) -> None:
     # sent) — so a bad stamp never blocks the first summary.
     if not isinstance(bot.get("daily_summary"), bool):
         bot["daily_summary"] = False
+    # (v1.1.53): per-bot Night mode (23:00–07:00 IST). A non-bool
+    # night_mode reads as False (OFF) — pre-v1.1.53 bots keep
+    # exactly their old behaviour (always replies).
+    if not isinstance(bot.get("night_mode"), bool):
+        bot["night_mode"] = False
     last_sum = bot.get("last_summary_date")
     if last_sum is not None and (not isinstance(last_sum, str)
                                  or not re.match(
@@ -3676,6 +3716,32 @@ TEMPLATES = {
             "friendship_lines": FRIENDSHIP_LINES,
         },
     },
+    # (v1.1.53) Meme Bot — 45th template, same fixed-reply shape
+    # as the Friendship Bot (v1.1.52): AI chat OFF, /meme rotates
+    # through the fixed MEME_LINES list by msg_count (see
+    # route_child_message), so MEME_LINES[0] is the /meme command
+    # text AND the meme the welcome mentions.
+    "meme": {
+        "label": "😂 Meme Bot",
+        "desc": "Meme aur hasi-mazaak wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 😂 Main tumhara meme bot hoon — hasna ho to /meme likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 😂 Main tumhara meme bot hoon — hasna ho to /meme likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/meme — ek funny meme\n/about — bot ke baare me\n\nKeywords: meme, hasi, funny, hansi", "buttons": []},
+                "/meme": {"text": MEME_LINES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Hasi hi sabse badi dawa hai!", "buttons": []},
+            },
+            "keywords": {
+                "meme": "😂 Meme chahiye? /meme likho — ek funny meme milega!",
+                "hasi": "😄 Hasi chahiye? /meme likho — hasi ka dose milega!",
+                "funny": "🤣 Funny meme ke liye /meme likho 🙂",
+                "hansi": "😂 Hansi aa jayegi — /meme likho, meme dekho!",
+            },
+            "meme_lines": MEME_LINES,
+        },
+    },
 }
 
 
@@ -3809,6 +3875,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # — any other template clears it, so /friend never rotates
     # on a bot that was re-templated away from Friendship Bot.
     bot["friendship_lines"] = list(patch.get("friendship_lines", []))
+    # v1.1.53: same for the Meme template's fixed meme list — any
+    # other template clears it, so /meme never rotates on a bot
+    # that was re-templated away from Meme Bot.
+    bot["meme_lines"] = list(patch.get("meme_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4598,6 +4668,9 @@ def help_text(bot: dict) -> str:
     # own (see the router), so it is listed too.
     cmds.add("/8ball")
     cmds.add("/dice")
+    # v1.1.53: /trivia is a built-in child command for every bot,
+    # so it is listed too — a rotating trivia Q+A, like /8ball.
+    cmds.add("/trivia")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -4647,6 +4720,10 @@ def stats_text(bot: dict) -> str:
         # (IST) — the same weekly_cmds the Stats screen and the
         # stats export show; summed from cmd_history.
         f"Is hafte ke commands: {weekly_cmds(bot)}\n"
+        # (v1.1.53) Blocks served this week (Mon–Sun, IST) — the
+        # same weekly_blocks_today the Stats screen and the stats
+        # export show; counted on every successful /block.
+        f"Is hafte ke blocks: {weekly_blocks_today(bot)}\n"
         f"Commands: {len(bot.get('commands', {}))}\n"
         f"AI chat: {'ON' if bot.get('ai_chat') else 'OFF'}\n"
         # (v1.1.46) Today's new users + new groups (IST) — the same
@@ -5262,6 +5339,10 @@ def build_stats_export_text(bot: dict) -> str:
         # (v1.1.45) New groups this week — same value as the Stats
         # screen (groups first seen in the last 7 days).
         f"Is hafte naye groups: {new_groups_week_total(bot)}",
+        # (v1.1.53) Blocks this week (Mon–Sun, IST) — same value
+        # as the Stats screen and the child /stats (the
+        # weekly_blocks counter, counted on /block).
+        f"Is hafte ke blocks: {weekly_blocks_today(bot)}",
         # (v1.1.42) New users this month — same value as the Stats
         # screen (the current month's monthly_new_users count).
         f"Is mahine naye users: {monthly_new_users_count(bot)}",
@@ -5377,6 +5458,9 @@ def build_settings_export_text(bot: dict) -> str:
         "",
         f"Cooldown: {cooldown_label(bot)}",
         f"Quiet hours: {quiet_hours_label(bot)}",
+        # (v1.1.53) Night mode (23:00–07:00 IST) — same line style
+        # as Quiet hours above.
+        f"Night mode: {'ON (23:00–07:00 IST)' if is_night_mode(bot) else 'OFF'}",
         "",
         "Banned words:",
     ]
@@ -5730,6 +5814,39 @@ async def set_all_child_bots(store: Store, on: bool) -> tuple:
     return changed, failed
 
 
+async def set_user_child_bots(store: Store, owner_id: int,
+                              on: bool) -> tuple:
+    """Turn ONE user's child bots ON or OFF at once (v1.1.53, My
+    Bots "Saare bots ON" / "Saare bots OFF"). Same shape as
+    set_all_child_bots, but only bots owned by `owner_id` change
+    — another user's bots are never touched. Only bots in the
+    other state change; each change reuses the per-bot start/stop
+    path, and the master bot itself is never touched. Turning bots
+    ON creates no new bot, so the max-3-bots rule can never be
+    broken by this. Returns (changed, failed). Never raises."""
+    changed = 0
+    failed = 0
+    for bot in list(store.data.get("bots", {}).values()):
+        if bot.get("owner_id") != owner_id:
+            continue
+        if bool(bot.get("on")) == bool(on):
+            continue
+        bot["on"] = bool(on)
+        store.set_bot(bot)
+        try:
+            if on:
+                ok = await start_child(bot)
+            else:
+                ok = await stop_child(bot["id"])
+        except Exception:
+            ok = False
+        if ok:
+            changed += 1
+        else:
+            failed += 1
+    return changed, failed
+
+
 # --------------------------------------------------------------------------
 # v1.1.16 — Game Bot template, weekly messages stat, per-bot
 # broadcast history, per-bot daily AI limit per user, per-bot remove
@@ -5809,6 +5926,45 @@ def record_weekly_new_user(bot: dict, now=None) -> None:
         return
     count = weekly.get("count")
     bot["weekly_new_users"] = {
+        "week_start": monday,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def weekly_blocks_today(bot: dict, now=None) -> int:
+    """Blocks this bot served THIS WEEK (IST, Monday–Sunday)
+    (v1.1.53). A stored count from another week reads as 0 — it
+    rolls forward on the next block. Same shape as
+    weekly_new_users_today. `now` may be a datetime, an epoch
+    float (the router's `now`), or None (= now, IST)."""
+    if isinstance(now, (int, float)):
+        now = datetime.fromtimestamp(now, IST)
+    weekly = bot.get("weekly_blocks")
+    if not isinstance(weekly, dict):
+        return 0
+    if weekly.get("week_start") != monday_ist_str(now):
+        return 0
+    count = weekly.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_weekly_block(bot: dict, now=None) -> None:
+    """Count one block for this week (IST) (v1.1.53): same week
+    bumps the count, a new week resets it to 1 with the new
+    Monday. Only the caller knows a block happened — it is
+    called at the exact same point as the /block append in the
+    router, so a block that was refused (already blocked, owner
+    self-block, non-owner) never counts. Pure — the caller saves
+    the bot."""
+    if isinstance(now, (int, float)):
+        now = datetime.fromtimestamp(now, IST)
+    monday = monday_ist_str(now)
+    weekly = bot.get("weekly_blocks")
+    if not isinstance(weekly, dict) or weekly.get("week_start") != monday:
+        bot["weekly_blocks"] = {"week_start": monday, "count": 1}
+        return
+    count = weekly.get("count")
+    bot["weekly_blocks"] = {
         "week_start": monday,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
@@ -6302,6 +6458,46 @@ def set_bot_quiet_hours(store: Store, bot: dict, key: str) -> tuple:
     )
 
 
+# --------------------------------------------------------------------------
+# v1.1.53 — per-bot Night mode (23:00–07:00 IST). Pure helpers (no
+# network) — same shape as the daily-summary toggle (v1.1.52):
+# a bool flag on the bot, a getter, a setter, and an "active
+# right now" check the router + child _route both use. No AI
+# keys are involved anywhere here.
+# --------------------------------------------------------------------------
+
+def is_night_mode(bot: dict) -> bool:
+    """True when Night mode is switched ON for this bot (v1.1.53).
+    A missing or non-bool value reads as False (OFF) — pre-v1.1.53
+    bots keep exactly their old behaviour (always replies)."""
+    return bot.get("night_mode") is True
+
+
+def set_night_mode(store: Store, bot: dict, on: bool) -> None:
+    """Switch Night mode ON/OFF for one bot (v1.1.53)."""
+    bot["night_mode"] = bool(on)
+    store.set_bot(bot)
+
+
+def is_night_mode_active(bot: dict, now=None) -> bool:
+    """True when Night mode is ON *and* the clock is inside the
+    night window 23:00–07:00 IST (v1.1.53). `now` may be a
+    datetime (any tz, read as IST), an epoch float (the router's
+    `now`), or None (= now, IST). The window crosses midnight:
+    hour >= 23 or hour < 7."""
+    if not is_night_mode(bot):
+        return False
+    if now is None:
+        hour = datetime.now(IST).hour
+    elif isinstance(now, datetime):
+        hour = now.astimezone(IST).hour
+    elif isinstance(now, (int, float)):
+        hour = datetime.fromtimestamp(now, IST).hour
+    else:
+        return False
+    return hour >= 23 or hour < 7
+
+
 def fill_name_placeholder(text: str, name: str = "") -> str:
     """Replace the {name} placeholder in a reply with the sender's
     first name (v1.1.26). An empty/blank name reads as "dost", so a
@@ -6706,7 +6902,9 @@ def record_bot_message(bot: dict, text: str, now=None,
         # Game Bot's rotating faces) — neither is a served
         # command, so cmd_count / cmd_counts / daily_cmds never
         # tick for them.
-        if cmd in ("/8ball", "/dice"):
+        # (v1.1.53) /trivia is the same kind of utility — a
+        # rotating Q+A, never a counted command.
+        if cmd in ("/8ball", "/dice", "/trivia"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -6892,6 +7090,11 @@ def bot_detail_stats_text(bot: dict) -> str:
         # (v1.1.45) New groups this week — groups first seen in
         # the last 7 days, same value as the stats export.
         f"Is hafte naye groups: {new_groups_week_total(bot)}\n"
+        # (v1.1.53) Blocks this week (Mon–Sun, IST) — the
+        # weekly_blocks counter, same value as the stats export
+        # and the child /stats. Only a successful /block counts
+        # (refused blocks never tick it).
+        f"Is hafte ke blocks: {weekly_blocks_today(bot)}\n"
         # (v1.1.42) New users this month — the current month's
         # count from monthly_new_users, same value as the export.
         f"Is mahine naye users: {monthly_new_users_count(bot)}\n"
@@ -8784,6 +8987,33 @@ EIGHTBALL_ANSWERS = [
     "Dobara puchho, phir bataunga 😄",
 ]
 EIGHTBALL_USAGE_TEXT = "/8ball <sawaal> likho 🙂"
+# (v1.1.53) /trivia — general-knowledge trivia for every bot.
+# (question, answer) pairs; the router rotates through them by
+# msg_count (deterministic, like /friend through
+# FRIENDSHIP_LINES), so consecutive /trivias differ. The reply
+# carries the question AND its answer in one message — no
+# argument needed, never counted, never AI.
+TRIVIA = [
+    ("Bharat ki rajdhani kaun si hai?",
+     "New Delhi 🇮🇳"),
+    ("Duniya ka sabse bada samundar kaun sa hai?",
+     "Pacific Ocean 🌊"),
+    ("Kitne rang hote hain indradhanush me?",
+     "7 rang 🌈"),
+    ("Taj Mahal kis shahar me hai?",
+     "Agra 🕌"),
+    ("Cricket me ek over me kitni gend hoti hain?",
+     "6 gend 🏏"),
+    ("Suraj kis disha se ugta hai?",
+     "Purab (East) ☀️"),
+]
+
+
+def trivia_reply_text(idx: int) -> str:
+    """The /trivia reply (v1.1.53): the idx-th Q+A pair as one
+    message — question first, answer right below it. Pure."""
+    q, a = TRIVIA[idx % len(TRIVIA)]
+    return f"🧠 Trivia: {q}\n\n✅ Jawab: {a}"
 # stone beats scissors, scissors beats paper, paper beats stone.
 _RPS_BEATS = {"stone": "scissors", "scissors": "paper",
               "paper": "stone"}
@@ -9187,7 +9417,11 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      # lets an owner-added custom /dice fire (the
                      # real-dice animation is only the last
                      # fallback — see the router).
-                     "/8ball")
+                     "/8ball",
+                     # (v1.1.53) /trivia is a built-in too, for the
+                     # same reason — a custom /trivia would silently
+                     # never fire.
+                     "/trivia")
 
 
 def validate_custom_command_name(name: str):
@@ -10665,6 +10899,8 @@ CHILD_MENU_COMMANDS = (
     ("/rps", "Stone-Paper-Scissors khelo"),
     # (v1.1.52) /8ball — magic 8-ball, DM + group.
     ("/8ball", "Sawaal puchho"),
+    # (v1.1.53) /trivia — rotating trivia Q+A, DM + group.
+    ("/trivia", "Trivia sawal-jawab"),
 )
 
 
@@ -11209,6 +11445,15 @@ def route_child_message(bot: dict, text: str, user_id: int,
     unaffected, and ai_in_groups OFF still wins."""
     text = (text or "").strip()
     commands = bot.get("commands") or {}
+    # (v1.1.53) Night mode — 23:00–07:00 IST the bot does not
+    # reply to non-owner messages at all: no command, keyword or
+    # AI handling, and text None means "send nothing". The owner
+    # still works. The child _route gates the same way before
+    # counting/recording, so this branch is the testable pure
+    # half (direct route calls).
+    if (user_id != bot.get("owner_id")
+            and is_night_mode_active(bot, now=now)):
+        return {"text": None, "buttons": None, "ai": False}
     if text.startswith("/"):
         cmd = text.split()[0].split("@")[0].lower()
         if cmd == "/help":
@@ -11313,6 +11558,17 @@ def route_child_message(bot: dict, text: str, user_id: int,
                         "buttons": None, "ai": False}
             return {"text": random.choice(EIGHTBALL_ANSWERS),
                     "buttons": None, "ai": False}
+        if cmd == "/trivia":
+            # v1.1.53: /trivia — a rotating general-knowledge
+            # question WITH its answer, for every bot, like
+            # /8ball. Runs before the command lookup, so a custom
+            # /trivia can never shadow it — see RESERVED_COMMANDS.
+            # Never a counted command (see record_bot_message)
+            # and never AI — the pair rotates by msg_count, so
+            # consecutive /trivias differ. No argument needed.
+            idx = bot.get("msg_count", 0) % len(TRIVIA)
+            return {"text": trivia_reply_text(idx),
+                    "buttons": None, "ai": False}
         if cmd == "/rps":
             # v1.1.51: /rps <stone|paper|scissors> — rock-paper-
             # scissors vs the bot, DM + group. Runs before the
@@ -11360,6 +11616,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
                     return {"text": "Ye user pehle se blocked hai 🙂",
                             "buttons": None, "ai": False}
                 blocked.append(target)
+                # (v1.1.53) A successful block counts in this
+                # week's blocks — the "Is hafte ke blocks" stat.
+                record_weekly_block(bot, now=now)
                 return {"text": f"🚫 User {target} block ho gaya.",
                         "buttons": None, "ai": False}
             if target not in blocked:
@@ -11881,6 +12140,19 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # differ). A bot with no line list falls through to
             # its /friend command text.
             lines = [ln for ln in (bot.get("friendship_lines") or [])
+                     if isinstance(ln, str) and ln.strip()]
+            if lines:
+                idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
+                return {"text": lines[idx],
+                        "buttons": None, "ai": False}
+        if cmd == "/meme":
+            # v1.1.53: Meme Bot's /meme rotates through the bot's
+            # fixed meme list (by message count — every /meme is
+            # a message, so consecutive /memes differ). A bot
+            # with no meme list falls through to its /meme
+            # command text.
+            lines = [ln for ln in (bot.get("meme_lines") or [])
                      if isinstance(ln, str) and ln.strip()]
             if lines:
                 idx = bot.get("msg_count", 0) % len(lines)
@@ -12785,6 +13057,10 @@ def mybots_kb(bots):
                   f"{'🟢' if b.get('on') else '🔴'} "
                   f"{bot_display_name(b)} (@{b.get('username')})",
                   f"bot:{b['id']}")] for b in ordered]
+    # v1.1.53: bulk On/Off — start/stop ALL of my bots at once
+    # (only this user's bots; another user's bots never change).
+    rows.append([_btn("🟢 Saare bots ON", "mybots_all_on"),
+                 _btn("🔴 Saare bots OFF", "mybots_all_off")])
     rows.append([_back_btn()])
     return InlineKeyboardMarkup(rows)
 
@@ -12876,6 +13152,10 @@ def manage_kb(bot):
         [_btn("📋 Commands menu sync karo", f"syncmenu:{bot['id']}")],
         [_btn(f"🌙 Quiet Hours: {quiet_hours_label(bot)}", f"quiet:{bot['id']}"),
          _btn("📝 Note", f"note:{bot['id']}")],
+        # v1.1.53: night mode toggle — 23:00–07:00 IST the bot
+        # ignores non-owner messages (owner still works).
+        [_btn(f"🌙 Night mode: {'ON ✅' if is_night_mode(bot) else 'OFF'}",
+              f"nightmode:{bot['id']}")],
         # v1.1.13: AI tone picker + banned-words manager.
         [_btn(f"🎭 AI Tone: {ai_tone_label(bot)}", f"aitone:{bot['id']}"),
          _btn("🚫 Banned words", f"banned:{bot['id']}")],
@@ -14824,6 +15104,13 @@ def _register_child_handlers(client: Client, bot_id: str):
                 await msg.reply_text(BOT_BLOCKED_MSG)
             except Exception:
                 pass
+            return
+        # v1.1.53: night mode — 23:00–07:00 IST the bot ignores
+        # non-owner messages entirely: no user record, no counting,
+        # no alert, no reply, no AI call. The owner still works.
+        # (The router gates the same way for direct calls.)
+        if (user.id != bot.get("owner_id")
+                and is_night_mode_active(bot)):
             return
         # v1.1.9: is this the user's FIRST message to this bot? Check
         # BEFORE the upsert below — the new-user alert only fires once.
@@ -18319,6 +18606,41 @@ def register_master_handlers(app: Client):
                 await query.message.edit_text(
                     text, reply_markup=panel_kb())
                 return
+            # -- v1.1.53: My Bots bulk On/Off -----------------------
+            if data in ("mybots_all_on", "mybots_all_off"):
+                # Only THIS user's bots change (set_user_child_bots
+                # filters by owner_id); already-in-state bots are
+                # never restarted. Same result style as the Owner
+                # Panel "Sab bots On/Off" above — and turning bots
+                # ON creates no new bot, so the max-3-bots rule
+                # can never be broken by this.
+                if not store.user_bots(user_id):
+                    await show_screen(query, store, sess)
+                    return
+                turn_on = data == "mybots_all_on"
+                changed, failed = await set_user_child_bots(
+                    store, user_id, turn_on)
+                if changed == 0 and failed == 0:
+                    text = (
+                        "🟢 **Saare bots ON**\n\nkoi bot Off nahi tha 🙂"
+                        if turn_on else
+                        "🔴 **Saare bots OFF**\n\nkoi bot On nahi tha 🙂")
+                else:
+                    verb = "On kar diye" if turn_on else "Off kar diye"
+                    text = (
+                        f"{'🟢' if turn_on else '🔴'} "
+                        f"**Saare bots {'ON' if turn_on else 'OFF'}**\n\n"
+                        f"{changed} bots {verb} ✅")
+                    if failed:
+                        text += f" ({failed} failed)"
+                log_master_event(
+                    store,
+                    f"my bots {'all on' if turn_on else 'all off'}: "
+                    f"{changed} changed, {failed} failed")
+                await query.message.edit_text(
+                    text, reply_markup=mybots_kb(
+                        store.user_bots(user_id)))
+                return
             # -- v1.1.7: per-bot AI toggle / language / rename / broadcast
             if data.startswith("aitoggle:"):
                 bot_id = data[len("aitoggle:"):]
@@ -18368,6 +18690,19 @@ def register_master_handlers(app: Client):
                         store, bot["id"],
                         "Daily summary "
                         + ("ON" if is_daily_summary(bot) else "OFF")
+                        + " kiya")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.53: per-bot night mode toggle ----------------
+            if data.startswith("nightmode:"):
+                bot_id = data[len("nightmode:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_night_mode(store, bot, not is_night_mode(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Night mode "
+                        + ("ON" if is_night_mode(bot) else "OFF")
                         + " kiya")
                 await show_screen(query, store, sess)
                 return
