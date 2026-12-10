@@ -41,7 +41,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.57"
+VERSION = "1.1.58"
 # (v1.1.57) The child bot's process start (epoch seconds) — the
 # /uptime reply reads it; a redeploy restarts the process, so the
 # uptime restarts with it. Set once at import, never mutated.
@@ -558,6 +558,25 @@ FITNESS_TIPS = [
     "🧘 Fitness tip: Subah 10 minute stretching karo — body flexible rehti hai aur dard kam hota hai! 🤸",
     "🥗 Fitness tip: Khane me hari sabzi aur daal zaroor rakho — protein se muscles bante hain! 🍲",
     "😴 Fitness tip: Roz 7–8 ghante ki neend lo — neend me hi muscles recover hote hain! 🛌",
+]
+# v1.1.58: fixed yoga poses for the Yoga Bot template —
+# /yoga rotates through these (by message count), like
+# /workout rotates through FITNESS_TIPS. YOGA_POSES[0] is
+# the same pose the welcome text mentions (Surya Namaskar),
+# so the first /yoga matches the greeting. NOTE: no earlier
+# template covers yoga / aasan as its own command (/yoga is a
+# new command, and yoga / aasan / saans are new keywords) —
+# the Fitness/Health bots only mention yoga in keywords, so
+# this is NOT a rebuild of anything.
+YOGA_POSES = [
+    "🧘 Surya Namaskar: Subah 5 baar Surya Namaskar karo — poori body stretch hoti hai, energy badhti hai aur din fresh shuru hota hai! ☀️",
+    "🧘 Vrikshasana (Tree Pose): Ek paer par khade ho kar haath upar jodo — balance aur focus dono badhte hain, pair mazboot hote hain! 🌳",
+    "🧘 Bhujangasana (Cobra Pose): Pet ke bal let kar upar utho — kamar dard kam hota hai aur reedh ki haddi flexible rehti hai! 🐍",
+    "🧘 Pranayama: Gehri saans andar-bahar, 5 minute roz — dimaag shaant rehta hai, neend achhi aati hai aur tension door hoti hai! 🌬️",
+    "🧘 Tadasana (Mountain Pose): Seedhe khade ho, haath upar khincho — posture sudharta hai aur lambaai ke liye bhi achha hai! ⛰️",
+    "🧘 Balasana (Child's Pose): Ghutno ke bal baith kar aage jhuko — kamar aur kandho ka dard kam hota hai, body relax hoti hai! 👶",
+    "🧘 Shavasana: Peeth ke bal let kar poori body dheeli chhodo, 5 minute — thakan door hoti hai aur dimaag bilkul fresh ho jata hai! 😴",
+    "🧘 Anulom-Vilom: Ek naak se saans lo, dusri se chhodo — 10 baar roz, BP control me rehta hai aur dimaag shaant rehta hai! 👃",
 ]
 # v1.1.47: fixed romantic lines for the Love Bot template —
 # /love rotates through these (by message count), like /workout
@@ -2101,6 +2120,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["meme_lines"] = [t for t in mlines
                              if isinstance(t, str) and t.strip()]
+    # (v1.1.58): fixed yoga-pose list for the Yoga Bot template —
+    # same shape as meme_lines above.
+    yposes = bot.get("yoga_poses")
+    if not isinstance(yposes, list):
+        bot["yoga_poses"] = []
+    else:
+        bot["yoga_poses"] = [t for t in yposes
+                             if isinstance(t, str) and t.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
     # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
@@ -2208,6 +2235,38 @@ def _normalize_bot_fields(bot: dict) -> None:
             if gid_int < 0 and isinstance(n, int) and n >= 0:
                 clean[str(gid_int)] = n
         bot["per_group_msgs"] = clean
+    # (v1.1.58): per-group per-user message counts —
+    # bot["per_group_user_msgs"] is {"<chat_id>": {"<user_id>":
+    # count}} for GROUP messages only (the per-group /rank +
+    # /top leaderboards). Same shape discipline as
+    # per_group_msgs above: only negative-int group keys with
+    # dict values survive, and inside only positive-int user
+    # ids with non-negative int counts; a damaged dict is reset
+    # to empty. Pre-v1.1.58 bots start empty (their old group
+    # messages stay in user_msgs only, never split per group) —
+    # and user_msgs / per_group_msgs are never touched here.
+    pgum = bot.get("per_group_user_msgs")
+    if not isinstance(pgum, dict):
+        bot["per_group_user_msgs"] = {}
+    else:
+        clean_pgum = {}
+        for gid, users in pgum.items():
+            try:
+                gid_int = int(gid)
+            except (TypeError, ValueError):
+                continue
+            if gid_int >= 0 or not isinstance(users, dict):
+                continue
+            clean_users = {}
+            for uid, n in users.items():
+                try:
+                    uid_int = int(uid)
+                except (TypeError, ValueError):
+                    continue
+                if uid_int > 0 and isinstance(n, int) and n >= 0:
+                    clean_users[str(uid_int)] = n
+            clean_pgum[str(gid_int)] = clean_users
+        bot["per_group_user_msgs"] = clean_pgum
     # (v1.1.43): per-user owner notes — bot["user_notes"] is
     # {"<user_id>": text ≤ 200 chars}, owner-only (never shown to
     # the user). A damaged dict is reset to empty (only non-empty
@@ -3866,6 +3925,32 @@ TEMPLATES = {
             },
         },
     },
+    # (v1.1.58) Yoga Bot — 48th template. Same shape as Health
+    # Bot: fixed /yoga rotating list (YOGA_POSES), /start
+    # welcome mentions /yoga, /help lists it. Keywords: yoga,
+    # aasan, saans, dhyaan, pose.
+    "yoga": {
+        "label": "🧘 Yoga Bot",
+        "desc": "Yoga poses aur saans ki tips wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🧘 Main tumhara yoga bot hoon — tan-man fit rakhne ke liye /yoga likho, aaj ka aasan milega! Pehla aasan: Surya Namaskar — subah 5 baar karo, poori body stretch hoti hai! ☀️",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🧘 Main tumhara yoga bot hoon — tan-man fit rakhne ke liye /yoga likho, aaj ka aasan milega! Pehla aasan: Surya Namaskar — subah 5 baar karo, poori body stretch hoti hai! ☀️", "buttons": []},
+                "/help": {"text": "Commands:\\n/yoga — aaj ka yoga aasan\\n/about — bot ke baare me\\n\\nKeywords: yoga, aasan, saans, dhyaan, pose", "buttons": []},
+                "/yoga": {"text": YOGA_POSES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Yoga karo, fit raho!", "buttons": []},
+            },
+            "keywords": {
+                "yoga": "🧘 Yoga karna hai? /yoga likho — aaj ka aasan milega!",
+                "aasan": "🧘 Aasan chahiye? /yoga likho!",
+                "saans": "🌬️ Saans ki exercise chahiye? /yoga likho — Pranayama milega!",
+                "dhyaan": "🧘 Dhyaan lagana hai? /yoga likho — aaj ka aasan milega!",
+                "pose": "🧘 Yoga pose chahiye? /yoga likho!",
+            },
+            "yoga_poses": YOGA_POSES,
+        },
+    },
 }
 
 
@@ -4003,6 +4088,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # other template clears it, so /meme never rotates on a bot
     # that was re-templated away from Meme Bot.
     bot["meme_lines"] = list(patch.get("meme_lines", []))
+    # v1.1.58: same for the Yoga template's fixed pose list — any
+    # other template clears it, so /yoga never rotates on a bot
+    # that was re-templated away from Yoga Bot.
+    bot["yoga_poses"] = list(patch.get("yoga_poses", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4813,6 +4902,11 @@ def help_text(bot: dict) -> str:
     # (v1.1.57) /mystats + /uptime are built-in child commands
     # for every bot, so they are listed too.
     cmds.update(["/mystats", "/uptime"])
+    # (v1.1.58) /coinflip + /ping are built-in child commands
+    # for every bot too now — /coinflip flips one coin (or N
+    # with /coinflip N), /ping answers with its processing
+    # time — so they are listed too.
+    cmds.update(["/coinflip", "/ping"])
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -5695,17 +5789,18 @@ def top_users(bot: dict, limit: int = MAX_TOP_USERS_SHOWN) -> list:
     return [(names.get(uid, uid), n) for uid, n in ranked[:limit]]
 
 
-def user_rank(bot: dict, user_id: int) -> tuple:
+def user_rank(bot: dict, user_id: int, msgs: dict = None) -> tuple:
     """One user's rank by message count (v1.1.56): (rank, count)
     in bot["user_msgs"] — the same bot-wide counts /whois and
-    top_users read (there is no per-chat user count in storage,
-    so a group rank is bot-wide too — see rank_reply_text).
+    top_users read. (v1.1.58) `msgs` overrides the counts: the
+    /rank router passes a group's per-group counts there, so a
+    group rank is per-group while a DM rank stays bot-wide.
     Rank 1 = most messages; ties share a rank (1 + the number
     of users with strictly more messages), so the order is
     deterministic. A user with no counted message reads as
     (0, 0) — never ranked. Damaged counts read as 0. Pure —
     no new stored field."""
-    msgs = bot.get("user_msgs") or {}
+    msgs = bot.get("user_msgs") if msgs is None else msgs
     if not isinstance(msgs, dict):
         return 0, 0
     mine = msgs.get(str(user_id))
@@ -5716,13 +5811,17 @@ def user_rank(bot: dict, user_id: int) -> tuple:
     return rank, mine
 
 
-def rank_reply_text(bot: dict, user_id: int, name: str = "") -> str:
+def rank_reply_text(bot: dict, user_id: int, name: str = "",
+                    msgs: dict = None) -> str:
     """The /rank reply (v1.1.56): the caller's first name, rank
     (#N) and message count — bot-wide, the same counts /whois
-    shows. No counted message yet gets the polite line. The name
+    shows. (v1.1.58) `msgs` overrides the counts: in a group
+    the router passes the per-group counts, so the rank and
+    count are for that group only; in a DM it stays bot-wide.
+    No counted message yet gets the polite line. The name
     comes from the caller when given, else bot["users"]; an
     unknown name reads as "Tum". Pure."""
-    rank, count = user_rank(bot, user_id)
+    rank, count = user_rank(bot, user_id, msgs=msgs)
     if rank == 0:
         return ("🏆 Abhi tumhari koi rank nahi hai — pehle mujhe "
                 "kuch messages bhejo 🙂")
@@ -5737,16 +5836,20 @@ def rank_reply_text(bot: dict, user_id: int, name: str = "") -> str:
     return f"🏆 {display} — Rank #{rank}\n💬 Messages: {count}"
 
 
-def top_reply_text(bot: dict, requester_id=None) -> str:
+def top_reply_text(bot: dict, requester_id=None,
+                   msgs: dict = None) -> str:
     """The /top reply (v1.1.56): the top 10 users by message
     count — the same bot-wide user_msgs top_users reads, but 10
     rows instead of the Owner Panel's 5, ties broken by name
-    (the same sort). First names only: the owner also sees ids
+    (the same sort). (v1.1.58) `msgs` overrides the counts: in
+    a group the router passes the per-group counts, so the
+    leaderboard is for that group only; in a DM it stays
+    bot-wide. First names only: the owner also sees ids
     (the /whois pattern); anyone else never sees an id — a user
     with no stored name reads as "User". Empty when nobody has
     messaged yet; over 10 users gets an "…aur N users" line.
     Pure — no new stored field."""
-    msgs = bot.get("user_msgs") or {}
+    msgs = bot.get("user_msgs") if msgs is None else msgs
     if not isinstance(msgs, dict):
         msgs = {}
     names = {}
@@ -5871,6 +5974,22 @@ def uptime_reply_text(bot: dict, now: float = None,
              f"👥 Users: {len(bot_user_ids(bot))}",
              f"👥 Groups: {len(bot_group_ids(bot))}"]
     return "\n".join(lines)
+
+
+def ping_reply_text(elapsed_ms: float = 0.0) -> str:
+    """The /ping reply (v1.1.58): \"🏓 Pong!\" plus the handler's
+    own processing time in ms — the router measures it with
+    time.monotonic from route entry to the /ping answer (the
+    same style as /uptime, which seeds its clock for tests).
+    `elapsed_ms` exists so tests can seed the value; a damaged
+    value reads as 0.0. Pure."""
+    try:
+        ms = float(elapsed_ms)
+    except (TypeError, ValueError):
+        ms = 0.0
+    if ms < 0:
+        ms = 0.0
+    return f"🏓 Pong!\n⏱️ {ms:.1f} ms"
 
 
 def record_feedback(bot: dict, user_id: int, name: str = "",
@@ -7122,6 +7241,48 @@ def record_group_chat_msg(bot: dict, chat_id: int) -> None:
     counts[key] = (n + 1) if isinstance(n, int) else 1
 
 
+def record_group_user_msg(bot: dict, chat_id: int, user_id: int) -> None:
+    """Tick one counted GROUP message for its sender (v1.1.58):
+    bot["per_group_user_msgs"] is {"<chat_id>": {"<user_id>":
+    count}} — the per-group leaderboard /rank + /top read in a
+    group (see group_user_msgs). Only negative int chat ids
+    count (real group chats) and only int user ids; anything
+    else is ignored. A damaged group entry is reset to empty.
+    Pure — the caller saves the bot."""
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        return
+    if not isinstance(user_id, int):
+        return
+    store = bot.get("per_group_user_msgs")
+    if not isinstance(store, dict):
+        store = bot["per_group_user_msgs"] = {}
+    key = str(chat_id)
+    counts = store.get(key)
+    if not isinstance(counts, dict):
+        counts = store[key] = {}
+    ukey = str(user_id)
+    n = counts.get(ukey)
+    counts[ukey] = (n + 1) if isinstance(n, int) else 1
+
+
+def group_user_msgs(bot: dict, chat_id) -> dict:
+    """One group's per-user message counts (v1.1.58): the
+    {"<user_id>": count} dict for this chat id, or {} when the
+    bot has no per-group counts yet (an old bot, or a group
+    with no counted message) — a damaged stored value reads
+    as {} too, never crashes and never wipes user_msgs. Pure."""
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        return {}
+    store = bot.get("per_group_user_msgs")
+    if not isinstance(store, dict):
+        return {}
+    counts = store.get(str(chat_id))
+    if not isinstance(counts, dict):
+        return {}
+    return {k: v for k, v in counts.items()
+            if isinstance(k, str) and isinstance(v, int) and v > 0}
+
+
 def record_bot_message(bot: dict, text: str, now=None,
                        user_id: int = None, is_group: bool = False,
                        chat_id: int = None) -> None:
@@ -7166,6 +7327,10 @@ def record_bot_message(bot: dict, text: str, now=None,
     for its chat id (chat_id param) — the "Sabse active group"
     stat. Same point, so quiet-hours / banned-word / blocked /
     private-mode group messages never count.
+    (v1.1.58) A GROUP message also ticks
+    bot["per_group_user_msgs"] for its chat id + sender
+    (user_id param) — the per-group /rank + /top
+    leaderboards. Same point, same exclusions.
     Pure counter — the caller saves the bot."""
     bot["msg_count"] = bot.get("msg_count", 0) + 1
     if is_group:
@@ -7174,6 +7339,10 @@ def record_bot_message(bot: dict, text: str, now=None,
         # chat id is known (a real group chat id).
         if chat_id is not None:
             record_group_chat_msg(bot, chat_id)
+            # (v1.1.58) Per-group per-user counts, same point —
+            # only when the sender is known too.
+            if user_id is not None:
+                record_group_user_msg(bot, chat_id, user_id)
     else:
         bot["dm_msgs"] = dm_msgs_total(bot) + 1
     record_daily_msg(bot, now=now)
@@ -7233,11 +7402,14 @@ def record_bot_message(bot: dict, text: str, now=None,
         # utility — a message, never a counted command.
         # (v1.1.57) /mystats + /uptime are the same kind of
         # utility — a message, never a counted command.
+        # (v1.1.58) /coinflip + /ping are the same kind of
+        # utility — a message, never a counted command.
         if cmd in ("/8ball", "/dice", "/trivia",
                    "/slots", "/couple", "/whois", "/calc",
                    "/giveaway", "/draw", "/streak", "/suggest",
                    "/random", "/rank", "/top",
-                   "/mystats", "/uptime"):
+                   "/mystats", "/uptime",
+                   "/coinflip", "/ping"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -10141,6 +10313,48 @@ def dice_roll_text(n: int, rng=None) -> str:
             + f"\nTotal: {sum(rolls)}")
 
 
+COINFLIP_USAGE_TEXT = (
+    "🪙 Coin flip karne ke liye /coinflip likho 🙂\n"
+    "Ek saath kai flip ke liye: /coinflip 2 se /coinflip 5 tak")
+
+
+def parse_coinflip_args(text: str) -> tuple:
+    """Parse \"/coinflip [N]\" (v1.1.58): (True, N) when the text
+    is a bare /coinflip (N = 1) or N is an int 1–5; (False, 0)
+    for a bad arg — the caller answers with the usage hint
+    then, never an error (see the router). Pure."""
+    parts = (text or "").strip().split()
+    if len(parts) == 1:
+        return True, 1
+    if len(parts) > 2:
+        return False, 0
+    try:
+        n = int(parts[1])
+    except ValueError:
+        return False, 0
+    if n < 1 or n > 5:
+        return False, 0
+    return True, n
+
+
+def coinflip_reply_text(n: int, rng=None) -> str:
+    """The \"/coinflip [N]\" reply (v1.1.58): one flip reads like
+    /coin (\"🪙 Heads aaya!\"), several list each flip plus the
+    Heads/Tails tally. A damaged n reads as 1. Pure."""
+    if not isinstance(n, int) or n < 1:
+        n = 1
+    if n > 5:
+        n = 5
+    r = rng or random
+    flips = [r.choice(["Heads", "Tails"]) for _ in range(n)]
+    if n == 1:
+        return f"🪙 {flips[0]} aaya!"
+    heads = flips.count("Heads")
+    return ("🪙 Coin flip (" + str(n) + " baar):\n"
+            + ", ".join(flips)
+            + f"\nHeads: {heads} • Tails: {n - heads}")
+
+
 def parse_block_target(text: str, reply_to_user_id=None,
                        resolved_username_id=None) -> tuple:
     """Parse a /block or /unblock target (v1.1.51): reply to a
@@ -10998,6 +11212,73 @@ def all_streaks_text(store: Store) -> str:
         lines.append(line)
     if len(rows) > 30:
         lines.append(f"\n…aur {len(rows) - 30} streaks")
+    return "\n".join(lines)
+
+
+def all_afk_users(store: Store) -> list:
+    """Every child bot's users currently AFK (v1.1.58):
+    [(bot, user_id, entry)] sorted by AFK start newest first,
+    then bot display name, then user name — the shared source
+    for the overview text, so the text can never disagree with
+    itself. Reads the live in-memory _AFK store (see set_afk):
+    AFK state never lands in data.json, so a restart clears
+    it and this overview is empty until someone goes AFK
+    again. Entries without a parseable "since" sort last
+    (oldest); a damaged entry is skipped. Pure — no new
+    stored field."""
+    rows = []
+    for b in store.data.get("bots", {}).values():
+        if not isinstance(b, dict):
+            continue
+        entries = _AFK.get(b.get("id")) or {}
+        if not isinstance(entries, dict):
+            continue
+        for uid, entry in entries.items():
+            if not isinstance(uid, int) or not isinstance(entry, dict):
+                continue
+            rows.append((b, uid, entry))
+    rows.sort(key=lambda bue: (
+        -(bue[2].get("since").timestamp()
+          if isinstance(bue[2].get("since"), datetime) else 0),
+        bot_display_name(bue[0]),
+        (bue[2].get("name") or "").strip()))
+    return rows
+
+
+def all_afk_text(store: Store, now=None) -> str:
+    """Owner Panel all-AFK overview (v1.1.58): every child bot's
+    currently-AFK users — bot display name, user first name,
+    AFK reason when set, and how long they have been away
+    (afk_duration_text). Capped at 30 rows with an "…aur N AFK
+    users" line, same cap pattern as all_streaks_text
+    (v1.1.56). In-memory state only (see all_afk_users) — no
+    network calls, no editing from this screen (AFK clears
+    when the user messages again, see /afk). Empty when nobody
+    is AFK anywhere. `now` exists so tests can seed the clock.
+    Pure."""
+    rows = all_afk_users(store)
+    lines = [f"😴 **Saare AFK users**\n",
+             f"Total AFK users: {len(rows)}\n"]
+    if not rows:
+        lines.append("Abhi koi AFK nahi hai 🙂")
+        return "\n".join(lines)
+    current = _as_utc_dt(now)
+    for b, uid, entry in rows[:30]:
+        name = (entry.get("name") or "").strip() or "User"
+        reason = (entry.get("reason") or "").strip()
+        since = entry.get("since")
+        dur = ""
+        if isinstance(since, datetime):
+            dur = afk_duration_text(
+                (current - since).total_seconds())
+        line = f"• {bot_display_name(b)} — {name}"
+        if reason:
+            line += f": {reason}"
+        if dur:
+            line += f" ({dur} se)"
+        lines.append(line)
+    if len(rows) > 30:
+        lines.append(f"\n…aur {len(rows) - 30} AFK users")
     return "\n".join(lines)
 
 
@@ -12223,6 +12504,10 @@ CHILD_MENU_COMMANDS = (
     ("/mystats", "Apni stats dekho"),
     # (v1.1.57) /uptime — bot uptime + version, DM + group.
     ("/uptime", "Bot kitne time se on hai"),
+    # (v1.1.58) /coinflip — coin flip (N baar bhi), DM + group.
+    ("/coinflip", "Coin flip karo"),
+    # (v1.1.58) /ping — pong + processing time, DM + group.
+    ("/ping", "Ping karo"),
 )
 
 
@@ -12770,6 +13055,15 @@ def route_child_message(bot: dict, text: str, user_id: int,
     (messages, streak, first seen — only fields that exist),
     and /uptime shows uptime + VERSION + user/group counts —
     both DM + group, never counted, like /rank and /top.
+    (v1.1.58) /yoga rotates through the Yoga Bot's fixed pose
+    list the same way /workout rotates (a bot without a pose
+    list falls through to its /yoga command text); /rank and
+    /top read the per-group counts in a group (bot-wide in a
+    DM — see group_user_msgs); /coinflip flips one coin, or N
+    with /coinflip N (1–5), and /ping answers "🏓 Pong!" with
+    the handler's processing time — both are fallbacks after
+    the command lookup (like /dice N), so a template/custom
+    /coinflip or /ping still wins, and both are never counted.
     /start carries "start": True so the handler can add the
     About/Help/Feedback quick buttons in a private chat.
     (v1.1.19) ai_mention_only: in a group, AI chat replies only
@@ -12777,6 +13071,10 @@ def route_child_message(bot: dict, text: str, user_id: int,
     to one of the bot's own messages (the handler passes
     is_reply_to_bot); keywords/commands still work, DM AI is
     unaffected, and ai_in_groups OFF still wins."""
+    # (v1.1.58) /ping measures the handler's own processing
+    # time: the clock starts here, at route entry, and the
+    # /ping branch reads it (see ping_reply_text).
+    _route_t0 = time.monotonic()
     text = (text or "").strip()
     commands = bot.get("commands") or {}
     # (v1.1.53) Night mode — 23:00–07:00 IST the bot does not
@@ -13042,11 +13340,15 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # count, DM + group, like /whois. Runs before the
             # command lookup — see RESERVED_COMMANDS. Never a
             # counted command and never AI — bot-wide user_msgs,
-            # the same counts /whois shows (no per-chat user
-            # counts exist in storage, so a group rank is
-            # bot-wide too — see user_rank).
+            # the same counts /whois shows. (v1.1.58) In a group
+            # the rank is per-group now (group_user_msgs); in a
+            # DM it stays bot-wide.
+            msgs = None
+            if is_group and chat_id is not None:
+                msgs = group_user_msgs(bot, chat_id)
             return {"text": rank_reply_text(bot, user_id,
-                                            name=user_name),
+                                            name=user_name,
+                                            msgs=msgs),
                     "buttons": None, "ai": False}
         if cmd == "/top":
             # (v1.1.56) /top — top 10 users by message count, DM
@@ -13055,7 +13357,13 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # command and never AI — bot-wide user_msgs, the
             # same counts /whois shows. First names only; the
             # owner also sees ids (the /whois pattern).
-            return {"text": top_reply_text(bot, requester_id=user_id),
+            # (v1.1.58) In a group the leaderboard is per-group
+            # now (group_user_msgs); in a DM it stays bot-wide.
+            msgs = None
+            if is_group and chat_id is not None:
+                msgs = group_user_msgs(bot, chat_id)
+            return {"text": top_reply_text(bot, requester_id=user_id,
+                                           msgs=msgs),
                     "buttons": None, "ai": False}
         if cmd == "/mystats":
             # (v1.1.57) /mystats — the caller's personal stats
@@ -13396,6 +13704,19 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/yoga":
+            # v1.1.58: Yoga Bot's /yoga rotates through the bot's
+            # fixed yoga-pose list (by message count — every /yoga
+            # is a message, so consecutive /yogas differ). A bot
+            # with no pose list falls through to its /yoga
+            # command text.
+            poses = [p for p in (bot.get("yoga_poses") or [])
+                     if isinstance(p, str) and p.strip()]
+            if poses:
+                idx = bot.get("msg_count", 0) % len(poses)
+                record_command_use(bot, cmd)
+                return {"text": poses[idx],
+                        "buttons": None, "ai": False}
         if cmd == "/birthday":
             # v1.1.27: Birthday Bot's /birthday rotates through the
             # bot's fixed wish list (by message count — every
@@ -13722,6 +14043,37 @@ def route_child_message(bot: dict, text: str, user_id: int,
                         "buttons": None, "ai": False}
             return {"text": None, "buttons": None, "ai": False,
                     "dice": True}
+        if cmd == "/coinflip":
+            # (v1.1.58) Same pattern as /dice N above: a bot
+            # with no /coinflip command text and no custom
+            # /coinflip gets a real coin flip (or N flips with
+            # /coinflip N, N = 1–5) instead of "Ye command nahi
+            # hai" — the template/custom /coinflip still wins
+            # (both return above), and /coinflip is NOT
+            # reserved, for the same reason /dice stays
+            # unreserved. A bad arg ("/coinflip 0", "/coinflip
+            # 9", "/coinflip abc") gets the short usage hint,
+            # never an error. DM + group, AI OFF, never counted
+            # (see record_bot_message).
+            ok, n = parse_coinflip_args(text)
+            if not ok:
+                return {"text": COINFLIP_USAGE_TEXT,
+                        "buttons": None, "ai": False}
+            return {"text": coinflip_reply_text(n),
+                    "buttons": None, "ai": False}
+        if cmd == "/ping":
+            # (v1.1.58) Same pattern as /coinflip above: a bot
+            # with no /ping command text and no custom /ping
+            # gets "🏓 Pong!" plus the handler's processing time
+            # (measured from route entry — see _route_t0) instead
+            # of "Ye command nahi hai" — the template/custom
+            # /ping still wins (both return above), and /ping is
+            # NOT reserved, for the same reason /dice stays
+            # unreserved. DM + group, AI OFF, never counted
+            # (see record_bot_message).
+            elapsed = (time.monotonic() - _route_t0) * 1000.0
+            return {"text": ping_reply_text(elapsed),
+                    "buttons": None, "ai": False}
         return {"text": "Ye command nahi hai 🙂 /help likho",
                 "buttons": None, "ai": False}
     # v1.1.12: quiet hours — AI chat AND keyword replies are ignored
@@ -15308,6 +15660,8 @@ def panel_kb(store=None):
         [_btn("⏰ Saare scheduled broadcasts", "panel_sched_bc")],
         # (v1.1.56) Read-only overview of every bot's user streaks.
         [_btn("🔥 Saare streaks", "panel_streaks")],
+        # (v1.1.58) Read-only overview of every bot's AFK users.
+        [_btn("😴 Saare AFK users", "panel_afk")],
         # v1.1.50: read-only overview of every child bot's notes.
         [_btn("📝 Saare notes", "panel_notes")],
         # v1.1.41: read-only overview of every child bot's groups.
@@ -16210,6 +16564,14 @@ def screen_for(store: Store, nav: NavStack, user_id: int):
         # bot name, user name, current + best streak. Back only;
         # streaks advance in the child bots (see /streak).
         return (all_streaks_text(store),
+                InlineKeyboardMarkup([[_back_btn()]]))
+    if screen == "panel_afk":
+        # (v1.1.58) Overview of every bot's currently-AFK users
+        # — bot name, user name, AFK reason + how long away.
+        # Back only; AFK clears when the user messages again
+        # (see /afk) — the state is in-memory, so a restart
+        # clears it too.
+        return (all_afk_text(store),
                 InlineKeyboardMarkup([[_back_btn()]]))
     if screen == "panel_notes":
         # v1.1.50: read-only overview of every child bot's saved
@@ -20174,6 +20536,13 @@ def register_master_handlers(app: Client):
                 # as panel_sched_bc above (with its dispatch, so
                 # this button actually opens the screen).
                 nav.push("panel_streaks")
+                await show_screen(query, store, sess)
+                return
+            if data == "panel_afk":
+                # (v1.1.58) "Saare AFK users" — same push pattern
+                # as panel_streaks above (with its dispatch, so
+                # this button actually opens the screen).
+                nav.push("panel_afk")
                 await show_screen(query, store, sess)
                 return
             if data == "panel_notes":

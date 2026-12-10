@@ -1,7 +1,52 @@
-# Bot Creater v1.1.57 🤖
+# Bot Creater v1.1.58 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.58 — Child-bot /coinflip, Yoga Bot template, per-group /rank + /top, /ping, Owner Panel "Saare AFK users" (2026-12-10)
+
+Cycle 57 of the 30-min improvement loop.
+
+- **🪙 Child-bot /coinflip** — `/coinflip` likho to ek coin flip
+  ("🪙 Heads aaya!"); `/coinflip 3` likho to 3 flip ek saath, har
+  result + Heads/Tails tally ke saath (`/coinflip 1`–`/coinflip 5`
+  tak). Galat arg ("/coinflip 0", "/coinflip 9", "/coinflip abc")
+  pe chhota usage hint milta hai — kabhi error nahi. /dice N wale
+  pattern par: template /coinflip command text aur custom /coinflip
+  ab bhi pehle jeet te hain (reserved nahi hai). /help + menu me
+  listed hai, kabhi counted nahi hota.
+- **🧘 Yoga Bot template (48th)** — New Bot picker me 48th
+  template: Hinglish welcome, /yoga (8 yoga aasan — Surya
+  Namaskar, Vrikshasana, Bhujangasana, Pranayama, Tadasana,
+  Balasana, Shavasana, Anulom-Vilom — har ek ke saath ek line ka
+  fayda, msg count se rotate hota hai), /about aur /help.
+  Keywords: yoga, aasan, saans, dhyaan, pose. Dusre template pe
+  switch karne se pose list clear ho jati hai, baaki rotating
+  templates ki tarah.
+- **🏆 Per-group /rank + /top leaderboards** — Cycle 55 me flag
+  hua future work: /rank aur /top ab group me usi group ke counts
+  se jawab dete hain, DM me pehle jaise bot-wide. Naya field
+  `per_group_user_msgs` (`{"<chat_id>": {"<user_id>": count}}`)
+  har counted group message ke saath tick hota hai — wahi point
+  jahan `per_group_msgs` tick hota hai, isliye quiet-hours /
+  banned-word / blocked messages kabhi count nahi hote.
+  Purane bots (jinme ye field nahi hai) bina crash ke chalte hain
+  — group board khaali dikhta hai, DM board pehle jaisa. `user_msgs`
+  aur `per_group_msgs` ka shape bilkul nahi badla.
+- **🏓 Child-bot /ping** — `/ping` likho: "🏓 Pong!" + handler
+  ki apni processing time ms me (route entry se `time.monotonic`
+  se measure, /uptime wale style me). Template /ping command text
+  aur custom /ping ab bhi pehle jeet te hain (reserved nahi hai).
+  DM + group. /help + menu me listed hai, kabhi counted nahi hota.
+- **😴 Owner Panel "Saare AFK users"** — Owner Panel me naya
+  read-only overview: saare child bots ke abhi-AFK users — bot
+  naam + user first name + AFK reason (jab set ho) + kitne time se
+  AFK hai, newest-first, 30 rows cap + "…aur N AFK users". "Saare
+  streaks" wale pattern par (button + screen + callback). AFK state
+  sirf memory me rehta hai (v1.1.46), isliye restart ke baad list
+  khaali hoti hai jab tak koi dobara AFK na ho.
+- **Tests:** 1755 tests, sab pass (baseline 1733 tha, +22 naye
+  tests).
 
 ## v1.1.57 — Child-bot /quote + /fact fallbacks, /dice N, /mystats, /uptime (2026-12-10)
 
