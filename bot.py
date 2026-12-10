@@ -40,7 +40,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.51"
+VERSION = "1.1.52"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -596,6 +596,19 @@ ANIME_LINES = [
     "😂 Comedy chahiye? One Punch Man — Saitama ek mukke me sab khatam! 💪",
     "🌸 Emotional story? Your Name (Kimi no Na wa) — aankhon me aansu aa jayenge! 💧",
     "🗡️ Lambi series chahiye? Naruto — 720 episodes ka safar, ninja ki kahani! 🍥",
+]
+# v1.1.52: Friendship Bot's fixed line list — /friend rotates
+# through FRIENDSHIP_LINES. FRIENDSHIP_LINES[0] is the same line
+# the welcome text mentions, so the first /friend matches the
+# greeting. NOTE: no earlier template covers friendship / dosti /
+# yaar (/friend is a new command, and dosti / friend / yaar / dost
+# are new keywords) — this is NOT a rebuild of anything.
+FRIENDSHIP_LINES = [
+    "🤝 Dosti wo daulat hai jo kabhi kam nahi hoti — dost ho to har raasta aasan lagta hai! 🙂",
+    "💛 Sachha dost wahi jo mushkil me saath khada ho — baaki sab to bheed hai! 🤗",
+    "😄 Yaar, hasi to dosti ki pehchan hai — ek joke sunao, mood ban jayega! 🎉",
+    "🌟 Dost wo sitara hai jo andhere me bhi raasta dikhata hai — tumhare dost tumhare saath hain! ✨",
+    "☕ Dosti aur chai — dono jitni purani, utni hi behtareen! Ek cup chai, dost ke saath! 🙂",
 ]
 DEFAULT_ABOUT_TEXT = "Ye bot Bot Creater se bana hai 🤖"
 # v1.1.8: per-user AI-chat cooldown (seconds). 0 = Off.
@@ -1405,6 +1418,12 @@ def _normalize_bot_fields(bot: dict) -> None:
     # is reset to 0, so pre-v1.1.18 bots behave like new ones.
     if not isinstance(bot.get("prev_day_msgs"), int):
         bot["prev_day_msgs"] = 0
+    # (v1.1.52): AI replies yesterday — same shape as prev_day_msgs,
+    # stamped when daily_ai_replies rolls over (see
+    # record_daily_ai_reply); a damaged value is reset to 0, so
+    # pre-v1.1.52 bots behave like new ones.
+    if not isinstance(bot.get("prev_day_ai_replies"), int):
+        bot["prev_day_ai_replies"] = 0
     # (v1.1.14): custom /rules text, group welcome (toggle + text),
     # new-users-today and the fixed joke list. A damaged
     # daily_new_users (same shape as daily_msgs) is backfilled to
@@ -1484,6 +1503,20 @@ def _normalize_bot_fields(bot: dict) -> None:
                             weekly["week_start"])
             or not isinstance(weekly.get("count"), int)):
         bot["weekly_msgs"] = {
+            "week_start": monday_ist_str(),
+            "count": 0,
+        }
+    # (v1.1.52): new users this week — same shape as weekly_msgs
+    # (week_start is a Monday). A damaged weekly_new_users is
+    # backfilled to this week with count 0, so pre-v1.1.52 bots
+    # behave like new ones.
+    wnu = bot.get("weekly_new_users")
+    if (not isinstance(wnu, dict)
+            or not isinstance(wnu.get("week_start"), str)
+            or not re.match(r"^\d{4}-\d{2}-\d{2}$",
+                            wnu["week_start"])
+            or not isinstance(wnu.get("count"), int)):
+        bot["weekly_new_users"] = {
             "week_start": monday_ist_str(),
             "count": 0,
         }
@@ -1949,6 +1982,14 @@ def _normalize_bot_fields(bot: dict) -> None:
     else:
         bot["anime_lines"] = [t for t in atips
                               if isinstance(t, str) and t.strip()]
+    # (v1.1.52): fixed friendship-line list for the Friendship Bot
+    # template — same shape as anime_lines above.
+    flines = bot.get("friendship_lines")
+    if not isinstance(flines, list):
+        bot["friendship_lines"] = []
+    else:
+        bot["friendship_lines"] = [t for t in flines
+                                   if isinstance(t, str) and t.strip()]
     # (v1.1.45): group first-seen dates — bot["group_first_seen"]
     # is {"<group_id>": "YYYY-MM-DD"} for GROUP chats only (the
     # "Is hafte naye groups" stat). Keys are strings (JSON-safe,
@@ -2086,6 +2127,18 @@ def _normalize_bot_fields(bot: dict) -> None:
                              or not re.match(r"^\d{4}-\d{2}-\d{2}$",
                                             last)):
         bot["daily_report_last_sent"] = None
+    # (v1.1.52): per-bot daily 09:00 summary to the owner ("Daily
+    # summary"). A non-bool daily_summary reads as False (OFF) —
+    # pre-v1.1.52 bots keep exactly their old behaviour (no daily
+    # DM). A damaged last_summary_date reads as None (never
+    # sent) — so a bad stamp never blocks the first summary.
+    if not isinstance(bot.get("daily_summary"), bool):
+        bot["daily_summary"] = False
+    last_sum = bot.get("last_summary_date")
+    if last_sum is not None and (not isinstance(last_sum, str)
+                                 or not re.match(
+                                     r"^\d{4}-\d{2}-\d{2}$", last_sum)):
+        bot["last_summary_date"] = None
     # (v1.1.39): per-bot AI short-replies toggle. A non-bool
     # ai_short reads as False (OFF) — pre-v1.1.39 bots keep their
     # existing reply length, exactly as before.
@@ -3602,6 +3655,27 @@ TEMPLATES = {
             },
         },
     },
+    "friendship": {
+        "label": "🎉 Friendship Bot",
+        "desc": "Dosti, yaari aur friendship lines wala bot",
+        "patch": {
+            "ai_chat": False,
+            "welcome": "Namaste dost! 🎉 Main tumhara friendship bot hoon — dosti ki baat ho to /friend likho!",
+            "commands": {
+                "/start": {"text": "Namaste dost! 🎉 Main tumhara friendship bot hoon — dosti ki baat ho to /friend likho!", "buttons": []},
+                "/help": {"text": "Commands:\n/friend — dosti ki line\n/about — bot ke baare me\n\nKeywords: dosti, friend, yaar, dost", "buttons": []},
+                "/friend": {"text": FRIENDSHIP_LINES[0], "buttons": []},
+                "/about": {"text": "Ye bot Bot Creater se bana hai 🤖 Dosti hi sabse badi daulat hai!", "buttons": []},
+            },
+            "keywords": {
+                "dosti": "🤝 Dosti ki baat hai? /friend likho — ek pyaari si line milegi!",
+                "friend": "💛 Friend! /friend likho — dosti ki line suno 🙂",
+                "yaar": "😄 Yaar! Dosti ki line chahiye to /friend likho 🎉",
+                "dost": "🤗 Dost! /friend likho — aaj ki friendship line dekho 🙂",
+            },
+            "friendship_lines": FRIENDSHIP_LINES,
+        },
+    },
 }
 
 
@@ -3731,6 +3805,10 @@ def apply_template(bot: dict, key: str) -> bool:
     # any other template clears it, so /anime never rotates on a
     # bot that was re-templated away from Anime Bot.
     bot["anime_lines"] = list(patch.get("anime_lines", []))
+    # v1.1.52: same for the Friendship template's fixed line list
+    # — any other template clears it, so /friend never rotates
+    # on a bot that was re-templated away from Friendship Bot.
+    bot["friendship_lines"] = list(patch.get("friendship_lines", []))
     bot["commands"].setdefault("/start", {"text": bot["welcome"], "buttons": []})
     return True
 
@@ -4514,6 +4592,12 @@ def help_text(bot: dict) -> str:
     # it is listed too. /block + /unblock are owner-only and stay
     # out of the public list (no owner section in /help).
     cmds.add("/rps")
+    # v1.1.52: /8ball is a built-in child command for every bot,
+    # so it is listed too. /dice sends a real dice animation
+    # when the bot has no dice list and no /dice command of its
+    # own (see the router), so it is listed too.
+    cmds.add("/8ball")
+    cmds.add("/dice")
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -5011,6 +5095,24 @@ def new_users_week_total(bot: dict) -> int:
     return sum(n for n in hist.values() if isinstance(n, int))
 
 
+def new_users_yesterday(bot: dict, now=None) -> int:
+    """New users this bot saw YESTERDAY (IST) (v1.1.52): the
+    count stored in bot["new_users_history"] for yesterday's
+    date — the same first-sighting history the week total sums.
+    A bot with no history for yesterday reads as 0. Pure."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    yesterday = (now.astimezone(IST) - timedelta(days=1)) \
+        .strftime("%Y-%m-%d")
+    hist = bot.get("new_users_history") or {}
+    if not isinstance(hist, dict):
+        return 0
+    n = hist.get(yesterday)
+    return n if isinstance(n, int) else 0
+
+
 def record_group_first_seen(bot: dict, chat_id: int, now=None) -> None:
     """Stamp the FIRST sighting of a group chat (v1.1.45) in
     bot["group_first_seen"]: {"<group_id>": "YYYY-MM-DD"} (IST
@@ -5153,9 +5255,10 @@ def build_stats_export_text(bot: dict) -> str:
         # "Is hafte naye users/groups" week lines below.
         f"Aaj ke naye users: {daily_new_users_today(bot)}",
         f"Aaj ke naye groups: {new_groups_today(bot)}",
-        # (v1.1.31) New users this week — same value as the Stats
-        # screen (sum of the stored 7 days).
-        f"Is hafte naye users: {new_users_week_total(bot)}",
+        # (v1.1.52) New users this week (Mon–Sun, IST) — same
+        # value as the Stats screen (the weekly_new_users
+        # counter, replacing the v1.1.31 rolling-7-day sum).
+        f"Is hafte naye users: {weekly_new_users_today(bot)}",
         # (v1.1.45) New groups this week — same value as the Stats
         # screen (groups first seen in the last 7 days).
         f"Is hafte naye groups: {new_groups_week_total(bot)}",
@@ -5671,6 +5774,41 @@ def record_weekly_msg(bot: dict, now=None) -> None:
         return
     count = weekly.get("count")
     bot["weekly_msgs"] = {
+        "week_start": monday,
+        "count": (count if isinstance(count, int) else 0) + 1,
+    }
+
+
+def weekly_new_users_today(bot: dict, now=None) -> int:
+    """New users this bot saw THIS WEEK (IST, Monday–Sunday)
+    (v1.1.52). A stored count from another week reads as 0 — it
+    rolls forward on the next first sighting. Same shape as
+    weekly_msgs_count."""
+    weekly = bot.get("weekly_new_users")
+    if not isinstance(weekly, dict):
+        return 0
+    if weekly.get("week_start") != monday_ist_str(now):
+        return 0
+    count = weekly.get("count")
+    return count if isinstance(count, int) else 0
+
+
+def record_weekly_new_user(bot: dict, now=None) -> None:
+    """Count one FIRST sighting of a user for this week (IST)
+    (v1.1.52): same week bumps the count, a new week resets it
+    to 1 with the new Monday. Only the caller knows it is a
+    first sighting — it is called at the exact same point as
+    record_daily_new_user in the child _route, so quiet-hours /
+    banned-word / blocked / private-mode first messages never
+    count (they return before the caller reaches here). Pure —
+    the caller saves the bot."""
+    monday = monday_ist_str(now)
+    weekly = bot.get("weekly_new_users")
+    if not isinstance(weekly, dict) or weekly.get("week_start") != monday:
+        bot["weekly_new_users"] = {"week_start": monday, "count": 1}
+        return
+    count = weekly.get("count")
+    bot["weekly_new_users"] = {
         "week_start": monday,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
@@ -6562,6 +6700,14 @@ def record_bot_message(bot: dict, text: str, now=None,
         # cycle-38 log gap: /stats used to count).
         if cmd in ("/stats", "/report"):
             return
+        # (v1.1.52) /8ball + /dice are the same kind of utility —
+        # a message, never a counted command. /8ball is one random
+        # fixed answer; /dice is a real dice animation (or the
+        # Game Bot's rotating faces) — neither is a served
+        # command, so cmd_count / cmd_counts / daily_cmds never
+        # tick for them.
+        if cmd in ("/8ball", "/dice"):
+            return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
         if isinstance(counts, dict):
@@ -6737,8 +6883,12 @@ def bot_detail_stats_text(bot: dict) -> str:
         # stored months (this + last) when they fall in this year.
         f"Is saal: {yearly_msgs_count(bot)} msgs\n"
         f"Aaj naye users: {daily_new_users_today(bot)}\n"
-        # (v1.1.31) New users this week — sum of the stored 7 days.
-        f"Is hafte naye users: {new_users_week_total(bot)}\n"
+        # (v1.1.52) New users this week (Mon–Sun, IST) — the
+        # weekly_new_users counter, same value as the stats
+        # export. It replaces the v1.1.31 rolling-7-day sum here:
+        # "Is hafte" elsewhere (weekly_msgs) is the calendar
+        # week too, so the line can never disagree with it.
+        f"Is hafte naye users: {weekly_new_users_today(bot)}\n"
         # (v1.1.45) New groups this week — groups first seen in
         # the last 7 days, same value as the stats export.
         f"Is hafte naye groups: {new_groups_week_total(bot)}\n"
@@ -8402,6 +8552,124 @@ async def run_daily_report_tick(store: Store, now=None) -> int:
 
 
 # --------------------------------------------------------------------------
+# v1.1.52 — per-bot daily summary to the owner ("Daily summary"):
+# one DM a day at 09:00 IST from the child bot itself, with
+# YESTERDAY's numbers. Mirrors the v1.1.41 daily report (21:00)
+# — same shape, same retry/stamp rules, different hour + fields.
+# No AI call anywhere here — only stored stats.
+# --------------------------------------------------------------------------
+
+# The daily summary goes out at 09:00 IST (the first 60s-loop tick
+# at or after 09:00 sends it).
+DAILY_SUMMARY_HOUR = 9
+
+
+def is_daily_summary(bot: dict) -> bool:
+    """True when this bot's daily 09:00 summary to its owner is ON
+    (v1.1.52). Default OFF — a missing / non-bool value reads as
+    OFF, so pre-v1.1.52 bots never start DMing their owner."""
+    return bot.get("daily_summary") is True
+
+
+def set_daily_summary(store: Store, bot: dict, on: bool) -> None:
+    """Turn the daily owner summary ON/OFF (v1.1.52). Only the flag
+    changes — the last-sent stamp is untouched, so turning it back
+    ON after 09:00 the same day still sends that day's summary."""
+    bot["daily_summary"] = bool(on)
+    store.set_bot(bot)
+
+
+def daily_summary_text(bot: dict, now=None) -> str:
+    """The daily summary DM body (v1.1.52): yesterday's message
+    count (prev_day_msgs), yesterday's new users (the
+    new_users_history entry for yesterday), yesterday's AI
+    replies (prev_day_ai_replies), and the top command — the same
+    counting points as the Stats screen, so the summary can never
+    disagree with Stats. "Top command: —" when no command has
+    been counted yet."""
+    top = top_commands(bot, limit=1)
+    top_line = (f"{top[0][0]} ({top[0][1]})" if top else "—")
+    return (
+        f"📬 Kal ki summary — {bot.get('name')}\n"
+        f"Kal messages: {daily_msgs_yesterday(bot)}\n"
+        f"Kal naye users: {new_users_yesterday(bot, now=now)}\n"
+        f"Kal AI replies: {daily_ai_replies_yesterday(bot)}\n"
+        f"Top command: {top_line}"
+    )
+
+
+def due_daily_summaries(store: Store, now=None) -> list:
+    """Which bots owe their owner today's summary right now: the
+    bot is ON, its daily summary is ON, it has not already been
+    sent today (last_summary_date != today's date), and it is
+    09:00 IST or later. The "or later" is deliberate — same
+    reasoning as due_daily_reports: the 60s loop ticks once a
+    minute, so a send that FAILED at 09:00 retries on the next
+    tick the same day (the guard is stamped only on a successful
+    send — see run_daily_summary_tick), and a bot that came ON
+    after 09:00 still gets today's summary instead of waiting a
+    whole day. Pure — no mutation."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_ist = now.astimezone(IST)
+    if now_ist.hour < DAILY_SUMMARY_HOUR:
+        return []
+    today = now_ist.strftime("%Y-%m-%d")
+    due = []
+    for bot in store.data.get("bots", {}).values():
+        if not isinstance(bot, dict):
+            continue
+        if not bot.get("on"):
+            continue
+        if not is_daily_summary(bot):
+            continue
+        if bot.get("last_summary_date") == today:
+            continue
+        due.append(bot)
+    return due
+
+
+async def run_daily_summary_tick(store: Store, now=None) -> int:
+    """One daily-summary tick: send every due summary to that
+    bot's owner via the child bot's own client (direct DM send —
+    the same path run_daily_report_tick uses, NOT
+    maybe_send_user_message, which refuses the owner by design),
+    then stamp it sent for today. A bot whose client is not
+    running is skipped (not stamped) so the summary is retried
+    on a later tick the same day. A failed send is also left
+    unstamped, so the next tick retries it — only a successful
+    send stamps the guard, so the owner gets at most one summary
+    a day. An owner who blocked the child bot just fails the send
+    (swallowed, never crashes the loop). Returns how many
+    summaries were sent."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    today = now.astimezone(IST).strftime("%Y-%m-%d")
+    sent = 0
+    for bot in due_daily_summaries(store, now):
+        client = CHILD_CLIENTS.get(bot["id"])
+        if client is None:
+            continue
+        owner_id = bot.get("owner_id")
+        if not isinstance(owner_id, int):
+            continue
+        try:
+            await client.send_message(
+                owner_id, daily_summary_text(bot, now=now))
+        except Exception:
+            continue
+        bot["last_summary_date"] = today
+        store.set_bot(bot)
+        log_event(store, bot["id"], "daily summary bheji")
+        sent += 1
+    return sent
+
+
+# --------------------------------------------------------------------------
 # v1.1.45 — child-bot /remind: a user in a DM asks the child bot to
 # remind them later. Reminders live on the bot (bot["reminders"]) and
 # are delivered by the existing 60s loop (run_reminder_tick, called
@@ -8501,6 +8769,21 @@ RPS_USAGE_TEXT = (
     "Usage: /rps <stone|paper|scissors>\n"
     "Jaise: /rps stone 🙂 (patthar / kaagaz / kainchi bhi chalega)"
 )
+# (v1.1.52) /8ball — magic 8-ball answers for every bot. One
+# picked at random; the list is fixed Hinglish, never AI, never
+# counted. EIGHTBALL_USAGE_TEXT is the reply when no question
+# was given.
+EIGHTBALL_ANSWERS = [
+    "Bilkul! ✅",
+    "Haan, pakka 🙂",
+    "Lagta to hai 👍",
+    "Mushkil lag raha hai 🤔",
+    "Abhi nahi bata sakta 🙃",
+    "Bilkul nahi 🙅",
+    "Kismat tumhare saath hai 🍀",
+    "Dobara puchho, phir bataunga 😄",
+]
+EIGHTBALL_USAGE_TEXT = "/8ball <sawaal> likho 🙂"
 # stone beats scissors, scissors beats paper, paper beats stone.
 _RPS_BEATS = {"stone": "scissors", "scissors": "paper",
               "paper": "stone"}
@@ -8846,6 +9129,12 @@ async def schedule_loop(store: Store, interval: int = 60):
             await run_daily_report_tick(store)
         except Exception as exc:
             log.warning("daily report tick failed: %s", exc)
+        # (v1.1.52) The daily 09:00 owner summary rides the same
+        # 60s loop too — its own try/except, same as the report.
+        try:
+            await run_daily_summary_tick(store)
+        except Exception as exc:
+            log.warning("daily summary tick failed: %s", exc)
         # (v1.1.45) Child-bot reminders ride the same 60s loop —
         # their own try/except, same as the daily report.
         try:
@@ -8890,7 +9179,15 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      # built-ins too, for the same reason — a custom
                      # command with one of these names would
                      # silently never fire.
-                     "/rps", "/block", "/unblock")
+                     "/rps", "/block", "/unblock",
+                     # (v1.1.52) /8ball is a built-in too, for the
+                     # same reason — a custom /8ball would silently
+                     # never fire. /dice is NOT reserved: a bot
+                     # with no dice list and no /dice command still
+                     # lets an owner-added custom /dice fire (the
+                     # real-dice animation is only the last
+                     # fallback — see the router).
+                     "/8ball")
 
 
 def validate_custom_command_name(name: str):
@@ -9904,11 +10201,17 @@ def daily_ai_replies_today(bot: dict, now=None) -> int:
 def record_daily_ai_reply(bot: dict, now=None) -> None:
     """Count one AI-chat reply for today (IST) (v1.1.48): same date
     bumps the count, a new date resets it to 1 — the same rollover
-    as record_daily_msg, but with no yesterday storage (only
-    today's count is shown). Pure — the caller saves the bot."""
+    as record_daily_msg. (v1.1.52) On a new date the OLD day's
+    count is first stored in bot["prev_day_ai_replies"], so the
+    daily summary can report \"Kal AI replies\" — the same pattern
+    as prev_day_msgs. Pure — the caller saves the bot."""
     today = today_ist_str(now)
     daily = bot.get("daily_ai_replies")
     if not isinstance(daily, dict) or daily.get("date") != today:
+        if isinstance(daily, dict):
+            old = daily.get("count")
+            if isinstance(old, int):
+                bot["prev_day_ai_replies"] = old
         bot["daily_ai_replies"] = {"date": today, "count": 1}
         return
     count = daily.get("count")
@@ -9916,6 +10219,15 @@ def record_daily_ai_reply(bot: dict, now=None) -> None:
         "date": today,
         "count": (count if isinstance(count, int) else 0) + 1,
     }
+
+
+def daily_ai_replies_yesterday(bot: dict) -> int:
+    """AI-chat replies this bot sent YESTERDAY (IST) (v1.1.52).
+    Stored when daily_ai_replies rolls over (see
+    record_daily_ai_reply); a bot that never rolled over reads
+    as 0. Pure — no date math here, the rollover did it."""
+    prev = bot.get("prev_day_ai_replies")
+    return prev if isinstance(prev, int) else 0
 
 
 def daily_cmds_today(bot: dict, now=None) -> int:
@@ -10351,6 +10663,8 @@ CHILD_MENU_COMMANDS = (
     ("/poll", "Poll banao"),
     # (v1.1.51) /rps — rock-paper-scissors vs the bot, DM + group.
     ("/rps", "Stone-Paper-Scissors khelo"),
+    # (v1.1.52) /8ball — magic 8-ball, DM + group.
+    ("/8ball", "Sawaal puchho"),
 )
 
 
@@ -10805,6 +11119,25 @@ async def perform_child_poll(client, chat_id, question: str,
     return "🗳️ Poll bhej diya! ✅"
 
 
+async def perform_child_dice(client, chat_id) -> str:
+    """Send one real Telegram dice animation for a child bot
+    (v1.1.52): client.send_dice(chat_id) — the router only marks
+    the command (see the "dice" key), this does the network call.
+    Returns the reply text (always a string — the rolled value
+    when Telegram returned it, so the user sees the number too).
+    Never raises."""
+    if client is None or chat_id is None:
+        return "Bot abhi ready nahi hai — thodi der baad try karo 🙂"
+    try:
+        sent = await client.send_dice(chat_id)
+    except Exception as exc:
+        return f"Dice nahi gira paya — {exc} 🙂"
+    value = getattr(getattr(sent, "dice", None), "value", None)
+    if isinstance(value, int):
+        return f"🎲 Dice gira — {value}!"
+    return "🎲 Dice gira!"
+
+
 def route_child_message(bot: dict, text: str, user_id: int,
                         now: float = None, is_group: bool = False,
                         user_name: str = "",
@@ -10965,6 +11298,20 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # /coin can never shadow it — see RESERVED_COMMANDS.
             return {"text": f"🪙 {random.choice(['Heads', 'Tails'])}"
                             " aaya!",
+                    "buttons": None, "ai": False}
+        if cmd == "/8ball":
+            # v1.1.52: /8ball <question> — a magic 8-ball answer
+            # for every bot, like /coin. Runs before the command
+            # lookup, so a custom /8ball can never shadow it —
+            # see RESERVED_COMMANDS. Never a counted command
+            # (see record_bot_message) and never AI — the answer
+            # is one random fixed Hinglish line. A bare /8ball
+            # (no question) gets the usage hint instead.
+            parts = (text or "").strip().split(None, 1)
+            if len(parts) < 2 or not parts[1].strip():
+                return {"text": EIGHTBALL_USAGE_TEXT,
+                        "buttons": None, "ai": False}
+            return {"text": random.choice(EIGHTBALL_ANSWERS),
                     "buttons": None, "ai": False}
         if cmd == "/rps":
             # v1.1.51: /rps <stone|paper|scissors> — rock-paper-
@@ -11527,6 +11874,19 @@ def route_child_message(bot: dict, text: str, user_id: int,
                 record_command_use(bot, cmd)
                 return {"text": tips[idx],
                         "buttons": None, "ai": False}
+        if cmd == "/friend":
+            # v1.1.52: Friendship Bot's /friend rotates through the
+            # bot's fixed friendship-line list (by message count —
+            # every /friend is a message, so consecutive /friends
+            # differ). A bot with no line list falls through to
+            # its /friend command text.
+            lines = [ln for ln in (bot.get("friendship_lines") or [])
+                     if isinstance(ln, str) and ln.strip()]
+            if lines:
+                idx = bot.get("msg_count", 0) % len(lines)
+                record_command_use(bot, cmd)
+                return {"text": lines[idx],
+                        "buttons": None, "ai": False}
         if cmd in commands:
             cfg = commands[cmd] or {}
             # (v1.1.49) A command defined in bot["commands"]
@@ -11541,6 +11901,18 @@ def route_child_message(bot: dict, text: str, user_id: int,
         custom = bot.get("custom_commands") or {}
         if cmd in custom:
             return {"text": custom[cmd], "buttons": None, "ai": False}
+        if cmd == "/dice":
+            # v1.1.52 (fallback for the already-built per-bot
+            # "Feedbacks saaf karo", v1.1.37): a REAL Telegram
+            # dice animation instead of a text reply — but ONLY
+            # when nothing else answered /dice above: no dice
+            # list, no /dice template command, no owner-added
+            # custom /dice. The handler sends the animation via
+            # perform_child_dice (see the "dice" key below) —
+            # this branch only marks it. DM + group, AI OFF,
+            # never counted (see record_bot_message).
+            return {"text": None, "buttons": None, "ai": False,
+                    "dice": True}
         return {"text": "Ye command nahi hai 🙂 /help likho",
                 "buttons": None, "ai": False}
     # v1.1.12: quiet hours — AI chat AND keyword replies are ignored
@@ -12464,6 +12836,9 @@ def manage_kb(bot):
         # v1.1.41: daily 21:00 IST report to the owner (toggle).
         [_btn(f"📬 Rozana report: {'ON ✅' if is_daily_report(bot) else 'OFF'}",
               f"dailyrep:{bot['id']}")],
+        # v1.1.52: daily 09:00 IST summary to the owner (toggle).
+        [_btn(f"📬 Daily summary: {'ON ✅' if is_daily_summary(bot) else 'OFF'}",
+              f"dailysum:{bot['id']}")],
         [_btn("🔑 Keywords", f"kw:{bot['id']}"), _btn("📜 Logs", f"logs:{bot['id']}")],
         [_btn("🤖 AI Model", f"aimodel:{bot['id']}"), _btn("⏰ Schedule", f"sched:{bot['id']}")],
         [_btn(ai_toggle, f"aitoggle:{bot['id']}"), _btn("🌐 AI Language", f"ailang:{bot['id']}")],
@@ -14517,6 +14892,10 @@ def _register_child_handlers(client: Client, bot_id: str):
         # banned-word messages return before reaching here).
         if is_new:
             record_daily_new_user(bot)
+            # (v1.1.52) The same first sighting counts in
+            # weekly_new_users — same point, so the week count
+            # and the today count can never disagree.
+            record_weekly_new_user(bot)
         # v1.1.5: count the message (and the command, if it is one).
         # v1.1.15: the user_id goes along, so the per-user count
         # (Top users) ticks at the same point as msg_count.
@@ -14647,6 +15026,17 @@ def _register_child_handlers(client: Client, bot_id: str):
             result = await perform_child_poll(
                 _c, chat_id, poll.get("question", ""),
                 poll.get("options") or [])
+            try:
+                await msg.reply_text(result)
+            except Exception:
+                pass
+            return
+        # (v1.1.52) Real dice (/dice): the router returned a
+        # "dice" mark — send the animation now via the child
+        # client and reply with the rolled value. Nothing else
+        # runs for these commands.
+        if routed.get("dice"):
+            result = await perform_child_dice(_c, chat_id)
             try:
                 await msg.reply_text(result)
             except Exception:
@@ -17964,6 +18354,20 @@ def register_master_handlers(app: Client):
                         store, bot["id"],
                         "Rozana report "
                         + ("ON" if is_daily_report(bot) else "OFF")
+                        + " kiya")
+                await show_screen(query, store, sess)
+                return
+            # -- v1.1.52: per-bot daily summary toggle -------------
+            if data.startswith("dailysum:"):
+                bot_id = data[len("dailysum:"):]
+                bot = store.get_bot(bot_id)
+                if bot and bot["owner_id"] == user_id:
+                    set_daily_summary(store, bot,
+                                      not is_daily_summary(bot))
+                    log_event(
+                        store, bot["id"],
+                        "Daily summary "
+                        + ("ON" if is_daily_summary(bot) else "OFF")
                         + " kiya")
                 await show_screen(query, store, sess)
                 return

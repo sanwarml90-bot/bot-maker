@@ -1,7 +1,62 @@
-# Bot Creater v1.1.51 🤖
+# Bot Creater v1.1.52 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.52 — Friendship Bot template, child-bot /8ball, Stats "Is hafte naye users" (calendar week), per-bot Daily summary, child-bot /dice real animation (2026-12-10)
+
+Cycle 50 of the 30-min improvement loop.
+
+- **🎉 Friendship Bot template (44th)** — New Bot picker me 44th
+  template: fixed-reply bot, AI chat OFF — Anime Bot (v1.1.50)
+  ki shape pe. Welcome text, `/friend` command jo 5 fixed
+  friendship lines me se rotate karta hai (msg_count se — pehli
+  line wahi hai jo welcome me likha hai), `/about`, aur keywords
+  dosti / friend / yaar / dost with short Hinglish replies. Kisi
+  aur template pe switch karne se friendship_lines list clear ho
+  jati hai (baaki templates ki tarah).
+- **🎱 Child-bot /8ball** — Har bot ke liye magic 8-ball:
+  `/8ball <sawaal>` likho, bot 8 fixed Hinglish jawabon me se ek
+  random deta hai (jaise "Bilkul! ✅", "Haan, pakka 🙂",
+  "Mushkil lag raha hai 🤔"). Bina sawaal ke short usage hint.
+  DM + group dono me, menu + /help me listed hai, custom /8ball
+  banane se reserved hai. Kabhi counted nahi hota (cmd_counts me
+  nahi gina jata) aur AI ko trigger nahi karta.
+- **📊 Stats — "Is hafte naye users" (calendar week)** — Har bot
+  ab `weekly_new_users` {week_start (Monday, IST), count} rakhta
+  hai — sirf pehli sighting pe count hota hai (daily_new_users
+  wali jagah, child `_route` me), naye hafte ki pehli sighting
+  pe 1 se roll karta hai. Stats screen aur stats export dono me
+  "Is hafte naye users: N" line ab isi counter se aati hai —
+  pehle wali rolling-7-day sum (v1.1.31) ki jagah, kyunki "Is
+  hafte" baaki jagah (weekly_msgs) bhi Mon–Sun calendar week hai.
+  Purane bots ke liye backfill (is hafte, count 0), export/import
+  round-trip, aur Stats reset isko reset nahi karta (daily_msgs /
+  weekly counts wali precedent).
+- **🔔 Per-bot Daily summary** — My Bots → bot detail me naya
+  toggle "📬 Daily summary" (default OFF): ON ho to roz subah
+  09:00 IST pe child bot khud apne owner ko DM karta hai — kal
+  ke numbers (messages, naye users, AI replies, top command).
+  Wahi 60s schedule loop use karta hai (koi naya loop nahi),
+  roz ek hi baar bhejta hai (last_summary_date guard, sirf
+  successful send pe stamp), send fail ho to agle tick pe retry,
+  OFF ho to kabhi nahi bhejta, aur sirf owner ko bhejta hai.
+  Koi AI call nahi — sirf stored stats. Kal ke AI replies ke
+  liye `prev_day_ai_replies` field bhi add hua (prev_day_msgs
+  wali pattern pe, rollover pe stamp hota hai).
+- **🎲 Child-bot /dice real animation (fallback)** — Brief wali
+  (e) "Feedbacks saaf karo" pehle se bani hui thi (v1.1.37:
+  button + Confirm + clear), isliye dobara nahi banayi — uski
+  jagah `/dice` fallback aaya: jis bot ke paas na dice list ho,
+  na `/dice` template command, na custom `/dice` — usme `/dice`
+  likhne pe ab "Ye command nahi hai" ki jagah ek REAL Telegram
+  dice animation aata hai (`client.send_dice`) + rolled value
+  wali line. Game Bot ki rotating faces, template `/dice` text
+  aur custom `/dice` — teeno waise hi kaam karte hain (unhe
+  priority milti hai). DM + group, AI OFF, `/help` me listed,
+  cmd_counts me kabhi nahi gina jata.
+- **Tests:** 1606 tests, sab pass (baseline 1571 tha, +35 naye
+  tests).
 
 ## v1.1.51 — Exam Bot template, child-bot /rps, child-bot /block + /unblock, per-bot Export data (no keys), Stats "Is hafte ke commands" (2026-12-10)
 
