@@ -18,6 +18,7 @@ Run:  MASTER_BOT_TOKEN=... OPENROUTER_API_KEY=... API_ID=... API_HASH=... \
 """
 
 import asyncio
+import ast
 import copy
 import io
 import json
@@ -40,7 +41,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.53"
+VERSION = "1.1.54"
 MAX_BOTS_PER_USER = 3
 MAX_AGENT_STEPS = 8
 MAX_LOG_ENTRIES = 20
@@ -52,6 +53,10 @@ MAX_KEYWORD_REPLY_LEN = 300
 # v1.1.6 limits: scheduled messages per bot, stored users per bot.
 MAX_SCHEDULES_PER_BOT = 3
 MAX_SCHEDULE_TEXT_LEN = 300
+# (v1.1.54) Scheduled broadcasts per bot — same cap as daily
+# schedules, so one bot can never queue an unbounded backlog.
+MAX_SCHEDULED_BROADCASTS_PER_BOT = 3
+CALC_MAX_LEN = 100
 # v1.1.25: schedule repeat options (IST weekday of the due day).
 # "daily" = every day (default, pre-v1.1.25 behaviour),
 # "weekdays" = Mon–Fri only, "weekend" = Sat–Sun only.
@@ -1300,6 +1305,11 @@ def _normalize_bot_fields(bot: dict) -> None:
     bot.setdefault("ai_model", None)
     bot.setdefault("schedules", [])
     bot.setdefault("users", [])
+    # (v1.1.54) Per-group members (for /couple) and scheduled
+    # broadcasts (My Bots -> Broadcast -> Schedule karo) are
+    # always present — an old bot reads as empty, never crashes.
+    bot.setdefault("group_users", {})
+    bot.setdefault("scheduled_broadcasts", [])
     bot.setdefault("ai_enabled", True)
     bot.setdefault("display_name", None)
     # (v1.1.49): a bot without a stored name (old import) reads
@@ -1589,6 +1599,44 @@ def _normalize_bot_fields(bot: dict) -> None:
             if (not isinstance(seen, str)
                     or not re.match(r"^\d{4}-\d{2}-\d{2}$", seen)):
                 del u["last_seen"]
+        # (v1.1.54) A damaged first_seen (not a YYYY-MM-DD date)
+        # is dropped too, so the user reads as "first seen
+        # unknown" in /whois — never a crash, never fake data.
+        if isinstance(u, dict) and "first_seen" in u:
+            seen = u.get("first_seen")
+            if (not isinstance(seen, str)
+                    or not re.match(r"^\d{4}-\d{2}-\d{2}$", seen)):
+                del u["first_seen"]
+    # (v1.1.54) Per-group members: a damaged group_users (not a
+    # dict of str -> list of ints) is reset to {} — /couple then
+    # reads as "no members yet", never crashes. Damaged member
+    # lists are cleaned in place.
+    groups_seen = bot.get("group_users")
+    if not isinstance(groups_seen, dict):
+        bot["group_users"] = {}
+    else:
+        for key in list(groups_seen):
+            members = groups_seen[key]
+            if (not isinstance(key, str)
+                    or not isinstance(members, list)):
+                del groups_seen[key]
+            else:
+                groups_seen[key] = [u for u in members
+                                    if isinstance(u, int)]
+    # (v1.1.54) Scheduled broadcasts: a damaged value (not a list
+    # of dicts with a send_at) is reset to [] — the queue is
+    # rebuilt by the owner, never invented. A damaged send_at
+    # entry is dropped (it can never fire anyway).
+    entries = bot.get("scheduled_broadcasts")
+    if not isinstance(entries, list):
+        bot["scheduled_broadcasts"] = []
+    else:
+        bot["scheduled_broadcasts"] = [
+            e for e in entries
+            if isinstance(e, dict)
+            and isinstance(e.get("send_at"), str)
+            and parse_broadcast_send_at(e.get("send_at")) is not None
+        ]
     # (v1.1.19): last-message timestamp, first-DM greeting and AI
     # mention-only. A damaged last_msg_at (not an ISO datetime
     # string) is reset to None; a damaged first_greeting /
@@ -4671,6 +4719,9 @@ def help_text(bot: dict) -> str:
     # v1.1.53: /trivia is a built-in child command for every bot,
     # so it is listed too — a rotating trivia Q+A, like /8ball.
     cmds.add("/trivia")
+    # (v1.1.54) /slots, /couple, /whois and /calc are built-in
+    # child commands for every bot, so they are listed too.
+    cmds.update(["/slots", "/couple", "/whois", "/calc"])
     if (bot.get("about_text") or "").strip():
         cmds.add("/about")
     # v1.1.14: /rules appears when the owner set a custom rules text
@@ -6904,7 +6955,10 @@ def record_bot_message(bot: dict, text: str, now=None,
         # tick for them.
         # (v1.1.53) /trivia is the same kind of utility — a
         # rotating Q+A, never a counted command.
-        if cmd in ("/8ball", "/dice", "/trivia"):
+        # (v1.1.54) /slots, /couple, /whois and /calc are the same
+        # kind of utility — a message, never a counted command.
+        if cmd in ("/8ball", "/dice", "/trivia",
+                   "/slots", "/couple", "/whois", "/calc"):
             return
         bot["cmd_count"] = bot.get("cmd_count", 0) + 1
         counts = bot.setdefault("cmd_counts", {})
@@ -7332,7 +7386,15 @@ def record_bot_user(bot: dict, user_id: int, name: str = "",
     last_seen (today's IST date) — the per-bot broadcast "active
     users" target reads it. Users without a last_seen (legacy
     entries, or bots loaded before v1.1.17) count as not active.
+    (v1.1.54) The first upsert also stamps first_seen (today's IST
+    date, never refreshed) — /whois reads it.
     Pure — the caller saves the bot."""
+    # (v1.1.54) Every upsert also stamps first_seen (today's IST
+    # date) — but only the FIRST time the user is seen: a re-visit
+    # refreshes last_seen and the name, never first_seen, so
+    # /whois can show when the bot first met this user. Users
+    # without a first_seen (legacy entries, or bots loaded before
+    # v1.1.54) read as unknown there.
     users = bot.setdefault("users", [])
     for i, u in enumerate(users):
         if isinstance(u, int):
@@ -7344,8 +7406,11 @@ def record_bot_user(bot: dict, user_id: int, name: str = "",
             if name:
                 u["name"] = name
             u["last_seen"] = today
+            if not isinstance(u.get("first_seen"), str):
+                u["first_seen"] = today
             return
-    users.append({"id": user_id, "name": name, "last_seen": today})
+    users.append({"id": user_id, "name": name, "last_seen": today,
+                  "first_seen": today})
     if len(users) > MAX_BOT_USERS:
         del users[:len(users) - MAX_BOT_USERS]
 
@@ -7403,6 +7468,64 @@ def record_bot_group(bot: dict, chat_id: int) -> None:
     groups.append(chat_id)
     if len(groups) > MAX_BOT_USERS:
         del groups[:len(groups) - MAX_BOT_USERS]
+
+
+def record_group_user(bot: dict, chat_id: int, user_id: int) -> None:
+    """Record one user seen in one group (v1.1.54):
+    bot["group_users"] is {"<chat_id>": [user_id, ...]} — the
+    members /couple picks from, per group. Only negative int
+    chat ids (real group chats) and positive int user ids count;
+    a user already known in that group stays in place (first-seen
+    order kept). Each group's list is capped at MAX_BOT_USERS
+    (oldest dropped) and the dict at MAX_BOT_USERS groups.
+    Pure — the caller saves the bot."""
+    if (not isinstance(chat_id, int) or chat_id >= 0
+            or not isinstance(user_id, int) or user_id <= 0):
+        return
+    groups = bot.get("group_users")
+    if not isinstance(groups, dict):
+        groups = bot["group_users"] = {}
+    key = str(chat_id)
+    members = groups.get(key)
+    if not isinstance(members, list):
+        members = groups[key] = []
+    members[:] = [u for u in members if isinstance(u, int)]
+    if user_id in members:
+        return
+    members.append(user_id)
+    if len(members) > MAX_BOT_USERS:
+        del members[:len(members) - MAX_BOT_USERS]
+    if len(groups) > MAX_BOT_USERS:
+        for old_key in list(groups)[:len(groups) - MAX_BOT_USERS]:
+            del groups[old_key]
+
+
+def group_users_for(bot: dict, chat_id) -> list:
+    """User ids this bot has seen in one group (v1.1.54): the
+    bot["group_users"] list for that chat id, first-seen order.
+    A missing / damaged entry reads as [] — never crashes."""
+    if not isinstance(chat_id, int):
+        return []
+    groups = bot.get("group_users")
+    if not isinstance(groups, dict):
+        return []
+    members = groups.get(str(chat_id))
+    if not isinstance(members, list):
+        return []
+    return [u for u in members if isinstance(u, int)]
+
+
+def pick_couple_pair(user_ids, seed_str):
+    """The couple of the day, deterministically (v1.1.54): two
+    distinct user ids sampled from the (sorted, de-duplicated)
+    candidates with a random.Random seeded on `seed_str` — the
+    same seed always picks the same pair, a different seed (a
+    different group or day) picks a different one. Returns None
+    when fewer than 2 distinct candidates exist. Pure."""
+    ids = sorted({u for u in (user_ids or []) if isinstance(u, int)})
+    if len(ids) < 2:
+        return None
+    return tuple(random.Random(str(seed_str)).sample(ids, 2))
 
 
 def clear_bot_groups(store: Store, bot: dict) -> int:
@@ -8644,6 +8767,201 @@ async def run_schedule_tick(store: Store, now=None) -> int:
 
 
 # --------------------------------------------------------------------------
+# v1.1.54 — scheduled broadcasts: My Bots -> Broadcast -> "⏰ Schedule
+# karo" queues a broadcast for a later IST date+time instead of
+# sending it now. The 60s loop (schedule_loop) sends due ones —
+# the same loop as daily schedules, no new thread. Pure helpers
+# (no network) except run_scheduled_broadcast_tick, which only
+# calls the existing send_bot_broadcast. None of these touch AI
+# keys.
+# --------------------------------------------------------------------------
+
+def parse_broadcast_send_at(text: str):
+    """Parse a scheduled-broadcast send time (v1.1.54): \"YYYY-MM-DD
+    HH:MM\" (IST) — the date half reuses parse_schedule_date, the
+    time half reuses parse_schedule_time, so the format is the one
+    owners already know from schedules. Returns the canonical
+    \"YYYY-MM-DD HH:MM\" string, or None when either half is not a
+    real date/time. Pure."""
+    raw = (text or "").strip()
+    parts = raw.split()
+    if len(parts) != 2:
+        return None
+    date = parse_schedule_date(parts[0])
+    when = parse_schedule_time(parts[1])
+    if date is None or when is None:
+        return None
+    return f"{date} {when}"
+
+
+def scheduled_broadcasts(bot: dict) -> list:
+    """This bot's scheduled broadcasts (v1.1.54): the
+    bot["scheduled_broadcasts"] list, damaged entries dropped.
+    A bot without one reads as []. Pure — no mutation."""
+    entries = bot.get("scheduled_broadcasts")
+    if not isinstance(entries, list):
+        return []
+    return [e for e in entries if isinstance(e, dict)]
+
+
+def add_scheduled_broadcast(store: Store, bot: dict, text: str,
+                            target: str, send_at: str,
+                            group_id=None, now=None) -> tuple:
+    """Queue one broadcast for later (v1.1.54). Max
+    MAX_SCHEDULED_BROADCASTS_PER_BOT per bot, text <=
+    MAX_BOT_BROADCAST_LEN chars, target one of the BBC targets
+    (\"one_group\" is NOT schedulable — it needs a group picked on
+    the spot, so it reads as \"all\" here), send_at a \"YYYY-MM-DD
+    HH:MM\" (IST) in the future. Returns (ok, message)."""
+    when = parse_broadcast_send_at(send_at)
+    if when is None:
+        return False, (
+            "Time galat hai — YYYY-MM-DD HH:MM format me likho "
+            "(jaise 2026-12-11 10:00).")
+    if now is None:
+        now_ist = datetime.now(IST)
+    elif isinstance(now, datetime):
+        now_ist = (now if now.tzinfo is not None
+                   else now.replace(tzinfo=timezone.utc)).astimezone(IST)
+    else:
+        now_ist = datetime.fromtimestamp(now, IST)
+    try:
+        due_dt = datetime.strptime(when, "%Y-%m-%d %H:%M").replace(
+            tzinfo=IST)
+    except ValueError:
+        return False, "Time galat hai — dobara check karo 🙂"
+    if due_dt <= now_ist:
+        return False, (
+            "Ye time to beet gaya — aage ka time likho 🙂")
+    text = (text or "").strip()
+    if not text:
+        return False, "Message khaali hai — kuch likho 🙂"
+    if len(text) > MAX_BOT_BROADCAST_LEN:
+        return False, (
+            f"Message bahut lamba hai ({len(text)} chars) — "
+            f"max {MAX_BOT_BROADCAST_LEN} chars.")
+    if target not in BBC_TARGET_LABELS or target == "one_group":
+        target = "all"
+    entries = bot.setdefault("scheduled_broadcasts", [])
+    if not isinstance(entries, list):
+        entries = bot["scheduled_broadcasts"] = []
+    pending = [e for e in entries
+               if isinstance(e, dict) and not e.get("sent")]
+    if len(pending) >= MAX_SCHEDULED_BROADCASTS_PER_BOT:
+        return False, (
+            f"Max {MAX_SCHEDULED_BROADCASTS_PER_BOT} scheduled "
+            "broadcasts allowed — pehle koi cancel karo.")
+    entry_id = (str(int(time.time() * 1000))[-8:]
+                + os.urandom(2).hex())
+    entries.append({"id": entry_id, "text": text, "target": target,
+                    "group_id": group_id, "send_at": when,
+                    "sent": False, "sent_count": 0,
+                    "sent_at": None})
+    store.set_bot(bot)
+    return True, (f"Scheduled broadcast set ho gaya ✅ — "
+                  f"{when} (IST) pe bhejega.")
+
+
+def cancel_scheduled_broadcast(store: Store, bot: dict,
+                               entry_id: str) -> bool:
+    """Cancel one PENDING scheduled broadcast (v1.1.54): only an
+    unsent entry can be cancelled — a sent one is history, not a
+    queue item. Returns False when the id is not a pending entry."""
+    entries = bot.get("scheduled_broadcasts")
+    if not isinstance(entries, list):
+        return False
+    for i, e in enumerate(entries):
+        if (isinstance(e, dict) and e.get("id") == entry_id
+                and not e.get("sent")):
+            del entries[i]
+            store.set_bot(bot)
+            return True
+    return False
+
+
+def scheduled_broadcasts_text(bot: dict) -> str:
+    """The scheduled-broadcasts listing for the Broadcast screen
+    (v1.1.54): one line per pending entry (time, target, text
+    preview), then the sent ones, or the empty line. Pure."""
+    entries = scheduled_broadcasts(bot)
+    if not entries:
+        return "⏰ Abhi koi scheduled broadcast nahi hai."
+    lines = []
+    for e in entries:
+        label = BBC_TARGET_LABELS.get(e.get("target"), "All users")
+        state = "✅ Bhej diya" if e.get("sent") else "⏰ Pending"
+        sent = f" — {e.get('sent_count', 0)} ko bheja" \
+            if e.get("sent") else ""
+        lines.append(
+            f"• {e.get('send_at', '?')} ({label}) [{state}]{sent}: "
+            f"{(e.get('text') or '')[:60]}")
+    return "\n".join(lines)
+
+
+def due_scheduled_broadcasts(store: Store, now=None) -> list:
+    """Which (bot, entry) pairs are due right now (v1.1.54): the
+    entry is not sent yet and its IST send_at has arrived. OFF
+    bots are skipped (not marked) so the broadcast retries on a
+    later tick once the bot is back ON. Pure — no mutation.
+    `now` is a datetime (naive = UTC); default is now."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    now_ist = now.astimezone(IST)
+    due = []
+    for bot in store.data.get("bots", {}).values():
+        if not bot.get("on"):
+            continue
+        for entry in scheduled_broadcasts(bot):
+            if entry.get("sent"):
+                continue
+            try:
+                due_dt = datetime.strptime(
+                    entry.get("send_at", ""), "%Y-%m-%d %H:%M"
+                ).replace(tzinfo=IST)
+            except (ValueError, TypeError):
+                continue
+            if due_dt <= now_ist:
+                due.append((bot, entry))
+    return due
+
+
+async def run_scheduled_broadcast_tick(store: Store, now=None) -> int:
+    """One scheduled-broadcast tick (v1.1.54): send every due
+    scheduled broadcast to that bot's chosen target via the child
+    client, then mark it sent (with the sent count + IST stamp)
+    and record it in the bot's broadcast history. A bot whose
+    client is not running is skipped (not marked) so the message
+    is retried on a later tick. Returns how many were sent."""
+    if now is None:
+        now = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    sent_total = 0
+    for bot, entry in due_scheduled_broadcasts(store, now):
+        client = CHILD_CLIENTS.get(bot["id"])
+        if client is None:
+            continue
+        target = entry.get("target") or "all"
+        recipients = bot_broadcast_recipients(
+            bot, target, group_id=entry.get("group_id"))
+        sent = await send_bot_broadcast(
+            client, bot, entry.get("text") or "", recipients=recipients)
+        entry["sent"] = True
+        entry["sent_count"] = sent
+        entry["sent_at"] = now_ist_str(now)
+        label = BBC_TARGET_LABELS.get(target, "All users")
+        record_bot_broadcast(bot, sent, target=label)
+        store.set_bot(bot)
+        log_event(store, bot["id"],
+                  f"scheduled broadcast bheja "
+                  f"({entry.get('send_at', '?')}) — {sent} ko")
+        sent_total += 1
+    return sent_total
+
+
+# --------------------------------------------------------------------------
 # v1.1.41 — daily report to the owner ("Rozana report"): one DM a day
 # at 21:00 IST from the child bot itself, with today's counts.
 # --------------------------------------------------------------------------
@@ -9007,6 +9325,14 @@ TRIVIA = [
     ("Suraj kis disha se ugta hai?",
      "Purab (East) ☀️"),
 ]
+# (v1.1.54) /slots — slot-machine reels for every bot. Three
+# random symbols; jackpot when all three match, small win when
+# any two match. Never counted, never AI — like /coin.
+SLOT_SYMBOLS = ["🍒", "🍋", "⭐", "💎", "🔔", "🍇"]
+# (v1.1.54) /calc — safe arithmetic for every bot. Usage hint
+# when no expression was given; the evaluator itself (ast only,
+# no eval/exec) lives below with the other pure helpers.
+CALC_USAGE_TEXT = "/calc <hisab> likho 🙂\nJaise: /calc 2+3*4"
 
 
 def trivia_reply_text(idx: int) -> str:
@@ -9044,6 +9370,196 @@ def rps_reply_text(user_move: str, bot_move: str) -> str:
     if result == "lose":
         return line + "😅 Bot jeet gaya — phir try karo!"
     return line + "🤝 Draw ho gaya!"
+
+
+def spin_slots(rng=None) -> tuple:
+    """Spin the slot machine (v1.1.54): three random symbols from
+    SLOT_SYMBOLS. `rng` is a random.Random (or the random module)
+    — pass a seeded one in tests for a deterministic spin. Pure."""
+    r = rng if rng is not None else random
+    return tuple(r.choice(SLOT_SYMBOLS) for _ in range(3))
+
+
+def slots_result_text(symbols) -> str:
+    """The /slots reply (v1.1.54): the three reels + the outcome —
+    jackpot when all three match, a small win when any two match,
+    else a try-again line. No coins, no betting — just fun. Pure."""
+    reels = tuple(symbols) if symbols is not None else ()
+    if len(reels) != 3:
+        reels = ("🍒", "🍒", "🍒")
+    line = "🎰 " + " | ".join(reels)
+    a, b, c = reels
+    if a == b == c:
+        return line + "\n🎉 JACKPOT! Teenon ek jaise — kya kismat hai! 🍀"
+    if a == b or b == c or a == c:
+        return line + "\n😊 Do ek jaise — chhota win! Phir try karo 🎰"
+    return line + "\n🙃 Is baar nahi — phir se ghumao! 🎰"
+
+
+def couple_reply_text(bot: dict, chat_id, date_str: str) -> str:
+    """The /couple reply (v1.1.54): today's couple for one group —
+    the deterministic pair from pick_couple_pair, seeded on
+    "<chat_id>:<IST date>", so the same group sees the same pair
+    all day and a different pair tomorrow. Names come from
+    bot["users"]; an unknown name reads as its user id. Fewer
+    than 2 known group members gets the polite ask-first line.
+    Pure."""
+    ids = group_users_for(bot, chat_id)
+    pair = pick_couple_pair(ids, f"{chat_id}:{date_str}")
+    if pair is None:
+        return ("💑 Aaj ka couple chunne ke liye group me kam se "
+                "kam 2 members ko pehle mujhse baat karni hogi 🙂")
+    names = {}
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and isinstance(u.get("id"), int):
+            names[str(u["id"])] = (u.get("name") or "").strip() or str(u["id"])
+    n1 = names.get(str(pair[0]), str(pair[0]))
+    n2 = names.get(str(pair[1]), str(pair[1]))
+    try:
+        pretty = datetime.strptime(str(date_str), "%Y-%m-%d").strftime("%d %b %Y")
+    except (ValueError, TypeError):
+        pretty = str(date_str)
+    return (f"💑 Aaj ka couple ({pretty}):\n"
+            f"{n1} ❤️ {n2}\n\nMubarak ho! 🎉")
+
+
+def whois_reply_text(bot: dict, target_id, requester_id) -> str:
+    """The /whois reply (v1.1.54): the target's first name, first
+    seen (IST date, \"—\" when unknown — pre-v1.1.54 users have no
+    first_seen), and message count with this bot (user_msgs).
+    The bot owner ALSO sees the Telegram id and the blocked
+    status; anyone else never sees an id. An unknown target (the
+    bot never met them) gets the polite line. Pure."""
+    entry = None
+    for u in bot.get("users", []) or []:
+        if isinstance(u, dict) and u.get("id") == target_id:
+            entry = u
+            break
+    if entry is None:
+        return "Is user se main abhi tak mila nahi 🙂"
+    name = (entry.get("name") or "").strip() or "—"
+    first = entry.get("first_seen")
+    if isinstance(first, str):
+        try:
+            first_text = datetime.strptime(
+                first, "%Y-%m-%d").strftime("%d %b %Y")
+        except ValueError:
+            first_text = "—"
+    else:
+        first_text = "—"
+    count = (bot.get("user_msgs") or {}).get(str(target_id), 0)
+    if not isinstance(count, int):
+        count = 0
+    lines = [f"👤 {name}",
+             f"Pehli baar: {first_text}",
+             f"Messages: {count}"]
+    if requester_id == bot.get("owner_id"):
+        lines.append(f"ID: {target_id}")
+        lines.append("Blocked: Haan 🚫"
+                     if is_bot_user_blocked(bot, target_id)
+                     else "Blocked: Nahi ✅")
+    return "\n".join(lines)
+
+
+def _calc_node(node):
+    """Evaluate one ast node for /calc (v1.1.54): only + - * / %
+    **, unary +/-, and int/float constants are allowed — names,
+    calls, attributes, subscripts and everything else raise
+    ValueError, so no eval/exec is ever needed. Pure."""
+    if isinstance(node, ast.Expression):
+        return _calc_node(node.body)
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, bool) or not isinstance(
+                node.value, (int, float)):
+            raise ValueError("bad node")
+        return node.value
+    if isinstance(node, ast.BinOp):
+        left = _calc_node(node.left)
+        right = _calc_node(node.right)
+        if isinstance(node.op, ast.Add):
+            return left + right
+        if isinstance(node.op, ast.Sub):
+            return left - right
+        if isinstance(node.op, ast.Mult):
+            return left * right
+        if isinstance(node.op, ast.Div):
+            return left / right
+        if isinstance(node.op, ast.Mod):
+            return left % right
+        if isinstance(node.op, ast.Pow):
+            # Absurd powers (10**10000) would blow up memory/time
+            # and the int-to-string digit cap — refuse them.
+            if abs(right) > 1000 or abs(left) > 1000000:
+                raise OverflowError("pow too big")
+            return left ** right
+        raise ValueError("bad op")
+    if isinstance(node, ast.UnaryOp):
+        value = _calc_node(node.operand)
+        if isinstance(node.op, ast.USub):
+            return -value
+        if isinstance(node.op, ast.UAdd):
+            return +value
+        raise ValueError("bad op")
+    raise ValueError("bad node")
+
+
+def calc_eval(expr: str) -> tuple:
+    """Evaluate a /calc expression safely (v1.1.54): ast parsing
+    ONLY, no eval/exec. Returns (True, number) or (False,
+    error-key): \"empty\", \"too_long\" (> CALC_MAX_LEN chars),
+    \"zero\" (division by zero) or \"bad\" (anything unparseable or
+    not plain arithmetic). Pure."""
+    expr = (expr or "").strip()
+    if not expr:
+        return False, "empty"
+    if len(expr) > CALC_MAX_LEN:
+        return False, "too_long"
+    try:
+        tree = ast.parse(expr, mode="eval")
+    except (SyntaxError, ValueError, MemoryError):
+        return False, "bad"
+    try:
+        value = _calc_node(tree)
+    except ZeroDivisionError:
+        return False, "zero"
+    except (OverflowError, ValueError, TypeError,
+            RecursionError):
+        return False, "bad"
+    if isinstance(value, complex):
+        return False, "bad"
+    return True, value
+
+
+def _calc_format(value) -> str:
+    """Format a /calc result (v1.1.54): ints as-is, integral floats
+    as ints, other floats rounded to 6 decimals. Pure."""
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value.is_integer():
+            return str(int(value))
+        return str(round(value, 6))
+    return str(value)
+
+
+def calc_reply_text(expr: str) -> str:
+    """The /calc reply (v1.1.54): \"expr = result\", or a friendly
+    error — too long, divide by zero, or not plain arithmetic.
+    Pure."""
+    ok, value = calc_eval(expr)
+    if not ok:
+        if value == "too_long":
+            return ("🧮 Expression bahut lamba hai — "
+                    f"max {CALC_MAX_LEN} chars 🙂")
+        if value == "zero":
+            return "🧮 Zero se divide nahi hota 🙂"
+        return ("🧮 Samajh nahi aaya — sirf + - * / % ** ( ) aur "
+                "numbers likho.\nJaise: /calc 2+3*4")
+    try:
+        result = _calc_format(value)
+    except (ValueError, OverflowError):
+        return "🧮 Jawab bahut bada hai 🙂"
+    return f"🧮 {(expr or '').strip()} = {result}"
 
 
 def parse_block_target(text: str, reply_to_user_id=None,
@@ -9352,6 +9868,12 @@ async def schedule_loop(store: Store, interval: int = 60):
             await run_schedule_tick(store)
         except Exception as exc:
             log.warning("schedule tick failed: %s", exc)
+        # (v1.1.54) Scheduled broadcasts ride the same 60s loop —
+        # their own try/except, same as the daily report.
+        try:
+            await run_scheduled_broadcast_tick(store)
+        except Exception as exc:
+            log.warning("scheduled broadcast tick failed: %s", exc)
         # (v1.1.41) The daily 21:00 owner report rides the same
         # 60s loop — its own try/except, so a report failure can
         # never stop the schedules (and vice versa).
@@ -9421,7 +9943,12 @@ RESERVED_COMMANDS = ("/start", "/help", "/about", "/stats", "/broadcast",
                      # (v1.1.53) /trivia is a built-in too, for the
                      # same reason — a custom /trivia would silently
                      # never fire.
-                     "/trivia")
+                     "/trivia",
+                     # (v1.1.54) /slots, /couple, /whois and /calc
+                     # are built-ins too, for the same reason — a
+                     # custom command with one of these names would
+                     # silently never fire.
+                     "/slots", "/couple", "/whois", "/calc")
 
 
 def validate_custom_command_name(name: str):
@@ -10358,11 +10885,16 @@ def recent_ai_errors_text(store: Store) -> str:
 
 def today_ist_str(now=None) -> str:
     """Today's date as "YYYY-MM-DD" in IST. `now` may be a datetime
-    (naive = UTC, like record_broadcast_history) for tests."""
+    (naive = UTC, like record_broadcast_history), an epoch float
+    (v1.1.54 — the child router passes one), or None (= now, IST).
+    """
     if now is None:
         now = datetime.now(IST)
-    elif now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+    elif isinstance(now, datetime):
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = datetime.fromtimestamp(now, IST)
     return now.astimezone(IST).strftime("%Y-%m-%d")
 
 
@@ -10901,6 +11433,14 @@ CHILD_MENU_COMMANDS = (
     ("/8ball", "Sawaal puchho"),
     # (v1.1.53) /trivia — rotating trivia Q+A, DM + group.
     ("/trivia", "Trivia sawal-jawab"),
+    # (v1.1.54) /slots — slot machine, DM + group.
+    ("/slots", "Slot machine ghumao"),
+    # (v1.1.54) /couple — couple of the day, group-only.
+    ("/couple", "Aaj ka couple dekho"),
+    # (v1.1.54) /whois — user details, DM + group.
+    ("/whois", "User ki details dekho"),
+    # (v1.1.54) /calc — safe arithmetic, DM + group.
+    ("/calc", "Hisab karo"),
 )
 
 
@@ -11381,7 +11921,9 @@ def route_child_message(bot: dict, text: str, user_id: int,
                         user_username: str = "",
                         is_group_admin: bool = False,
                         reply_to_user_id=None,
-                        block_target_id=None) -> dict:
+                        block_target_id=None,
+                        chat_id=None,
+                        mention_target_id=None) -> dict:
     """Route one incoming message for a child bot.
     Returns {"text": str|None, "buttons": [...], "ai": bool}.
     ai=True means: no fixed reply — answer with the bot's AI chat.
@@ -11568,6 +12110,73 @@ def route_child_message(bot: dict, text: str, user_id: int,
             # consecutive /trivias differ. No argument needed.
             idx = bot.get("msg_count", 0) % len(TRIVIA)
             return {"text": trivia_reply_text(idx),
+                    "buttons": None, "ai": False}
+        if cmd == "/slots":
+            # (v1.1.54) /slots — a slot machine for every bot, like
+            # /coin. Runs before the command lookup, so a custom
+            # /slots can never shadow it — see RESERVED_COMMANDS.
+            # Never a counted command (see record_bot_message) and
+            # never AI — three random reels, jackpot on three of a
+            # kind, small win on any pair. No argument needed.
+            return {"text": slots_result_text(spin_slots()),
+                    "buttons": None, "ai": False}
+        if cmd == "/couple":
+            # (v1.1.54) /couple — couple of the day, group-only,
+            # for every bot, like /trivia. Runs before the command
+            # lookup, so a custom /couple can never shadow it —
+            # see RESERVED_COMMANDS. Never a counted command and
+            # never AI — the pair is deterministic per group per
+            # IST day (see couple_reply_text). A DM gets the
+            # group-only line.
+            if not is_group:
+                return {"text": "💑 /couple sirf group me chalta "
+                                "hai 🙂 — group me likho, main aaj "
+                                "ka couple bataunga!",
+                        "buttons": None, "ai": False}
+            return {"text": couple_reply_text(
+                        bot, chat_id, today_ist_str(now)),
+                    "buttons": None, "ai": False}
+        if cmd == "/whois":
+            # (v1.1.54) /whois — user details for every bot, DM +
+            # group, like /id. Runs before the command lookup, so
+            # a custom /whois can never shadow it — see
+            # RESERVED_COMMANDS. Never a counted command and never
+            # AI. Target: a reply to a user's message wins (unless
+            # it is a reply to the bot itself — that reads as
+            # self), else an @username the handler resolved
+            # (mention_target_id) or a numeric id, else self. An
+            # @username that did not resolve is an error, never a
+            # silent self-lookup.
+            target = None
+            if reply_to_user_id is not None and not is_reply_to_bot:
+                target = reply_to_user_id
+            else:
+                parts = (text or "").strip().split()
+                if len(parts) >= 2:
+                    arg = parts[1].strip()
+                    if arg.startswith("@"):
+                        if mention_target_id is None:
+                            return {"text": "Ye user nahi mila 🙂",
+                                    "buttons": None, "ai": False}
+                        target = mention_target_id
+                    elif arg.lstrip("-").isdigit():
+                        target = int(arg)
+            if target is None:
+                target = user_id
+            return {"text": whois_reply_text(bot, target, user_id),
+                    "buttons": None, "ai": False}
+        if cmd == "/calc":
+            # (v1.1.54) /calc <expression> — safe arithmetic for
+            # every bot, DM + group, like /coin. Runs before the
+            # command lookup, so a custom /calc can never shadow
+            # it — see RESERVED_COMMANDS. Never a counted command
+            # and never AI — ast parsing only, no eval/exec (see
+            # calc_eval). A bare /calc gets the usage hint.
+            parts = (text or "").strip().split(None, 1)
+            if len(parts) < 2 or not parts[1].strip():
+                return {"text": CALC_USAGE_TEXT,
+                        "buttons": None, "ai": False}
+            return {"text": calc_reply_text(parts[1]),
                     "buttons": None, "ai": False}
         if cmd == "/rps":
             # v1.1.51: /rps <stone|paper|scissors> — rock-paper-
@@ -13825,8 +14434,56 @@ def bbc_target_kb(bot):
         # next screen (bbc_grouppick:), not here.
         [_btn("🎯 Sirf ek group ko bhejo",
               f"bbc_grouppick:{bot['id']}")],
+        # (v1.1.54) Schedule karo — queue this broadcast for a
+        # later IST date+time instead of sending it now.
+        [_btn("⏰ Schedule karo",
+              f"bbc_sched:{bot['id']}")],
         [_back_btn()],
     ])
+
+
+def bbc_sched_target_kb(bot):
+    """Scheduled-broadcast target picker (v1.1.54): the same four
+    targets as the immediate broadcast, minus \"Sirf ek group\"
+    (a one-group broadcast needs a group picked on the spot, so
+    it is not schedulable). Each button goes to the date+time
+    prompt for that target."""
+    all_n = len(bot_user_ids(bot))
+    active_n = len(bot_active_user_ids(bot))
+    dm_n = len(bot_broadcast_recipients(bot, "dm"))
+    groups_n = len(bot_broadcast_recipients(bot, "groups"))
+    return InlineKeyboardMarkup([
+        [_btn(f"👥 All users ({all_n})",
+              f"bbcsched_target:{bot['id']}:all")],
+        [_btn(f"🟢 Active users — last 7 days ({active_n})",
+              f"bbcsched_target:{bot['id']}:active")],
+        [_btn(f"💬 DM only ({dm_n})",
+              f"bbcsched_target:{bot['id']}:dm")],
+        [_btn(f"👥 Groups only ({groups_n})",
+              f"bbcsched_target:{bot['id']}:groups")],
+        [_back_btn()],
+    ])
+
+
+def scheduled_broadcasts_screen(bot):
+    """The scheduled-broadcasts screen (v1.1.54): text + keyboard
+    for listing the bot's queued broadcasts, adding a new one,
+    and cancelling a pending one. Shared by the bbc_sched: button
+    and the cancel handler, so they can never drift apart."""
+    pending = [e for e in scheduled_broadcasts(bot)
+               if not e.get("sent")]
+    text = (f"⏰ **{bot_display_name(bot)}** — Scheduled "
+            "broadcasts\n\n"
+            f"{scheduled_broadcasts_text(bot)}\n\n"
+            f"Max {MAX_SCHEDULED_BROADCASTS_PER_BOT} pending — "
+            "bhej diya gaya broadcast history me rehta hai.")
+    rows = [[_btn("➕ Naya schedule karo",
+                  f"bbcsched_add:{bot['id']}")]]
+    for e in pending:
+        rows.append([_btn(f"❌ Cancel — {e.get('send_at', '?')}",
+                          f"bbcsched_del:{bot['id']}:{e.get('id', '')}")])
+    rows.append([_back_btn()])
+    return text, InlineKeyboardMarkup(rows)
 
 
 def bbc_group_pick_kb(bot):
@@ -15169,6 +15826,10 @@ def _register_child_handlers(client: Client, bot_id: str):
             chat_id = getattr(getattr(msg, "chat", None), "id", None)
             if chat_id is not None:
                 record_bot_group(bot, chat_id)
+                # (v1.1.54) The same counted group message records
+                # WHO sent it in this group — /couple picks its
+                # pair from this per-group member list.
+                record_group_user(bot, chat_id, user.id)
                 # (v1.1.45) First sighting of this group — same
                 # call point as the user equivalent above, so
                 # only counted group messages stamp it.
@@ -15263,17 +15924,24 @@ def _register_child_handlers(client: Client, bot_id: str):
         # never calls Telegram). A failed lookup leaves the id
         # unset and the router replies with the hint. Only these
         # two commands pay for the lookup.
+        # (v1.1.54) /whois pays for the same @username lookup —
+        # its resolved id rides as mention_target_id.
         block_target_id = None
+        mention_target_id = None
         first_word = ((text or "").strip().split() or [""])[0] \
             .split("@")[0].lower()
-        if first_word in ("/block", "/unblock"):
+        if first_word in ("/block", "/unblock", "/whois"):
             parts = (text or "").strip().split()
             if len(parts) >= 2 and parts[1].startswith("@"):
                 try:
                     target_user = await _c.get_users(parts[1])
-                    block_target_id = getattr(target_user, "id", None)
+                    resolved = getattr(target_user, "id", None)
                 except Exception:
-                    block_target_id = None
+                    resolved = None
+                if first_word == "/whois":
+                    mention_target_id = resolved
+                else:
+                    block_target_id = resolved
         routed = route_child_message(bot, text, user.id,
                                      is_group=_msg_is_group(msg),
                                      user_name=user.first_name or "",
@@ -15284,7 +15952,9 @@ def _register_child_handlers(client: Client, bot_id: str):
                                      reply_to_user_id=(
                                          reply_user.id
                                          if reply_user else None),
-                                     block_target_id=block_target_id)
+                                     block_target_id=block_target_id,
+                                     chat_id=chat_id,
+                                     mention_target_id=mention_target_id)
         # (v1.1.20) route_child_message may have ticked a keyword
         # hit count — save it (the pre-route save above ran before
         # routing, so this is what persists the hit).
@@ -19062,6 +19732,81 @@ def register_master_handlers(app: Client):
                 sess["mode"] = "idle"
                 await show_screen(query, store, sess)
                 return
+            # -- (v1.1.54) scheduled broadcasts --------------------
+            if data.startswith("bbc_sched:"):
+                bot_id = data[len("bbc_sched:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                text, kb = scheduled_broadcasts_screen(bot)
+                await query.message.edit_text(text, reply_markup=kb)
+                return
+            if data.startswith("bbcsched_add:"):
+                bot_id = data[len("bbcsched_add:"):]
+                bot = store.get_bot(bot_id)
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                await query.message.edit_text(
+                    f"⏰ **{bot_display_name(bot)}** — Schedule karo\n\n"
+                    "Kisko bhejna hai? Pehle target chuno, phir "
+                    "date + time + message likhna:",
+                    reply_markup=bbc_sched_target_kb(bot),
+                )
+                return
+            if data.startswith("bbcsched_target:"):
+                rest = data[len("bbcsched_target:"):]
+                bot_id, _, target = rest.rpartition(":")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                if (target not in BBC_TARGET_LABELS
+                        or target == "one_group"):
+                    target = "all"
+                recipients = bot_broadcast_recipients(bot, target)
+                if not recipients:
+                    await query.message.edit_text(
+                        "📣 Koi user nahi hai 🙂",
+                        reply_markup=manage_kb(bot),
+                    )
+                    return
+                sess["mode"] = "bbc_sched_add"
+                sess["bot_id"] = bot_id
+                sess["bbc_sched_target"] = target
+                label = BBC_TARGET_LABELS[target]
+                unit = "groups" if target == "groups" else "users"
+                await query.message.edit_text(
+                    f"⏰ **{bot_display_name(bot)}** — Schedule karo "
+                    f"({label})\n\n"
+                    f"{len(recipients)} {unit} ko jayega.\n"
+                    "Is format me bhejo:\n"
+                    "`YYYY-MM-DD HH:MM | message`\n\n"
+                    f"Jaise: `2026-12-11 10:00 | Good morning! 🌞`\n"
+                    f"Max {MAX_BOT_BROADCAST_LEN} chars. "
+                    "Time IST me hota hai.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            if data.startswith("bbcsched_del:"):
+                rest = data[len("bbcsched_del:"):]
+                bot_id, _, entry_id = rest.rpartition(":")
+                bot = store.get_bot(bot_id) if bot_id else None
+                if not bot or bot["owner_id"] != user_id:
+                    return
+                ok = cancel_scheduled_broadcast(store, bot, entry_id)
+                if ok:
+                    log_event(
+                        store, bot["id"],
+                        "scheduled broadcast cancel kiya "
+                        f"({entry_id})")
+                text, kb = scheduled_broadcasts_screen(bot)
+                await query.message.edit_text(
+                    ("✅ Scheduled broadcast cancel ho gaya.\n\n"
+                     if ok else
+                     "❌ Ye scheduled broadcast nahi mila.\n\n")
+                    + text,
+                    reply_markup=kb,
+                )
+                return
             if data.startswith("key:"):
                 bot_id = data[4:]
                 bot = store.get_bot(bot_id)
@@ -19385,6 +20130,46 @@ def register_master_handlers(app: Client):
                 f"({label} — {len(recipients)} {unit} ko jayega):\n\n"
                 f"{text}\n\nBhejun?",
                 reply_markup=bbc_confirm_kb(),
+            )
+            return
+        if mode == "bbc_sched_add":
+            # (v1.1.54) Scheduled broadcast: "YYYY-MM-DD HH:MM |
+            # message" -> queue it for the 60s loop. The target
+            # was picked on the previous screen (sess
+            # bbc_sched_target); the date/time halves reuse the
+            # schedule parsing (parse_broadcast_send_at).
+            bot_id = sess.get("bot_id")
+            bot = store.get_bot(bot_id) if bot_id else None
+            if not bot:
+                await msg.reply_text("Bot nahi mila.")
+                sess["mode"] = "idle"
+                return
+            if "|" not in text:
+                await msg.reply_text(
+                    "Format: `YYYY-MM-DD HH:MM | message`\n"
+                    "Jaise: `2026-12-11 10:00 | Good morning! 🌞`",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            when, body = text.split("|", 1)
+            target = sess.get("bbc_sched_target") or "all"
+            ok, info = add_scheduled_broadcast(
+                store, bot, body, target, when)
+            if not ok:
+                await msg.reply_text(
+                    f"❌ {info}\nDobara bhejo ya Back dabao.",
+                    reply_markup=InlineKeyboardMarkup([[_back_btn()]]),
+                )
+                return
+            log_event(store, bot["id"],
+                      f"scheduled broadcast add: {when.strip()}")
+            sess["mode"] = "idle"
+            sess["bot_id"] = None
+            sess["bbc_sched_target"] = None
+            listing, kb = scheduled_broadcasts_screen(bot)
+            await msg.reply_text(
+                f"✅ {info}\n\n{listing}",
+                reply_markup=kb,
             )
             return
         if mode == "busermsg":

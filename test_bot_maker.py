@@ -2462,7 +2462,8 @@ class TestV116BotUsers(unittest.TestCase):
         users = self.store.get_bot(self.bot["id"])["users"]
         self.assertEqual(len(users), 2)
         self.assertEqual(users[0], {"id": 555, "name": "Rahul Kumar",
-                                     "last_seen": bm.today_ist_str()})
+                                     "last_seen": bm.today_ist_str(),
+                                     "first_seen": bm.today_ist_str()})
         self.assertEqual(bm.bot_user_ids(self.bot), [555, 777])
 
     def test_record_caps_at_200_oldest_dropped(self):
@@ -2480,7 +2481,8 @@ class TestV116BotUsers(unittest.TestCase):
                          [{"id": 111, "name": ""},
                           {"id": 222, "name": ""},
                           {"id": 333, "name": "New",
-                           "last_seen": bm.today_ist_str()}])
+                           "last_seen": bm.today_ist_str(),
+                           "first_seen": bm.today_ist_str()}])
         self.assertEqual(bm.bot_user_ids(self.bot), [111, 222, 333])
 
     def test_users_text_shows_first_ten_and_count(self):
@@ -2563,7 +2565,7 @@ class TestV116ChildRouteRecordsUser(unittest.IsolatedAsyncioTestCase):
         msg = _FakeChildMsg()
         await route(None, msg)
         got = self.store.get_bot(self.bot["id"])
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
         self.assertEqual(got["msg_count"], 1)
         self.assertTrue(any("/help" in t for t in msg.replied))
 
@@ -2596,7 +2598,7 @@ class TestV116ExportImport(unittest.TestCase):
         self.assertEqual(got["keywords"], {"price": "Plans dekho"})
         self.assertEqual(got["ai_model"], bm.AI_MODELS[1]["id"])
         self.assertEqual(got["schedules"][0]["text"], "Good morning!")
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
 
     def test_old_bot_backfilled_on_load(self):
         store, path = _make_store()
@@ -3718,7 +3720,7 @@ class TestV119Helpers(unittest.TestCase):
         self.assertEqual(got["cmd_count"], 0)
         self.assertEqual(got["cmd_counts"], {})
         # Users, keywords and everything else are untouched.
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
         self.assertEqual(got["keywords"], {"price": "plans dekho"})
         self.assertTrue(got["welcome_enabled"])
 
@@ -3887,7 +3889,7 @@ class TestV119NewUserAlert(unittest.IsolatedAsyncioTestCase):
 
             await route(None, _FakeChildMsg(555, "Rahul", "/start"))
             got = self.store.get_bot(self.bot["id"])
-            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
             self.assertEqual(got["msg_count"], 1)
             self.assertEqual(got["cmd_counts"], {"/start": 1})
             self.assertEqual(len(client.sent), 1)
@@ -4020,7 +4022,7 @@ class TestV119Flows(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(got["cmd_count"], 0)
             self.assertEqual(got["cmd_counts"], {})
             # Users and keywords survived the reset.
-            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+            self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
             self.assertEqual(got["keywords"], {"price": "plans dekho"})
             # The Stats screen now shows the empty top-commands line.
             q3 = await h.callback(f"bstats:{self.bot['id']}")
@@ -4493,7 +4495,7 @@ class TestV1110ChildRoute(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(msg2.replied, [bm.BOT_BLOCKED_MSG])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
 
     async def test_blocked_owner_message_still_works(self):
         # The bot's owner can never be blocked, so their messages
@@ -4609,7 +4611,7 @@ class TestV1110Flows(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls["start"], [self.bot["id"]])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 9)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
         self.assertTrue(any(e["event"] == "restart kiya"
                             for e in got["log"]))
 
@@ -6136,7 +6138,7 @@ class TestV1113ChildRoute(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(msg.replied, [bm.BANNED_WORD_NOTICE])
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
 
     async def test_normal_message_after_banned_still_works(self):
         route = await self._route()
@@ -6153,7 +6155,7 @@ class TestV1113ChildRoute(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg.replied[1], "Hiee! 🙂")
         got = self.store.get_bot(self.bot["id"])
         self.assertEqual(got["msg_count"], 1)
-        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str()}])
+        self.assertEqual(got["users"], [{"id": 555, "name": "Rahul", "last_seen": bm.today_ist_str(), "first_seen": bm.today_ist_str()}])
 
 
 class TestV1113Flows(unittest.IsolatedAsyncioTestCase):
@@ -12442,7 +12444,8 @@ class TestV1126(unittest.TestCase):
                          ["/start", "/help", "/about", "/feedback",
                           "/rules", "/id", "/time", "/report",
                           "/coin", "/poll", "/rps", "/8ball",
-                          "/trivia"])
+                          "/trivia", "/slots", "/couple", "/whois",
+                          "/calc"])
         descs = dict(menu)
         self.assertEqual(descs["/start"], "Bot start karo")
         self.assertEqual(descs["/id"], "Apni ID dekho")
@@ -12464,6 +12467,13 @@ class TestV1126(unittest.TestCase):
         # (v1.1.53) /trivia is the 13th base menu command — general
         # child-bot command, not template-only.
         self.assertEqual(descs["/trivia"], "Trivia sawal-jawab")
+        # (v1.1.54) /slots, /couple, /whois and /calc are the
+        # 14th–17th base menu commands — general child-bot
+        # commands, not template-only.
+        self.assertEqual(descs["/slots"], "Slot machine ghumao")
+        self.assertEqual(descs["/couple"], "Aaj ka couple dekho")
+        self.assertEqual(descs["/whois"], "User ki details dekho")
+        self.assertEqual(descs["/calc"], "Hisab karo")
         # only catches up now (cycle-43 open item, closed here).
         self.assertEqual(descs["/report"], "Problem report karo")
 
@@ -25895,6 +25905,549 @@ class TestV1153Flows(unittest.IsolatedAsyncioTestCase):
                               q5.message.edited[-1][0])
         finally:
             bm.stop_child, bm.start_child = old_stop, old_start
+
+
+# v1.1.54 — Child-bot /slots, /couple, /whois, /calc, and Broadcast
+# scheduling (My Bots -> Broadcast -> "⏰ Schedule karo").
+class TestV1154(unittest.TestCase):
+    """v1.1.54 pure tests: /slots (slot machine), /couple (couple
+    of the day), /whois (user details), /calc (safe arithmetic),
+    and scheduled broadcasts (queue + due + cancel + listing)."""
+
+    # Fixed "now": Wed 2026-12-09 09:30 IST (04:00 UTC).
+    NOW_UTC = datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc)
+    # Wed 2026-12-10 10:00 IST = 04:30 UTC — the due moment for
+    # the 2026-12-10 10:00 scheduled broadcast below.
+    DUE_UTC = datetime(2026, 12, 10, 4, 30, tzinfo=timezone.utc)
+    BEFORE_DUE_UTC = datetime(2026, 12, 10, 4, 29, tzinfo=timezone.utc)
+
+    def setUp(self):
+        self.store, self.path = _make_store()
+        self.bot = _make_bot(self.store)
+        self.store.set_bot(self.bot)
+
+    # -- (a) Child-bot /slots ----------------------------------------
+    def test_slots_spin_is_deterministic_with_seed(self):
+        rng = random.Random(7)
+        spin = bm.spin_slots(rng)
+        self.assertEqual(len(spin), 3)
+        for symbol in spin:
+            self.assertIn(symbol, bm.SLOT_SYMBOLS)
+        # Same seed, same spin.
+        self.assertEqual(spin, bm.spin_slots(random.Random(7)))
+        # Different seeds can differ (not asserted — only that a
+        # spin is always three known symbols).
+        self.assertEqual(len(bm.SLOT_SYMBOLS), 6)
+
+    def test_slots_result_jackpot_pair_and_miss(self):
+        jackpot = bm.slots_result_text(("🍒", "🍒", "🍒"))
+        self.assertIn("JACKPOT", jackpot)
+        self.assertIn("🍒 | 🍒 | 🍒", jackpot)
+        pair = bm.slots_result_text(("🍋", "🍋", "⭐"))
+        self.assertIn("chhota win", pair)
+        self.assertNotIn("JACKPOT", pair)
+        miss = bm.slots_result_text(("🍒", "🍋", "⭐"))
+        self.assertIn("phir se ghumao", miss)
+        self.assertNotIn("JACKPOT", miss)
+        self.assertNotIn("chhota win", miss)
+
+    def test_slots_router_replies_and_never_counted(self):
+        r = bm.route_child_message(self.bot, "/slots", 555)
+        self.assertTrue(r["text"].startswith("🎰 "))
+        self.assertFalse(r["ai"])
+        bm.record_bot_message(self.bot, "/slots", user_id=555)
+        self.assertNotIn("/slots", self.bot.get("cmd_counts", {}))
+        self.assertEqual(self.bot.get("cmd_count", 0), 0)
+
+    def test_slots_reserved_menu_help(self):
+        self.assertIsNone(bm.validate_custom_command_name("/slots"))
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertIn(("/slots", "Slot machine ghumao"), menu)
+        self.assertIn("/slots", bm.help_text(self.bot))
+
+    # -- (b) Child-bot /couple --------------------------------------
+    def test_pick_couple_deterministic_and_needs_two(self):
+        pair = bm.pick_couple_pair([11, 22, 33], "g:2026-12-09")
+        self.assertIsNotNone(pair)
+        self.assertEqual(len(set(pair)), 2)
+        for uid in pair:
+            self.assertIn(uid, [11, 22, 33])
+        # Same seed, same pair; a different day seed is a
+        # different draw (same members, same order not required).
+        self.assertEqual(pair,
+                         bm.pick_couple_pair([33, 11, 22],
+                                             "g:2026-12-09"))
+        self.assertIsNone(bm.pick_couple_pair([11], "g:2026-12-09"))
+        self.assertIsNone(bm.pick_couple_pair([], "g:2026-12-09"))
+
+    def test_record_group_user_tracks_members(self):
+        bm.record_group_user(self.bot, -100, 11)
+        bm.record_group_user(self.bot, -100, 22)
+        bm.record_group_user(self.bot, -100, 11)  # duplicate: no-op
+        bm.record_group_user(self.bot, -200, 33)
+        self.assertEqual(bm.group_users_for(self.bot, -100), [11, 22])
+        self.assertEqual(bm.group_users_for(self.bot, -200), [33])
+        self.assertEqual(bm.group_users_for(self.bot, -300), [])
+        # Positive chat ids (DMs) and non-int ids never record.
+        bm.record_group_user(self.bot, 100, 44)
+        bm.record_group_user(self.bot, -100, "nope")
+        self.assertEqual(bm.group_users_for(self.bot, 100), [])
+        self.assertEqual(bm.group_users_for(self.bot, -100), [11, 22])
+
+    def test_couple_router_group_only_and_needs_two_members(self):
+        r = bm.route_child_message(self.bot, "/couple", 555)
+        self.assertIn("sirf group me", r["text"])
+        self.assertFalse(r["ai"])
+        bm.record_group_user(self.bot, -100, 11)
+        r = bm.route_child_message(self.bot, "/couple", 555,
+                                   is_group=True, chat_id=-100)
+        self.assertIn("kam se kam 2 members", r["text"])
+
+    def test_couple_router_same_pair_all_day(self):
+        for uid, name in ((11, "Asha"), (22, "Ravi"), (33, "Meena")):
+            bm.record_bot_user(self.bot, uid, name)
+            bm.record_group_user(self.bot, -100, uid)
+        r1 = bm.route_child_message(self.bot, "/couple", 555,
+                                    now=self.NOW_UTC, is_group=True,
+                                    chat_id=-100)
+        r2 = bm.route_child_message(self.bot, "/couple", 555,
+                                    now=self.NOW_UTC, is_group=True,
+                                    chat_id=-100)
+        self.assertEqual(r1["text"], r2["text"])
+        self.assertIn("Aaj ka couple", r1["text"])
+        # Both names in the reply are first names of group members.
+        self.assertTrue(any(n in r1["text"]
+                            for n in ("Asha", "Ravi", "Meena")))
+
+    def test_couple_router_never_counted_and_reserved(self):
+        bm.record_bot_message(self.bot, "/couple", user_id=555)
+        self.assertNotIn("/couple", self.bot.get("cmd_counts", {}))
+        self.assertIsNone(bm.validate_custom_command_name("/couple"))
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertIn(("/couple", "Aaj ka couple dekho"), menu)
+        self.assertIn("/couple", bm.help_text(self.bot))
+
+    # -- (c) Child-bot /whois ----------------------------------------
+    def _seed_user(self, uid=555, name="Ravi", msgs=3):
+        bm.record_bot_user(self.bot, uid, name, now=self.NOW_UTC)
+        for _ in range(msgs):
+            bm.record_user_msg(self.bot, uid)
+        return uid
+
+    def test_whois_self_no_id_for_non_owner(self):
+        self._seed_user()
+        r = bm.route_child_message(self.bot, "/whois", 555)
+        self.assertIn("Ravi", r["text"])
+        self.assertIn("09 Dec 2026", r["text"])
+        self.assertIn("Messages: 3", r["text"])
+        self.assertNotIn("555", r["text"])
+        self.assertNotIn("Blocked", r["text"])
+        self.assertFalse(r["ai"])
+
+    def test_whois_owner_sees_id_and_blocked(self):
+        self._seed_user()
+        r = bm.route_child_message(self.bot, "/whois 555", 111)
+        # The requester here (111) is the bot owner.
+        self.assertIn("ID: 555", r["text"])
+        self.assertIn("Blocked: Nahi", r["text"])
+        self.bot["blocked_users"] = [555]
+        r = bm.route_child_message(self.bot, "/whois 555", 111)
+        self.assertIn("Blocked: Haan", r["text"])
+
+    def test_whois_reply_target_and_mention(self):
+        self._seed_user()
+        self._seed_user(uid=777, name="Asha", msgs=1)
+        # Reply to Asha's message.
+        r = bm.route_child_message(self.bot, "/whois", 555,
+                                   reply_to_user_id=777)
+        self.assertIn("Asha", r["text"])
+        self.assertIn("Messages: 1", r["text"])
+        # @username resolved by the handler.
+        r = bm.route_child_message(self.bot, "/whois @asha", 555,
+                                   mention_target_id=777)
+        self.assertIn("Asha", r["text"])
+        # @username that did not resolve is an error, never self.
+        r = bm.route_child_message(self.bot, "/whois @nope", 555)
+        self.assertIn("nahi mila", r["text"])
+        self.assertNotIn("Ravi", r["text"])
+        # Numeric id of an unknown user.
+        r = bm.route_child_message(self.bot, "/whois 999", 555)
+        self.assertIn("mila nahi", r["text"])
+
+    def test_whois_first_seen_stamped_once(self):
+        bm.record_bot_user(self.bot, 555, "Ravi",
+                           now=datetime(2026, 12, 1, 4, 0,
+                                        tzinfo=timezone.utc))
+        bm.record_bot_user(self.bot, 555, "Ravi Kumar",
+                           now=self.NOW_UTC)
+        entry = [u for u in self.bot["users"]
+                 if u["id"] == 555][0]
+        self.assertEqual(entry["first_seen"], "2026-12-01")
+        self.assertEqual(entry["last_seen"], "2026-12-09")
+        self.assertEqual(entry["name"], "Ravi Kumar")
+
+    def test_whois_reserved_menu_help(self):
+        self.assertIsNone(bm.validate_custom_command_name("/whois"))
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertIn(("/whois", "User ki details dekho"), menu)
+        self.assertIn("/whois", bm.help_text(self.bot))
+
+    # -- (d) Child-bot /calc ----------------------------------------
+    def test_calc_eval_arithmetic(self):
+        self.assertEqual(bm.calc_eval("2+3*4"), (True, 14))
+        self.assertEqual(bm.calc_eval("(2+3)*4"), (True, 20))
+        self.assertEqual(bm.calc_eval("10/4"), (True, 2.5))
+        self.assertEqual(bm.calc_eval("2**3"), (True, 8))
+        self.assertEqual(bm.calc_eval("7%3"), (True, 1))
+        self.assertEqual(bm.calc_eval("-5+3"), (True, -2))
+        self.assertEqual(bm.calc_eval("1.5*2"), (True, 3.0))
+        self.assertEqual(bm.calc_eval("  6 - 2  "), (True, 4))
+
+    def test_calc_eval_rejects_unsafe_and_bad(self):
+        self.assertEqual(bm.calc_eval(""), (False, "empty"))
+        self.assertEqual(bm.calc_eval("1/0"), (False, "zero"))
+        self.assertEqual(bm.calc_eval("x+1"), (False, "bad"))
+        self.assertEqual(bm.calc_eval("abs(-1)"), (False, "bad"))
+        self.assertEqual(bm.calc_eval("__import__('os')"),
+                         (False, "bad"))
+        self.assertEqual(bm.calc_eval("[1,2]"), (False, "bad"))
+        self.assertEqual(bm.calc_eval("2+"), (False, "bad"))
+        self.assertEqual(bm.calc_eval("1" * 101), (False, "too_long"))
+        self.assertEqual(bm.calc_eval("10**1001"), (False, "bad"))
+
+    def test_calc_router_usage_result_and_errors(self):
+        for bare in ("/calc", "/calc   "):
+            r = bm.route_child_message(self.bot, bare, 555)
+            self.assertIn("/calc <hisab>", r["text"])
+        r = bm.route_child_message(self.bot, "/calc 2+3*4", 555)
+        self.assertEqual(r["text"], "🧮 2+3*4 = 14")
+        self.assertFalse(r["ai"])
+        r = bm.route_child_message(self.bot, "/calc 1/0", 555)
+        self.assertIn("Zero se divide", r["text"])
+        r = bm.route_child_message(self.bot, "/calc hello", 555)
+        self.assertIn("Samajh nahi aaya", r["text"])
+
+    def test_calc_never_counted_and_reserved(self):
+        bm.record_bot_message(self.bot, "/calc 1+1", user_id=555)
+        self.assertNotIn("/calc", self.bot.get("cmd_counts", {}))
+        self.assertIsNone(bm.validate_custom_command_name("/calc"))
+        menu = bm.build_child_menu_commands(self.bot)
+        self.assertIn(("/calc", "Hisab karo"), menu)
+        self.assertIn("/calc", bm.help_text(self.bot))
+
+    # -- (e) Broadcast scheduling ------------------------------------
+    def test_parse_broadcast_send_at(self):
+        self.assertEqual(bm.parse_broadcast_send_at("2026-12-11 10:00"),
+                         "2026-12-11 10:00")
+        self.assertEqual(bm.parse_broadcast_send_at(" 2026-12-11 09:05 "),
+                         "2026-12-11 09:05")
+        self.assertIsNone(bm.parse_broadcast_send_at("2026-02-30 10:00"))
+        self.assertIsNone(bm.parse_broadcast_send_at("2026-12-11 25:00"))
+        self.assertIsNone(bm.parse_broadcast_send_at("2026-12-11"))
+        self.assertIsNone(bm.parse_broadcast_send_at("10:00"))
+        self.assertIsNone(bm.parse_broadcast_send_at(""))
+        self.assertIsNone(bm.parse_broadcast_send_at("kal 10 baje"))
+
+    def test_add_scheduled_broadcast(self):
+        ok, info = bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello scheduled!", "all",
+            "2026-12-10 10:00", now=self.NOW_UTC)
+        self.assertTrue(ok, info)
+        self.assertIn("Scheduled broadcast set ho gaya", info)
+        entries = bm.scheduled_broadcasts(self.bot)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["text"], "Hello scheduled!")
+        self.assertEqual(entries[0]["target"], "all")
+        self.assertEqual(entries[0]["send_at"], "2026-12-10 10:00")
+        self.assertFalse(entries[0]["sent"])
+        self.assertEqual(entries[0]["sent_count"], 0)
+
+    def test_add_scheduled_broadcast_rejects_bad_input(self):
+        # Past time.
+        ok, info = bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hi", "all", "2026-12-09 08:00",
+            now=self.NOW_UTC)
+        self.assertFalse(ok)
+        self.assertIn("beet gaya", info)
+        # Bad format.
+        ok, info = bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hi", "all", "kal 10 baje",
+            now=self.NOW_UTC)
+        self.assertFalse(ok)
+        self.assertIn("YYYY-MM-DD HH:MM", info)
+        # Empty / too-long text.
+        ok, _ = bm.add_scheduled_broadcast(
+            self.store, self.bot, "   ", "all", "2026-12-10 10:00",
+            now=self.NOW_UTC)
+        self.assertFalse(ok)
+        ok, _ = bm.add_scheduled_broadcast(
+            self.store, self.bot, "x" * 501, "all",
+            "2026-12-10 10:00", now=self.NOW_UTC)
+        self.assertFalse(ok)
+        # Unknown target falls back to "all"; one_group too.
+        ok, _ = bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hi", "one_group",
+            "2026-12-10 10:00", now=self.NOW_UTC)
+        self.assertTrue(ok)
+        self.assertEqual(bm.scheduled_broadcasts(self.bot)[0]["target"],
+                         "all")
+
+    def test_add_scheduled_broadcast_cap(self):
+        for i in range(3):
+            ok, info = bm.add_scheduled_broadcast(
+                self.store, self.bot, f"Msg {i}", "all",
+                f"2026-12-1{i} 10:00", now=self.NOW_UTC)
+            self.assertTrue(ok, info)
+        ok, info = bm.add_scheduled_broadcast(
+            self.store, self.bot, "Msg 3", "all", "2026-12-13 10:00",
+            now=self.NOW_UTC)
+        self.assertFalse(ok)
+        self.assertIn("Max 3", info)
+
+    def test_cancel_scheduled_broadcast(self):
+        bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello", "all", "2026-12-10 10:00",
+            now=self.NOW_UTC)
+        entry_id = bm.scheduled_broadcasts(self.bot)[0]["id"]
+        self.assertTrue(bm.cancel_scheduled_broadcast(
+            self.store, self.bot, entry_id))
+        self.assertEqual(bm.scheduled_broadcasts(self.bot), [])
+        self.assertFalse(bm.cancel_scheduled_broadcast(
+            self.store, self.bot, entry_id))
+        self.assertFalse(bm.cancel_scheduled_broadcast(
+            self.store, self.bot, "nope"))
+
+    def test_due_scheduled_broadcasts(self):
+        bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello", "all", "2026-12-10 10:00",
+            now=self.NOW_UTC)
+        self.assertEqual(bm.due_scheduled_broadcasts(
+            self.store, now=self.BEFORE_DUE_UTC), [])
+        due = bm.due_scheduled_broadcasts(self.store, now=self.DUE_UTC)
+        self.assertEqual(len(due), 1)
+        self.assertIs(due[0][0], self.bot)
+        # OFF bot: never due.
+        self.bot["on"] = False
+        self.store.set_bot(self.bot)
+        self.assertEqual(bm.due_scheduled_broadcasts(
+            self.store, now=self.DUE_UTC), [])
+        # Sent entry: never due again.
+        self.bot["on"] = True
+        bm.scheduled_broadcasts(self.bot)[0]["sent"] = True
+        self.store.set_bot(self.bot)
+        self.assertEqual(bm.due_scheduled_broadcasts(
+            self.store, now=self.DUE_UTC), [])
+
+    def test_scheduled_broadcasts_text(self):
+        self.assertIn("koi scheduled broadcast",
+                      bm.scheduled_broadcasts_text(self.bot))
+        bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello scheduled!", "groups",
+            "2026-12-10 10:00", now=self.NOW_UTC)
+        text = bm.scheduled_broadcasts_text(self.bot)
+        self.assertIn("2026-12-10 10:00", text)
+        self.assertIn("Groups only", text)
+        self.assertIn("Pending", text)
+        self.assertIn("Hello scheduled!", text)
+
+    def test_normalize_scheduled_broadcasts(self):
+        self.bot["scheduled_broadcasts"] = "nope"
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["scheduled_broadcasts"], [])
+        self.bot["scheduled_broadcasts"] = [
+            {"id": "a", "text": "Hi", "target": "all",
+             "send_at": "2026-12-10 10:00", "sent": False},
+            {"id": "b", "text": "Bad", "send_at": "not-a-date"},
+            "junk",
+        ]
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(
+            [e["id"] for e in self.bot["scheduled_broadcasts"]], ["a"])
+        self.bot["group_users"] = {"-100": [11, "x", 22], "-200": "no"}
+        bm._normalize_bot_fields(self.bot)
+        self.assertEqual(self.bot["group_users"], {"-100": [11, 22]})
+
+    def test_bbc_target_kb_has_schedule_button(self):
+        cbs = _kb_callbacks(bm.bbc_target_kb(self.bot))
+        self.assertIn(f"bbc_sched:{self.bot['id']}", cbs)
+
+    def test_scheduled_broadcasts_screen(self):
+        bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello", "all", "2026-12-10 10:00",
+            now=self.NOW_UTC)
+        entry_id = bm.scheduled_broadcasts(self.bot)[0]["id"]
+        text, kb = bm.scheduled_broadcasts_screen(self.bot)
+        self.assertIn("Scheduled broadcasts", text)
+        self.assertIn("2026-12-10 10:00", text)
+        cbs = _kb_callbacks(kb)
+        self.assertIn(f"bbcsched_add:{self.bot['id']}", cbs)
+        self.assertIn(f"bbcsched_del:{self.bot['id']}:{entry_id}", cbs)
+
+    def test_sched_target_kb_excludes_one_group(self):
+        cbs = _kb_callbacks(bm.bbc_sched_target_kb(self.bot))
+        self.assertIn(f"bbcsched_target:{self.bot['id']}:all", cbs)
+        self.assertIn(f"bbcsched_target:{self.bot['id']}:groups", cbs)
+        self.assertFalse(any(c.endswith(":one_group") for c in cbs))
+
+
+class TestV1154Flows(unittest.IsolatedAsyncioTestCase):
+    """v1.1.54 flows: scheduled-broadcast UI + the 60s-loop tick."""
+
+    OWNER = 7966027018
+
+    def setUp(self):
+        self.store, _ = _make_store()
+        self.bot = _make_bot(self.store, owner=self.OWNER)
+        bm.record_bot_user(self.bot, 555, "Ravi")
+        self.store.set_bot(self.bot)
+        self._old_clients = dict(bm.CHILD_CLIENTS)
+        bm.CHILD_CLIENTS.clear()
+
+    def tearDown(self):
+        bm.CHILD_CLIENTS.clear()
+        bm.CHILD_CLIENTS.update(self._old_clients)
+
+    async def test_bbc_sched_flow_add_and_cancel(self):
+        async with _MasterHarness(self.store,
+                                  user_id=self.OWNER) as h:
+            h.sess()["nav"].push("manage", bot_id=self.bot["id"])
+            q = await h.callback(f"bbc_sched:{self.bot['id']}")
+            self.assertIn("Scheduled broadcasts",
+                          q.message.edited[-1][0])
+            self.assertIn(f"bbcsched_add:{self.bot['id']}",
+                          _kb_callbacks(q.message.edited[-1][1]))
+            q = await h.callback(f"bbcsched_add:{self.bot['id']}")
+            self.assertIn("Schedule karo", q.message.edited[-1][0])
+            self.assertIn(
+                f"bbcsched_target:{self.bot['id']}:all",
+                _kb_callbacks(q.message.edited[-1][1]))
+            q = await h.callback(
+                f"bbcsched_target:{self.bot['id']}:all")
+            self.assertIn("YYYY-MM-DD HH:MM",
+                          q.message.edited[-1][0])
+            self.assertEqual(h.sess()["mode"], "bbc_sched_add")
+            # Bad format first — stays in the flow with an error.
+            msg = await h.text("kal 10 baje | Hello!")
+            self.assertIn("❌", msg.replied[-1][0])
+            self.assertEqual(h.sess()["mode"], "bbc_sched_add")
+            # Then the real one (tomorrow, so it is in the future).
+            msg = await h.text("2026-12-11 10:00 | Hello scheduled!")
+            self.assertIn("Scheduled broadcast set ho gaya",
+                          msg.replied[-1][0])
+            self.assertEqual(h.sess()["mode"], "idle")
+            got = self.store.get_bot(self.bot["id"])
+            entries = bm.scheduled_broadcasts(got)
+            self.assertEqual(len(entries), 1)
+            self.assertEqual(entries[0]["text"], "Hello scheduled!")
+            self.assertEqual(entries[0]["target"], "all")
+            # Cancel it from the list screen.
+            q = await h.callback(
+                f"bbcsched_del:{self.bot['id']}:{entries[0]['id']}")
+            self.assertIn("cancel ho gaya", q.message.edited[-1][0])
+            self.assertEqual(
+                bm.scheduled_broadcasts(
+                    self.store.get_bot(self.bot["id"])), [])
+
+    async def test_bbc_sched_other_user_cannot(self):
+        async with _MasterHarness(self.store, user_id=999) as h:
+            q = await h.callback(f"bbc_sched:{self.bot['id']}")
+            self.assertEqual(q.message.edited, [])
+            self.assertEqual(
+                bm.scheduled_broadcasts(
+                    self.store.get_bot(self.bot["id"])), [])
+
+    async def test_scheduled_broadcast_tick_sends_once(self):
+        class _FakeClient:
+            def __init__(self):
+                self.sent = []
+
+            async def send_message(self, uid, text):
+                self.sent.append((uid, text))
+                return None
+
+        fake = _FakeClient()
+        bm.CHILD_CLIENTS[self.bot["id"]] = fake
+        ok, _ = bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello scheduled!", "all",
+            "2026-12-10 10:00",
+            now=datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc))
+        self.assertTrue(ok)
+        sent = await bm.run_scheduled_broadcast_tick(
+            self.store,
+            now=datetime(2026, 12, 10, 4, 30, tzinfo=timezone.utc))
+        self.assertEqual(sent, 1)
+        self.assertEqual(fake.sent, [(555, "Hello scheduled!")])
+        got = self.store.get_bot(self.bot["id"])
+        entry = bm.scheduled_broadcasts(got)[0]
+        self.assertTrue(entry["sent"])
+        self.assertEqual(entry["sent_count"], 1)
+        self.assertIsNotNone(entry["sent_at"])
+        # Second tick: nothing more to send.
+        sent = await bm.run_scheduled_broadcast_tick(
+            self.store,
+            now=datetime(2026, 12, 10, 4, 31, tzinfo=timezone.utc))
+        self.assertEqual(sent, 0)
+        self.assertEqual(len(fake.sent), 1)
+
+    async def test_scheduled_broadcast_tick_skips_dead_client(self):
+        bm.add_scheduled_broadcast(
+            self.store, self.bot, "Hello", "all", "2026-12-10 10:00",
+            now=datetime(2026, 12, 9, 4, 0, tzinfo=timezone.utc))
+        # No client registered for this bot — not marked sent.
+        sent = await bm.run_scheduled_broadcast_tick(
+            self.store,
+            now=datetime(2026, 12, 10, 4, 30, tzinfo=timezone.utc))
+        self.assertEqual(sent, 0)
+        entry = bm.scheduled_broadcasts(
+            self.store.get_bot(self.bot["id"]))[0]
+        self.assertFalse(entry["sent"])
+
+    async def test_group_messages_record_members_for_couple(self):
+        # End-to-end through the real child _route handler: two
+        # group messages record the members, then /couple in the
+        # same group names the pair.
+        old_store, old_sessions = bm.STORE, bm.SESSIONS
+        old_master = bm.MASTER_CLIENT
+        bm.STORE = self.store
+        bm.SESSIONS = {}
+        bm.MASTER_CLIENT = _FakeMasterClient()
+        try:
+            self.bot["ai_chat"] = False
+            self.store.set_bot(self.bot)
+            app = Client("t-child-v1154", api_id=123, api_hash="abc")
+            bm._register_child_handlers(app, self.bot["id"])
+            await asyncio.sleep(0.1)
+            route = None
+            for handlers in app.dispatcher.groups.values():
+                for hh in handlers:
+                    if hh.callback.__name__ == "_route":
+                        route = hh.callback
+            self.assertIsNotNone(route)
+
+            class _FakeChat:
+                def __init__(self, cid):
+                    self.id = cid
+                    self.type = "group"
+
+            def _group_msg(uid, name, text):
+                msg = TestV1110ChildRoute._FakeChildMsg(uid, name, text)
+                msg.chat = _FakeChat(-100)
+                return msg
+
+            await route(None, _group_msg(11, "Asha", "hi there"))
+            await route(None, _group_msg(22, "Ravi", "hello dost"))
+            got = self.store.get_bot(self.bot["id"])
+            self.assertEqual(bm.group_users_for(got, -100), [11, 22])
+            msg = _group_msg(11, "Asha", "/couple")
+            await route(None, msg)
+            self.assertEqual(len(msg.replied), 1)
+            self.assertIn("Aaj ka couple", msg.replied[0])
+            self.assertIn("Asha", msg.replied[0])
+            self.assertIn("Ravi", msg.replied[0])
+        finally:
+            bm.STORE = old_store
+            bm.SESSIONS = old_sessions
+            bm.MASTER_CLIENT = old_master
 
 
 if __name__ == "__main__":

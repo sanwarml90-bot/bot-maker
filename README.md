@@ -1,7 +1,51 @@
-# Bot Creater v1.1.53 🤖
+# Bot Creater v1.1.54 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.54 — Child-bot /slots, /couple, /whois, /calc, Broadcast scheduling (2026-12-10)
+
+Cycle 52 of the 30-min improvement loop.
+
+- **🎰 Child-bot /slots** — Har bot ke liye slot machine:
+  `/slots` likho, bot 3 random reels (🍒🍋⭐💎🔔🍇) ghumata hai —
+  teenon ek jaise = JACKPOT, koi do ek jaise = chhota win, warna
+  try-again line. Koi coins/betting nahi, sirf fun. DM + group
+  dono me, menu + /help me listed hai, custom /slots banane se
+  reserved hai. Kabhi counted nahi hota (cmd_counts me nahi gina
+  jata) aur AI ko trigger nahi karta.
+- **💑 Child-bot /couple** — Couple of the day, group-only:
+  `/couple` likho, bot group ke dekhe hue members me se aaj ka
+  couple chunta hai — IST date se deterministic (poora din wahi
+  pair, agle din naya). Kam se kam 2 members ko pehle bot se
+  baat karni hogi, warna polite line. Sirf first names dikhte
+  hain. DM me group-only line milti hai. Menu + /help me listed
+  hai, custom /couple banane se reserved hai, kabhi counted
+  nahi hota.
+- **👤 Child-bot /whois** — User details: `/whois` (khud), kisi
+  ke message par reply karke `/whois`, `/whois @username` ya
+  `/whois <id>` — naam, pehli baar kab mila (IST date), aur is
+  bot ko kitne messages bheje. Bot owner ko ID aur blocked
+  status bhi dikhta hai; baaki sab ko kabhi ID nahi dikhti.
+  DM + group dono me, menu + /help me listed hai, custom /whois
+  banane se reserved hai, kabhi counted nahi hota.
+- **🧮 Child-bot /calc** — Safe arithmetic: `/calc 2+3*4` likho,
+  bot `= 14` deta hai. Sirf ast parsing (eval/exec kabhi nahi)
+  — + - * / % ** ( ) aur decimals allowed; naam, calls ya
+  attributes reject hote hain, divide-by-zero aur 100+ chars
+  wale expressions pe friendly error. DM + group dono me, menu
+  + /help me listed hai, custom /calc banane se reserved hai,
+  kabhi counted nahi hota.
+- **⏰ Broadcast scheduling** — My Bots → bot detail → Broadcast
+  pe naya "⏰ Schedule karo" option: target chuno (All / Active
+  / DM only / Groups only), phir `YYYY-MM-DD HH:MM | message`
+  likho (wahi date/time format jo Schedules use karte hain) —
+  broadcast us IST time pe khud-bakhud bhej diya jata hai (60s
+  loop, daily schedules wali jagah). Max 3 pending per bot;
+  pending broadcasts list se cancel kiye ja sakte hain, aur
+  bhej diya gaya broadcast normal broadcast history me aata hai.
+- **Tests:** 1667 tests, sab pass (baseline 1633 tha, +34 naye
+  tests).
 
 ## v1.1.53 — Meme Bot template, child-bot /trivia, Stats "Is hafte ke blocks", per-bot Night mode, My Bots bulk On/Off (2026-12-10)
 
