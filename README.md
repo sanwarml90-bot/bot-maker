@@ -1,7 +1,26 @@
-# Bot Creater v1.1.58 🤖
+# Bot Creater v1.1.59 🤖
 
 Ek Telegram **master bot** jisse users apna khud ka bot bana sakte hain —
 **bina code, bina hosting**. AI se baat karo, bot ready!
+
+## v1.1.59 — Live AI outage fix: dead OpenRouter models removed, agent gate accepts greetings (2026-12-11)
+
+Sanji live (23:03 IST): "AI se jawab nahi aaya: OpenRouter: reply reject hua (quality gate) | Groq: reply reject hua (quality gate)".
+
+- **💀 Dead OpenRouter :free models removed** — 2026-12-11 live list
+  (GET https://openrouter.ai/api/v1/models, sirf 11 :free ids bache):
+  `particle-ai/particle-1:free` 404 karta hai, list se hata diya (9 models
+  bache). Baaki list wahi — gemma-4-31b/26b, nemotron (ultra, nano,
+  3.5-lightning, 3.5-super-vl), flint-v1.1, muse-ember-1.1, lfm-3-1.7b.
+- **🤖 Agent gate ab greetings accept karta hai** — pehle ek plain
+  greeting ("Hello! How can I assist you today? 😊") JSON na hone par
+  reject ho jata tha, to poora build fail ho jata tha jabki model ne
+  jawab diya tha. Ab chhota plain reply pass hota hai — loop use step
+  ka progress note dikhata hai aur agle batch ke liye nudge karta hai.
+  Khali reply, refusal aur confused rambling ab bhi reject hote hain.
+- **🧪 Tests** — 1760 tests: agent-gate greeting/refusal/JSON checks
+  naye; do pre-existing date flakes bhi fix hue (Dec 9 wala fixed
+  NOW_UTC aur hardcoded 2026-12-11 date).
 
 ## v1.1.58 — Child-bot /coinflip, Yoga Bot template, per-group /rank + /top, /ping, Owner Panel "Saare AFK users" (2026-12-10)
 

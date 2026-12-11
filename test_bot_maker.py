@@ -593,7 +593,7 @@ class TestOwnerPanel(unittest.TestCase):
         self.assertEqual(self.store.get_ai_model(), "auto")
 
     def test_no_dead_model_ids_in_openrouter_list(self):
-        # Ids that left the 2026-12-09 live free list must not appear
+        # Ids that left the 2026-12-11 live free list must not appear
         # anywhere in the OpenRouter list or picker — they 404 now.
         dead = {
             "baidu/ernie-5.5-flash-preview:free",
@@ -601,11 +601,12 @@ class TestOwnerPanel(unittest.TestCase):
             "cohere/north-mini-code:free",
             "recursive/flint-v1.0:free",
             "openrouter/free",
+            "particle-ai/particle-1:free",
         }
         ids = [m["id"] for m in bm.AI_MODELS]
         self.assertFalse(dead & set(ids))
         self.assertFalse(dead & set(bm.AI_PROVIDERS["openrouter"]["models"]))
-        self.assertEqual(len(ids), 10)
+        self.assertEqual(len(ids), 9)
 
     def test_stale_saved_model_falls_back_to_default(self):
         # A model saved from the old picker (no longer served free)
@@ -775,9 +776,9 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(err)
         self.assertEqual(content, "groq se jawab, sab badhiya!")
         providers = [p for p, _ in calls]
-        # All 10 live OpenRouter models fail first, then Groq wins.
-        self.assertEqual(providers[:10], ["openrouter"] * 10)
-        self.assertEqual(calls[10], ("groq", "openai/gpt-oss-120b"))
+        # All 9 live OpenRouter models fail first, then Groq wins.
+        self.assertEqual(providers[:9], ["openrouter"] * 9)
+        self.assertEqual(calls[9], ("groq", "openai/gpt-oss-120b"))
 
     async def test_keyless_providers_never_called(self):
         """Only OpenRouter has a key — Groq/Gemini are never called."""
@@ -855,7 +856,7 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
 
     async def test_picker_lists_match_live_free_list(self):
         """Provider/model lists: Groq + Gemini stay Chulbuli's exact
-        lists; OpenRouter is the 2026-12-09 live free list (10 ids)."""
+        lists; OpenRouter is the 2026-12-11 live free list (9 ids)."""
         self.assertEqual(bm.AI_PROVIDER_ORDER,
                          ["openrouter", "groq", "gemini"])
         self.assertEqual(bm.AI_PROVIDERS["openrouter"]["models"], [
@@ -865,7 +866,6 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
             "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
             "nvidia/nemotron-3.5-lightning:free",
             "nvidia/nemotron-3.5-super-vl:free",
-            "particle-ai/particle-1:free",
             "recursive/flint-v1.1:free",
             "meta/muse-ember-1.1:free",
             "liquid/lfm-3-1.7b:free",
@@ -883,6 +883,37 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
         # The openrouter picker shows the same ids, in the same order.
         self.assertEqual([m["id"] for m in bm.AI_MODELS],
                          bm.AI_PROVIDERS["openrouter"]["models"])
+
+    def test_agent_gate_accepts_plain_greeting(self):
+        # v1.1.59 live bug (Dec 11): a model answering with a plain
+        # greeting ("Hello! How can I assist you today?") was rejected
+        # by the agent gate, so the whole build failed even though a
+        # model had answered. A short plain reply now passes — the loop
+        # shows it as progress and nudges for the next batch.
+        self.assertTrue(bm._ai_agent_reply_ok(
+            "Hello! How can I assist you today? \U0001f60a"))
+        self.assertTrue(bm._ai_agent_reply_ok("hii, batao kya banana hai?"))
+
+    def test_agent_gate_still_rejects_refusal_and_empty(self):
+        self.assertFalse(bm._ai_agent_reply_ok(""))
+        self.assertFalse(bm._ai_agent_reply_ok(
+            "I'm sorry, but I can't help with that."))
+        self.assertFalse(bm._ai_agent_reply_ok(
+            "Mmm, okay, wait no — I'm getting confused now."))
+
+    def test_agent_gate_still_accepts_json_and_complete(self):
+        self.assertTrue(bm._ai_agent_reply_ok(
+            '{"actions": [{"action": "create_command", '
+            '"command": "/hi", "text": "hello"}]}'))
+        self.assertTrue(bm._ai_agent_reply_ok("ho gaya /complete"))
+
+    def test_chat_gate_accepts_greeting(self):
+        # Same greeting through the chat gate (was already fine — pin it).
+        self.assertTrue(bm._ai_reply_ok(
+            "Hello! How can I assist you today? \U0001f60a", "hi"))
+        self.assertFalse(bm._ai_reply_ok("", "hi"))
+        self.assertFalse(bm._ai_reply_ok(
+            "I'm sorry, but I can't help with that.", "hi"))
 
     async def test_provider_picker_drives_chain(self):
         """Picked provider goes first; picked model goes first within it."""
@@ -916,10 +947,12 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0],
                          ("openrouter", "google/gemma-4-26b-a4b-it:free"))
 
-    async def test_agent_gate_rejects_plain_reply_tries_next(self):
-        """Agent chain: a plain non-JSON reply (no /complete) is rejected
-        and the next model is tried; a valid JSON batch is accepted."""
-        self._set_keys(OPENROUTER_API_KEY="sk-or-testkey123")
+    async def test_agent_gate_accepts_short_plain_reply(self):
+        """v1.1.59: a short plain reply (no JSON, no /complete) is
+        ACCEPTED as the agent step's content — the loop shows it as
+        progress and nudges for the next batch — instead of burning
+        the whole chain on a greeting. The next model is NOT tried."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-test")
         calls = []
         replies = [
             "haan, main tumhara bot bana dunga, bas batao kaisa chahiye",
@@ -936,9 +969,33 @@ class TestAIChain(unittest.IsolatedAsyncioTestCase):
         content, err = await bm.ai_chain_reply(self._msgs(), self.store,
                                                agent=True)
         self.assertIsNone(err)
+        self.assertEqual(
+            content,
+            "haan, main tumhara bot bana dunga, bas batao kaisa chahiye")
+        self.assertEqual(len(calls), 1)
+
+    async def test_agent_gate_rambling_plain_reply_tries_next(self):
+        """...but a LONG rambling plain reply still falls through to
+        the next model, where a valid JSON batch is accepted."""
+        self._set_keys(OPENROUTER_API_KEY="sk-or-test")
+        calls = []
+        replies = [
+            "well " * 150,
+            json.dumps({"actions": [{"action": "set_welcome",
+                                     "text": "Welcome dost!"}],
+                        "complete": True, "note": "ho gaya!"}),
+        ]
+
+        def fake_post(provider, model, messages):
+            calls.append((provider, model))
+            return replies.pop(0)
+
+        bm._ai_post = fake_post
+        content, err = await bm.ai_chain_reply(self._msgs(), self.store,
+                                               agent=True)
+        self.assertIsNone(err)
         self.assertIn("set_welcome", content)
         self.assertEqual(len(calls), 2)
-
     async def test_total_failure_returns_last_real_error(self):
         """Every model fails: the last real error is returned honestly,
         never a fake success."""
@@ -22275,10 +22332,12 @@ class TestV1145Flows(unittest.IsolatedAsyncioTestCase):
 
     # -- (e) /reminders cancel button -------------------------------
     async def test_remindcancel_button_cancels_and_refreshes(self):
-        bm.add_bot_reminder(self.bot, 555, 30, "paani peena",
-                            now=TestV1145.NOW_UTC)
-        bm.add_bot_reminder(self.bot, 555, 60, "chai banao",
-                            now=TestV1145.NOW_UTC)
+        # v1.1.59: the class's fixed NOW_UTC (Dec 9) is days stale — the
+        # cancel refresh prunes both reminders as expired against real
+        # time. Create them relative to real now so they are still live.
+        _now = datetime.now(timezone.utc)
+        bm.add_bot_reminder(self.bot, 555, 30, "paani peena", now=_now)
+        bm.add_bot_reminder(self.bot, 555, 60, "chai banao", now=_now)
         self.store.set_bot(self.bot)
         rid = self.bot["reminders"][0]["id"]
         async with _ChildHarness(self.store, self.bot["id"]) as h:
@@ -26362,8 +26421,12 @@ class TestV1154Flows(unittest.IsolatedAsyncioTestCase):
             msg = await h.text("kal 10 baje | Hello!")
             self.assertIn("❌", msg.replied[-1][0])
             self.assertEqual(h.sess()["mode"], "bbc_sched_add")
-            # Then the real one (tomorrow, so it is in the future).
-            msg = await h.text("2026-12-11 10:00 | Hello scheduled!")
+            # Then the real one (tomorrow, so it is in the future —
+            # computed, not hardcoded: the old fixed 2026-12-11 date
+            # went stale overnight and the flow rejected it as past).
+            _tomorrow = (datetime.now(timezone.utc)
+                         + timedelta(days=1)).strftime("%Y-%m-%d")
+            msg = await h.text(f"{_tomorrow} 10:00 | Hello scheduled!")
             self.assertIn("Scheduled broadcast set ho gaya",
                           msg.replied[-1][0])
             self.assertEqual(h.sess()["mode"], "idle")
@@ -27688,7 +27751,7 @@ class TestV1157(unittest.TestCase):
                                     started_at=1000000.0 - 90061)
         self.assertIn("Uptime: 1 din 1 ghanta 1 minute 1 second",
                       text)
-        self.assertIn("Version: v1.1.58", text)
+        self.assertIn("Version: v1.1.59", text)
         self.assertIn("Users: 2", text)
         self.assertIn("Groups: 1", text)
         # Damaged groups and a missing users list never crash.
@@ -27705,14 +27768,14 @@ class TestV1157(unittest.TestCase):
             self.bot, "/uptime", 555,
             now=bm.PROCESS_STARTED_AT + 61)
         self.assertIn("Uptime: 1 minute 1 second", r["text"])
-        self.assertIn("Version: v1.1.58", r["text"])
+        self.assertIn("Version: v1.1.59", r["text"])
         self.assertIn("Users: 1", r["text"])
         self.assertIn("Groups: 1", r["text"])
         self.assertFalse(r["ai"])
         # DM + group.
         r = bm.route_child_message(self.bot, "/uptime", 555,
                                    is_group=True)
-        self.assertIn("Version: v1.1.58", r["text"])
+        self.assertIn("Version: v1.1.59", r["text"])
 
     def test_uptime_not_counted_listed_and_reserved(self):
         self._seed_user()

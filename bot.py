@@ -41,7 +41,7 @@ from pyrogram.types import (
     Message,
 )
 
-VERSION = "1.1.58"
+VERSION = "1.1.59"
 # (v1.1.57) The child bot's process start (epoch seconds) — the
 # /uptime reply reads it; a redeploy restarts the process, so the
 # uptime restarts with it. Set once at import, never mutated.
@@ -751,15 +751,17 @@ AI_PROVIDERS = {
 AI_PROVIDER_ORDER = ["openrouter", "groq", "gemini"]
 _AI_KEY_PREFIXES = {"openrouter": "sk-or-", "groq": "gsk_", "gemini": "AIza"}
 
-# OpenRouter free models, pinned to the LIVE public list of 2026-12-09
-# (GET https://openrouter.ai/api/v1/models — only 12 :free ids existed
-# that day; tool-call + pointer ids skipped). Big chat models first.
-# "openrouter/free" is NOT in that live list — dropped as a model id;
-# the default is "auto" (plain list order) instead. The old v1.1.2 list
-# (Chulbuli's exact list) had 5 ids that are now GONE and 404:
+# OpenRouter free models, pinned to the LIVE public list of 2026-12-11
+# (GET https://openrouter.ai/api/v1/models — only 11 :free ids left;
+# tool-call + pointer ids skipped). Big chat models first.
+# "openrouter/free" is NOT in the 2026-12-09 live list — dropped as a
+# model id; the default is "auto" (plain list order) instead. The old
+# v1.1.2 list (Chulbuli's exact list) had 5 ids that are now GONE and 404:
 # ernie-5.5-flash, dots-3-note, north-mini-code, flint-v1.0 (v1.1 ne
-# replace kar diya), openrouter/free. Free ids rotate, so if a picked
-# model starts 404ing, re-check the public list and refresh this.
+# replace kar diya), openrouter/free; v1.1.59 also drops
+# particle-ai/particle-1 (404 on the 2026-12-11 list). Free ids rotate,
+# so if a picked model starts 404ing, re-check the public list and
+# refresh this.
 AI_MODELS = [
     {"id": "google/gemma-4-31b-it:free", "label": "Gemma 4 31B"},
     {"id": "google/gemma-4-26b-a4b-it:free", "label": "Gemma 4 26B"},
@@ -771,7 +773,6 @@ AI_MODELS = [
      "label": "Nemotron 3.5 Lightning"},
     {"id": "nvidia/nemotron-3.5-super-vl:free",
      "label": "Nemotron 3.5 Super VL"},
-    {"id": "particle-ai/particle-1:free", "label": "Particle 1"},
     {"id": "recursive/flint-v1.1:free", "label": "Flint v1.1"},
     {"id": "meta/muse-ember-1.1:free", "label": "Muse Ember 1.1"},
     {"id": "liquid/lfm-3-1.7b:free", "label": "LFM 3 1.7B"},
@@ -4333,7 +4334,14 @@ def _ai_agent_reply_ok(reply) -> bool:
     """Quality gate for an agent-loop reply: it must be a JSON action
     batch (or a plain reply ending in /complete), not a refusal, not
     confused rambling, not empty. A rejected reply falls through to the
-    next model instead of burning an agent step."""
+    next model instead of burning an agent step.
+    v1.1.59 (live bug, Dec 11): a model answering with a plain greeting
+    ("Hello! How can I assist you today?") was rejected, so the whole
+    build failed even when a model HAD answered. A short plain reply is
+    now accepted too — run_agent_loop shows it as the step's progress
+    note and nudges for the next batch, so it can never fake a
+    completion or apply a wrong action. Long rambling plain text is
+    still rejected via the chat gate below."""
     if not reply:
         return False
     text = reply.strip()
@@ -4350,7 +4358,9 @@ def _ai_agent_reply_ok(reply) -> bool:
         return True
     if "/complete" in text:
         return True
-    return False
+    # Plain (non-JSON) reply: accept only if it passes the chat gate —
+    # a short greeting/note is fine, rambling/echo/confused is not.
+    return _ai_reply_ok(text, "")
 
 
 async def ai_chain_reply(messages, store: Store, user_text: str = "",
